@@ -1,0 +1,15 @@
+[package]
+name = "lockstep-plugin"
+description = "Write a control-plane plugin for virtax: the allocator, the manifest, the messages, and a cluster to try it on."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+lockstep-types.workspace = true
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+
+[lints]
+workspace = true

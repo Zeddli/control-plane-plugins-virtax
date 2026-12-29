@@ -641,6 +641,7 @@ fn of_workers_with_the_same_room_the_pick_is_the_one_that_joined_first_and_a_rej
         reach: place::Reach::Anywhere,
         under: place::Under::Nothing,
         memo: None,
+        told: None,
     };
     assert_eq!(
         place::pick(&state, &need, None, place::MadeFrom::NOTHING)
@@ -858,6 +859,7 @@ fn what_a_worker_is_short_of_is_what_keeps_placement_off_it() {
                 needs: None,
                 under: place::Under::Nothing,
                 memo: None,
+                told: None,
             };
             let takes = place::check(&state, "w2", &need).is_ok();
             let short = place::short_of(&state, "w2", &member, cpus, more, &place::Under::Nothing);
@@ -919,6 +921,7 @@ fn short_agrees_with_check(
                 needs: None,
                 under: place::Under::Nothing,
                 memo: None,
+                told: None,
             };
             let takes = place::check(state, worker, &need).is_ok();
             let short = place::short_of(state, worker, &member, cpus, more, &place::Under::Nothing);

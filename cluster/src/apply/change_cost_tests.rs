@@ -361,6 +361,7 @@ fn from_the_thirteenth_rules_a_pick_reads_each_machine_counted_on_a_worker_once(
         needs: None,
         under: place::Under::Point(String::from("pnt-0000")),
         memo: None,
+        told: None,
     };
     let started = std::time::Instant::now();
     let cost = cost_of(|| {

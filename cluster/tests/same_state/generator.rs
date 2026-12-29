@@ -3183,6 +3183,18 @@ fn seeded_beside(state: &mut proto::State) -> Beside {
 )]
 pub const NOT_MADE: &[(&str, &str)] = &[
     (
+        "InstallPlugin",
+        "of the rules with plugins: below them it is refused as an empty change, as by every build before; plugins/log.rs puts it into the logs made here, for plugins.rs",
+    ),
+    (
+        "SetPluginMode",
+        "of the rules with plugins: below them it is refused as an empty change, as by every build before; plugins/log.rs puts it into the logs made here, for plugins.rs",
+    ),
+    (
+        "RemovePlugin",
+        "of the rules with plugins: below them it is refused as an empty change, as by every build before; plugins/log.rs puts it into the logs made here, for plugins.rs",
+    ),
+    (
         "Reported::HoldsNothing",
         "of the tenth rules, and the fixtures are logs at rules 5: below them it is refused as a report of nothing, as by every build before",
     ),

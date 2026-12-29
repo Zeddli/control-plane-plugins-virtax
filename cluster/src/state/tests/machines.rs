@@ -1,5 +1,6 @@
-//! What the machines feed: the memory given to each worker, worked out
-//! again from the rows after every write.
+//! What the machines feed: the memory given to each worker and the points
+//! its machines carry on from, worked out again from the rows after every
+//! write.
 
 use super::derived::fed_is_built_again;
 use crate::proto;
@@ -28,6 +29,7 @@ fn what_the_machines_feed_is_what_their_rows_make_after_every_write() {
                     memory: dice.roll(4) << 28,
                     ..Default::default()
                 }),
+                from: (dice.roll(3) != 0).then(|| format!("p{}", dice.roll(3))),
                 ..Default::default()
             };
             machine.set_wanted(phases[dice.roll(4) as usize]);
@@ -37,7 +39,10 @@ fn what_the_machines_feed_is_what_their_rows_make_after_every_write() {
             let mut wanted = Derived::default();
             for row in state.table::<Machines>().in_order() {
                 for (worker, memory) in crate::state::machines::given(row) {
-                    wanted.given.add(worker, memory);
+                    wanted.given.add(worker.clone(), memory);
+                    if let Some(point) = &row.from {
+                        wanted.carried_on.add((point.clone(), worker));
+                    }
                 }
             }
             wanted

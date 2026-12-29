@@ -185,3 +185,25 @@ fn hosts_left_by_a_first_run_that_stopped_before_the_cluster_was_whole_are_named
         "virtax-install: ctl-0 holds this state's keys, and the cluster has no key of whoever runs it and no worker or ingress node: a first run stopped before the cluster was whole, and this run carries it on"
     );
 }
+
+/// A release with plugins says 5 to 1013: virtax's own rules up to the
+/// thirteenth, and those with plugins, not the numbers between.
+#[test]
+fn a_release_with_plugins_goes_on_at_both_its_numbers_and_not_at_virtax_s_next() {
+    let with_plugins = Applies { from: 5, to: 1013 };
+    for agreed in [5, 13, 1013] {
+        assert!(follows(Some(with_plugins), Some(agreed), Vec::new()).is_ok());
+    }
+    let said = refusal(follows(Some(with_plugins), Some(14), Vec::new()));
+    assert!(
+        said.contains("applies: rules 5 to 13, and 1013")
+            && said.contains("the cluster is on rules 14, newer than this release knows"),
+        "{said}"
+    );
+    let without = Applies { from: 5, to: 13 };
+    let said = refusal(follows(Some(without), Some(1013), Vec::new()));
+    assert!(
+        said.contains("the cluster is on rules 1013, newer than this release knows"),
+        "{said}"
+    );
+}

@@ -68,6 +68,7 @@ virtax.cluster.HasSaid
 virtax.cluster.HeldCapture
 virtax.cluster.HibernateMachine
 virtax.cluster.HoldAddresses
+virtax.cluster.HookHealth
 virtax.cluster.Host
 virtax.cluster.Host.ByCluster
 virtax.cluster.Host.ByOwner
@@ -81,6 +82,7 @@ virtax.cluster.ImageCredentials
 virtax.cluster.ImageLayer
 virtax.cluster.IncludeNode
 virtax.cluster.Ingress
+virtax.cluster.InstallPlugin
 virtax.cluster.IssueCertificate
 virtax.cluster.IssuedFor
 virtax.cluster.IssuerChosen
@@ -90,8 +92,11 @@ virtax.cluster.KeptCertificate
 virtax.cluster.KeptCredential
 virtax.cluster.KeptGateway
 virtax.cluster.KeptKey
+virtax.cluster.KeptModule
 virtax.cluster.KeptNetwork
 virtax.cluster.KeptNetwork.LabelsEntry
+virtax.cluster.KeptPlugin
+virtax.cluster.KeptPlugin.LabelsEntry
 virtax.cluster.KeptSession
 virtax.cluster.KeptStore
 virtax.cluster.KeptStore.SealedEntry
@@ -127,6 +132,9 @@ virtax.cluster.Placed
 virtax.cluster.Placed.LabelsEntry
 virtax.cluster.Places
 virtax.cluster.PlugDevice
+virtax.cluster.PluginManifest
+virtax.cluster.PluginManifest.Setting
+virtax.cluster.PluginSetting
 virtax.cluster.PointGateway
 virtax.cluster.PointHost
 virtax.cluster.PointPort
@@ -153,6 +161,7 @@ virtax.cluster.RemoveGateway
 virtax.cluster.RemoveHost
 virtax.cluster.RemoveMachine
 virtax.cluster.RemoveNetwork
+virtax.cluster.RemovePlugin
 virtax.cluster.RemovePoint
 virtax.cluster.RemoveSecret
 virtax.cluster.RemoveStore
@@ -197,6 +206,7 @@ virtax.cluster.SetLicense
 virtax.cluster.SetNames
 virtax.cluster.SetOwnNames
 virtax.cluster.SetOwnNames.Named
+virtax.cluster.SetPluginMode
 virtax.cluster.SetRecord
 virtax.cluster.SetSecret
 virtax.cluster.SetServices

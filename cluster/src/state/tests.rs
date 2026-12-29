@@ -2023,6 +2023,10 @@ const DEV_ONLY_FEATURES: &[(&str, &str)] = &[
         "apply-held",
         "a node held before it applies an entry, by the worker's hibernation bench",
     ),
+    (
+        "planted-faults",
+        "the faults the plugins' agreement tests plant to see each noticed",
+    ),
 ];
 
 /// The features of this crate a build may turn on, each with the build

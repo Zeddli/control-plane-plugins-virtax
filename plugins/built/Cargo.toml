@@ -1,0 +1,16 @@
+[package]
+name = "lockstep-built"
+description = "The example plugins as the modules they are built into, for tests and demos."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dev-dependencies]
+lockstep-host.workspace = true
+lockstep-types.workspace = true
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+
+[lints]
+workspace = true

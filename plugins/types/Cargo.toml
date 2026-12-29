@@ -1,0 +1,14 @@
+[package]
+name = "lockstep-types"
+description = "What virtax and a control-plane plugin say to each other: the layouts and messages both sides read and write."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+
+[lints]
+workspace = true

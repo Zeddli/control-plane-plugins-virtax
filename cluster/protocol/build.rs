@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "virtax/cluster/replica.proto",
             "virtax/cluster/nodes.proto",
             "virtax/cluster/changes.proto",
+            "virtax/cluster/plugins.proto",
         ],
         roots,
     )?;
@@ -98,6 +99,8 @@ const HELD: &[&str] = &[
     "points_taken",
     "disks_taken",
     "pins_held",
+    "plugins",
+    "plugin_modules",
 ];
 
 /// Writes `HELD` out for the crate to name, after checking each is a field

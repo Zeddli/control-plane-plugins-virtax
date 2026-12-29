@@ -11,6 +11,9 @@ use crate::state::{
     Pools, Regions, State, Taken,
 };
 
+mod told;
+pub use told::Told;
+
 #[derive(Debug, Clone, Default)]
 pub struct Need {
     pub cpus: u32,
@@ -25,6 +28,9 @@ pub struct Need {
     /// What a pass that places many machines reckons once for all of its
     /// picks; none for a placement alone.
     pub memo: Option<Rc<Memo>>,
+    /// Which machine it is, for the plugins asked to choose among the
+    /// workers that can take it; none where no plugin is asked.
+    pub told: Option<Told>,
 }
 
 /// What a pass that places many machines reckons once for every pick it
@@ -134,6 +140,7 @@ impl Need {
             needs: None,
             under: Under::Nothing,
             memo: None,
+            told: None,
         })
     }
 
@@ -1006,13 +1013,23 @@ pub fn pick(
             .copied()
             .collect(),
     };
-    let picked = match holding.is_empty() {
-        true => roomy,
-        false => holding,
-    }
-    .into_iter()
-    .min_by(|(a, _, one), (b, _, other)| before(*one, *other).then(a.cmp(b)))
-    .and_then(|(_, member, _)| member_name(member).map(String::from));
+    let pinned = !holding.is_empty();
+    let among = match pinned {
+        true => holding,
+        false => roomy,
+    };
+    let chosen = super::plugin::chosen(state, among.len(), || {
+        let workers: Vec<&proto::Member> = among.iter().map(|(_, member, _)| *member).collect();
+        told::question(state, need, &workers, pinned)
+    });
+    let picked = chosen
+        .and_then(|at| among.get(at))
+        .or_else(|| {
+            among
+                .iter()
+                .min_by(|(a, _, one), (b, _, other)| before(*one, *other).then(a.cmp(b)))
+        })
+        .and_then(|(_, member, _)| member_name(member).map(String::from));
     picked.ok_or_else(|| {
         if let Some(needs) = by_architecture(state, need) {
             return no_worker_of(state, needs, need, not);

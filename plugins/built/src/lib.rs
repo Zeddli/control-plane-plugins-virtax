@@ -1,0 +1,8 @@
+//! The example plugins, each as the module it is built into.
+
+/// `plugins/examples/near`: puts a machine beside the memory it shares.
+pub const NEAR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/near.wasm"));
+
+/// `plugins/examples/chaos`: misbehaves, for the tests that show that nodes
+/// agree whatever a plugin does.
+pub const CHAOS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chaos.wasm"));

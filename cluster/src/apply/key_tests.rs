@@ -50,7 +50,7 @@ fn from_the_sixth_rules_a_change_whose_key_is_too_long_is_refused_and_changes_no
     assert!(crate::state::unkeepable_key(&state, &noted.touched).is_none());
 
     let mut again = before.clone();
-    let outcome = apply_again(&mut again, too_long(), noted.collected);
+    let outcome = apply_again(&mut again, too_long(), noted.collected).expect("no plugin to run");
     assert_eq!(outcome, noted.outcome, "applied again, refused again");
     assert!(again == before);
 

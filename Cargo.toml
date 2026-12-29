@@ -22,7 +22,11 @@ members = [
     "ingress/bin",
     "installer",
     "machine",
+    "plugins/built",
+    "plugins/host",
+    "plugins/sdk",
     "plugins/try",
+    "plugins/types",
     "program",
     "worker/bin",
     "worker/images",
@@ -41,7 +45,7 @@ members = [
     "worker/vmm",
     "worker/vmm/try/channel-guest",
 ]
-exclude = ["ingress/ebpf", "worker/ebpf"]
+exclude = ["ingress/ebpf", "plugins/examples", "worker/ebpf"]
 
 [workspace.package]
 version = "0.0.0"
@@ -54,6 +58,9 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+lockstep-built = { path = "plugins/built" }
+lockstep-host = { path = "plugins/host" }
+lockstep-types = { path = "plugins/types" }
 virtax-client = { path = "client" }
 virtax-cluster = { path = "cluster" }
 virtax-fabric-endpoint = { path = "fabric/endpoint" }
@@ -161,6 +168,8 @@ virtio-queue = "0.18"
 vm-memory = { version = "0.18", features = ["backend-mmap"] }
 vm-superio = "0.8"
 vmm-sys-util = "0.15"
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+wat = "1"
 windows-sys = "0.61"
 x509-parser = "0.18"
 zerocopy = "0.8"
@@ -180,6 +189,19 @@ dbg_macro = "warn"
 significant_drop_in_scrutinee = "warn"
 
 [profile.dev.package.sha2]
+opt-level = 3
+
+# The engine that runs plugins. Unoptimised it is a hundred times slower, and
+# every test that applies a log with a plugin in it asks one at every change.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmparser]
 opt-level = 3
 
 # The cluster's tests build and compare whole states change after change (the

@@ -424,6 +424,10 @@ mod tests {
     /// reaches: they stand in key order, as every kind does from the fifth.
     const FROM_THE_NINTH_RULES: &[&str] = &["pins_held"];
 
+    /// Kinds written only from the rules that have plugins, which stand in
+    /// key order for the same reason.
+    const OF_THE_PLUGINS: &[&str] = &["plugins", "plugin_modules"];
+
     #[test]
     fn the_order_run_runs_and_reorders_every_held_kind() {
         let all = super::tallied(&[5, 7, 29, 74, 141, 172, 333, 364], &[5], 300);
@@ -435,6 +439,7 @@ mod tests {
             .chain(Tables::FIELDS)
             .filter(|held| !virtax_cluster::state::KEPT_BESIDE.contains(held))
             .filter(|held| !FROM_THE_NINTH_RULES.contains(held))
+            .filter(|held| !OF_THE_PLUGINS.contains(held))
         {
             let reordered = all.keys().any(|(_, list, _)| list == held)
                 || (super::MAPS.contains(held) && maps_tried);

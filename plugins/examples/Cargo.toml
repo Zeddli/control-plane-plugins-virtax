@@ -1,0 +1,35 @@
+# The example plugins: a workspace of their own, since they are built for
+# WebAssembly and virtax is not. Build them with
+#
+#     cargo build --release --target wasm32v1-none
+#
+# and try them on your own computer with `cargo test`.
+[workspace]
+resolver = "3"
+members = ["near", "chaos"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+lockstep-plugin = { path = "../sdk" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+deprecated = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+unwrap_used = "warn"
+dbg_macro = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

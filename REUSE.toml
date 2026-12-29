@@ -38,6 +38,20 @@ path = [
 SPDX-FileCopyrightText = "2026 Azin Tech Operating Company B.V."
 SPDX-License-Identifier = "Apache-2.0"
 
+# Edge too: control-plane plugins, all but the patch to the core that calls them. What
+# runs a plugin, the messages it is handed, the crate its author builds against, and the
+# examples. plugins/try is no part of this: it shows guest services, and is of the core.
+[[annotations]]
+path = [
+  "plugins/types/**",
+  "plugins/host/**",
+  "plugins/sdk/**",
+  "plugins/examples/**",
+  "plugins/built/**",
+]
+SPDX-FileCopyrightText = "2026 The Lockstep authors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # GPL: the code that runs in the Linux kernel. The host and guest kernel modules, the
 # eBPF programs, and the kernel configurations Virtax builds a kernel from.
 [[annotations]]

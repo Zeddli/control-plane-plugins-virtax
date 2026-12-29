@@ -353,6 +353,12 @@ impl<V: Ord + Clone> Summed<V> {
             .map_or(0, |(sum, _)| u64::try_from(*sum).unwrap_or(u64::MAX))
     }
 
+    /// How many rows add to `value`.
+    pub fn rows(&self, value: &V) -> u64 {
+        super::table::tally(1, 0, 0);
+        self.sums.get(value).map_or(0, |(_, rows)| *rows)
+    }
+
     /// An empty sum that gathers in a plain map, for a whole state taken
     /// in: read nothing of it before [`Summed::gathered`] makes it.
     pub(super) fn gathering() -> Self {
@@ -450,6 +456,10 @@ pub struct Derived {
     /// wanted running or paused, and by those moving to it. Fed by the
     /// machines table; what placement asks of a worker's room.
     pub(super) given: Summed<String>,
+    /// The machines `given` counts on each worker, by the point they carry
+    /// on from and the worker. Fed by the machines table; what a plugin that
+    /// chooses a worker is told of the memory a machine shares.
+    pub(super) carried_on: Counted<(String, String)>,
     /// Accounts by directory, fed by the accounts table: the hook's own
     /// proof until a real feeder is converted.
     #[cfg(test)]
@@ -515,6 +525,7 @@ impl Derived {
             layers: Counted::gathering(),
             unpointed: Unpointed::gathering(),
             given: Summed::gathering(),
+            carried_on: Counted::gathering(),
             #[cfg(test)]
             directories: Counted::gathering(),
             pool_volumes: Counted::gathering(),
@@ -527,6 +538,7 @@ impl Derived {
     /// of it before [`Derived::gathered`] makes it.
     pub(super) fn gather(mut self) -> Self {
         self.layers.gather();
+        self.carried_on.gather();
         #[cfg(test)]
         self.directories.gather();
         self.pool_volumes.gather();
@@ -541,6 +553,7 @@ impl Derived {
             layers: self.layers.gathered(),
             unpointed: self.unpointed.gathered(),
             given: self.given.gathered(),
+            carried_on: self.carried_on.gathered(),
             #[cfg(test)]
             directories: self.directories.gathered(),
             pool_volumes: self.pool_volumes.gathered(),
@@ -588,6 +601,18 @@ impl Derived {
     /// paused and by those moving to it.
     pub fn given(&self, worker: &str) -> u64 {
         self.given.sum(&worker.to_owned())
+    }
+
+    /// How many machines [`Derived::given`] counts on `worker`.
+    pub fn machines_given(&self, worker: &str) -> u64 {
+        self.given.rows(&worker.to_owned())
+    }
+
+    /// Whether [`Derived::given`] counts a machine on `worker` that carries
+    /// on from `point`.
+    pub fn carries_on(&self, point: &str, worker: &str) -> bool {
+        self.carried_on
+            .holds(&(point.to_owned(), worker.to_owned()))
     }
 
     /// What was taken of points that have no row of their own.

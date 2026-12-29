@@ -288,6 +288,14 @@ fn with_every_field_filled_each_is_written_once_in_number_order() {
             vec![proto::PinnedSaid::default().encode_to_vec()],
         ),
         (
+            "plugins",
+            vec![proto::KeptPlugin::default().encode_to_vec()],
+        ),
+        (
+            "plugin_modules",
+            vec![proto::KeptModule::default().encode_to_vec()],
+        ),
+        (
             "regions",
             vec![proto::MachineRegion::default().encode_to_vec()],
         ),

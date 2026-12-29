@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use lockstep_types::place::Why;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use virtax_machine::proto as model;
@@ -9,9 +10,9 @@ use crate::state::{
     AskOn, AskedOn, ByDisk, ByHidden, ByMachine, CallOff, CallsOff, Carried, CarriedPoint,
     Certificates, ControlApplied, ControlApplies, ControlBuild, ControlBuilds, Credentials,
     DiskByState, DiskSettling, DiskState, Disks, KeyByHash, Keys, LayerKey, Layers, Listeners,
-    MachineAddress, MachineDisk, MachineFrom, MachineOn, Machines, Members, Networks, PointOn,
-    Points, PointsOn, Pools, RangeByAddress, RangeByHolder, Ranges, Region, Regions, State, Stores,
-    Taken, Unready, VolumeByHolder, VolumeByLayer, Volumes, is_worker, member_name,
+    MachineAddress, MachineDisk, MachineFrom, MachineOn, Machines, Members, Networks, Plugins,
+    PointOn, Points, PointsOn, Pools, RangeByAddress, RangeByHolder, Ranges, Region, Regions,
+    State, Stores, Taken, Unready, VolumeByHolder, VolumeByLayer, Volumes, is_worker, member_name,
 };
 use model::{Kind, Phase};
 use proto::chain_layer::Is;
@@ -153,6 +154,7 @@ named! {
     proto::Host => "virtax.cluster.Host",
     proto::Zone => "virtax.cluster.Zone",
     proto::Certificate => "virtax.cluster.Certificate",
+    proto::KeptPlugin => "virtax.cluster.KeptPlugin",
 }
 
 failures! {
@@ -314,7 +316,8 @@ described_things!(
     proto::SshKey,
     proto::Host,
     proto::Zone,
-    proto::Certificate
+    proto::Certificate,
+    proto::KeptPlugin
 );
 
 pub fn within_limits(described: &model::Described) -> Result<(), model::OverLimit> {
@@ -420,6 +423,10 @@ pub struct Noted {
     /// from the state as the change ends, so the state holds none between
     /// changes. The first change after a state is taken in whole says so.
     pub touched: crate::state::Touched,
+    /// Why this node could not apply the change, when it could not run a
+    /// plugin the change asks: the outcome is then none the other nodes
+    /// share, and the node applies nothing more.
+    pub broken: Option<Broken>,
 }
 
 /// The words DiskNotLetGo had below the eleventh rules.
@@ -450,8 +457,29 @@ fn in_its_words(state: &State, mut refusal: Refusal) -> Refusal {
     refusal
 }
 
-/// Applies `change` as [`apply_to`] does, and says what it came to: see [`Noted`].
+/// Applies `change` as [`apply_to`] does, and says what it came to: see
+/// [`Noted`]. A change this node could not apply leaves `state` as it was.
 pub fn apply_noting(state: &mut State, change: proto::Change) -> Noted {
+    let before = plugin::may_run(state, &change).then(|| state.copy_noting());
+    let mut noted = looked_at_noting(state, change);
+    if let Some(broken) = &noted.broken
+        && let Some(before) = before
+    {
+        *state = before;
+        noted = Noted {
+            outcome: Outcome::Refused(plugin::unapplied(broken)),
+            collected: Collected::Nothing,
+            touched: crate::state::Touched::default(),
+            broken: noted.broken.take(),
+        };
+    }
+    noted
+}
+
+/// Applies `change` as [`apply_noting`] does, but for a plugin this node
+/// cannot run, which is passed over as one without an opinion: for a view of
+/// what is not agreed yet, which holds nothing up.
+fn looked_at_noting(state: &mut State, change: proto::Change) -> Noted {
     let before = keys_looked_at(state, &change).then(|| state.copy_noting());
     let mut noted = applied_noting(state, change);
     if let Some(before) = before
@@ -462,6 +490,7 @@ pub fn apply_noting(state: &mut State, change: proto::Change) -> Noted {
             outcome: Outcome::Refused(refusal),
             collected: Collected::Nothing,
             touched: state.take_touched(),
+            broken: noted.broken,
         };
     }
     noted
@@ -500,7 +529,7 @@ fn key_too_long(state: &State, touched: &crate::state::Touched) -> Option<Refusa
     }
 }
 
-/// Applies `change` as [`apply_noting`] does, but without looking at the
+/// Applies `change` as [`looked_at_noting`] does, but without looking at the
 /// keys of the rows it makes: what the door looks at those keys in, so that
 /// it refuses a change whose key the store cannot keep before it is
 /// proposed, at every rules, in its own words.
@@ -509,17 +538,19 @@ pub(crate) fn applied_noting(state: &mut State, change: proto::Change) -> Noted 
     images::SETTLED_BEFORE.set(images::settled(state));
     #[cfg(debug_assertions)]
     pool::COLLECTED_BEFORE.set(images::settled(state) && pool::collected(state));
-    let applied = match change.change {
-        Some(change) => applied(state, change),
-        None => Err(malformed("the change is empty")),
-    };
-    let (outcome, collected) = match applied {
-        Ok(answer) => (Outcome::Done(answer), settle(state)),
-        Err(refusal) => (
-            Outcome::Refused(in_its_words(state, refusal)),
-            Collected::Nothing,
-        ),
-    };
+    let ((outcome, collected), broken) = plugin::during(state, |state| {
+        let applied = match change.change {
+            Some(change) => applied(state, change),
+            None => Err(malformed("the change is empty")),
+        };
+        match applied {
+            Ok(answer) => (Outcome::Done(answer), settle(state)),
+            Err(refusal) => (
+                Outcome::Refused(in_its_words(state, refusal)),
+                Collected::Nothing,
+            ),
+        }
+    });
     #[cfg(debug_assertions)]
     images::SETTLED_BEFORE.set(false);
     #[cfg(debug_assertions)]
@@ -528,6 +559,7 @@ pub(crate) fn applied_noting(state: &mut State, change: proto::Change) -> Noted 
         outcome,
         collected,
         touched: state.take_touched(),
+        broken,
     }
 }
 
@@ -566,17 +598,17 @@ pub(crate) fn apply_own_noting(
             }
         }
         _ => {
-            let noted = apply_noting(state, change);
+            let noted = looked_at_noting(state, change);
             return (noted.outcome, noted.touched);
         }
     };
-    let outcome = match self::reported(state, own) {
+    let (outcome, _) = plugin::during(state, |state| match self::reported(state, own) {
         Ok(answer) => {
             settle(state);
             Outcome::Done(answer)
         }
         Err(refusal) => Outcome::Refused(in_its_words(state, refusal)),
-    };
+    });
     (outcome, state.take_touched())
 }
 
@@ -590,30 +622,43 @@ pub(crate) fn apply_own_noting(
 /// starts from the same state and applies the same change with the same
 /// passes, each a function of the change and the state alone. A copy that
 /// still ended elsewhere is what the machine's compare of copies catches.
-pub fn apply_again(state: &mut State, change: proto::Change, collected: Collected) -> Outcome {
+///
+/// # Errors
+///
+/// Why this node could not run a plugin the change asks: the copy is then
+/// where no state is, and of no more use.
+pub fn apply_again(
+    state: &mut State,
+    change: proto::Change,
+    collected: Collected,
+) -> Result<Outcome, Broken> {
     if collected == Collected::Something || keys_looked_at(state, &change) {
-        return apply_to(state, change);
+        let noted = looked_at_noting(state, change);
+        return noted.broken.map_or(Ok(noted.outcome), Err);
     }
-    let applied = match change.change {
-        Some(change) => applied(state, change),
-        None => Err(malformed("the change is empty")),
-    };
-    let outcome = match applied {
-        Ok(answer) => {
-            let (_, passes) = SETTLE
-                .split_last()
-                .expect("the collection is the last pass");
-            for (_, pass) in passes {
-                pass(state);
+    let (outcome, broken) = plugin::during(state, |state| {
+        let applied = match change.change {
+            Some(change) => applied(state, change),
+            None => Err(malformed("the change is empty")),
+        };
+        match applied {
+            Ok(answer) => {
+                let (_, passes) = SETTLE
+                    .split_last()
+                    .expect("the collection is the last pass");
+                for (_, pass) in passes {
+                    pass(state);
+                }
+                Outcome::Done(answer)
             }
-            Outcome::Done(answer)
+            Err(refusal) => Outcome::Refused(in_its_words(state, refusal)),
         }
-        Err(refusal) => Outcome::Refused(in_its_words(state, refusal)),
-    };
+    });
     drop(state.take_touched());
-    outcome
+    broken.map_or(Ok(outcome), Err)
 }
 
+pub use lockstep_host::Broken;
 pub use pool::Collected;
 
 type Pass = fn(&mut State);
@@ -819,6 +864,9 @@ fn applied(state: &mut State, change: Change) -> Applied {
             true => pin::pinned_said(state, said),
             false => Err(unknown_below_ninth()),
         },
+        Change::InstallPlugin(install) => plugin::install(state, install),
+        Change::SetPluginMode(set) => plugin::set_mode(state, &set),
+        Change::RemovePlugin(remove) => plugin::remove(state, remove),
         Change::Capacity(change) => place::capacity(state, change),
         Change::CreateCredential(change) => registries::create(state, change),
         Change::UpdateCredential(change) => registries::change(state, change),
@@ -1256,7 +1304,7 @@ fn join(state: &mut State, change: proto::JoinNode) -> Applied {
     }
     let applies = change.applies.unwrap_or(proto::Applies { from: 1, to: 1 });
     let agreed = crate::rules_of(state);
-    if !(applies.from <= agreed && agreed <= applies.to) {
+    if !crate::rules::can(Some(applies), agreed) {
         return Err(proto::CannotFollow {
             applies: Some(applies),
             agreed,
@@ -1393,7 +1441,8 @@ fn fresh_id(state: &State, id: &str) -> Result<(), Refusal> {
         || machine_of(state, id).is_some()
         || state.table::<Points>().get(&String::from(id)).is_some()
         || state.table::<Stores>().get(&id.to_owned()).is_some()
-        || state.table::<Keys>().get(&id.to_owned()).is_some();
+        || state.table::<Keys>().get(&id.to_owned()).is_some()
+        || state.table::<Plugins>().get(&id.to_owned()).is_some();
     if taken {
         return Err(malformed("a new id that nothing has"));
     }
@@ -3453,6 +3502,11 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         )?),
         false => None,
     };
+    let by = match &start.from {
+        Some(point) => inherited(by, &point.labels, &point.tags),
+        None => by,
+    };
+    let from = start.from.as_ref().map(|point| carrier(state, &point.id));
     let need = place::Need {
         cpus: start.cpus,
         memory: start.memory,
@@ -3463,6 +3517,20 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
             None => place::Under::Nothing,
         },
         memo: None,
+        told: plugin::are_asked_to_place(state).then(|| {
+            let mut machine = proto::Placed {
+                id: change.id.clone(),
+                shape: Some(model::Shape {
+                    cpus: start.cpus,
+                    memory: start.memory,
+                    ..Default::default()
+                }),
+                from: from.clone(),
+                ..Default::default()
+            };
+            described(&mut machine, by.clone());
+            place::Told::New(std::rc::Rc::new(machine))
+        }),
     };
     let unready = start
         .from
@@ -3490,13 +3558,13 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
             _ => None,
         }))
         .collect();
-    let from = place::MadeFrom {
+    let made_from = place::MadeFrom {
         point: start.from.as_ref().map(|point| point.id.as_str()),
         disks: &made_with,
     };
     let on = match unready {
-        Some(theirs) if change.on.is_empty() => place::on(state, &theirs, &need, None, from)?,
-        _ => place::near(state, &change.on, &need, open, from)?,
+        Some(theirs) if change.on.is_empty() => place::on(state, &theirs, &need, None, made_from)?,
+        _ => place::near(state, &change.on, &need, open, made_from)?,
     };
     let boot = model::device::Kind::Block(model::BlockDevice {
         name: String::from(BOOT_BLOCK),
@@ -3513,10 +3581,6 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
             .map(|kind| model::Device { kind: Some(kind) })
             .collect(),
     };
-    let by = match &start.from {
-        Some(point) => inherited(by, &point.labels, &point.tags),
-        None => by,
-    };
     let mut machine = proto::Placed {
         id: change.id,
         shape: Some(shape),
@@ -3525,7 +3589,7 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         phase: Phase::Stopped as i32,
         wanted: Phase::Running as i32,
         made: change.made,
-        from: start.from.as_ref().map(|point| carrier(state, &point.id)),
+        from,
         needs,
         ..Default::default()
     };
@@ -3635,7 +3699,7 @@ fn settle_unplaced(state: &mut State) {
         }
         let need = place::Need {
             memo: Some(std::rc::Rc::clone(&memo)),
-            ..place::Need::of_machine(state, machine)
+            ..place::Need::of_machine(state, machine).asking(Why::Waited)
         };
         let disks = disks_of(machine);
         let named = state
@@ -3764,7 +3828,7 @@ fn start(state: &mut State, change: proto::StartMachine) -> Applied {
         return Err(refusal);
     }
     let machine = machine_at(state, &change.machine)?;
-    let need = place::Need::of_machine(state, machine);
+    let need = place::Need::of_machine(state, machine).asking(Why::Start);
     let placing = match (&machine.on, change.on.is_empty()) {
         (Some(on), true) => place::Placing::On(on.clone()),
         _ => place::to_start(
@@ -3932,7 +3996,7 @@ fn wake(state: &mut State, change: proto::WakeMachine) -> Applied {
         return Err(wrong_phase(machine.wanted()));
     }
     lost::refused(state, disks_of(machine).iter().map(String::as_str))?;
-    let need = place::Need::of_machine(state, machine);
+    let need = place::Need::of_machine(state, machine).asking(Why::Wake);
     let placing = place::to_start(
         state,
         &change.on,
@@ -3993,7 +4057,7 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
     {
         return Ok(Answer::of(machine));
     }
-    let need = place::Need::of_machine(state, machine);
+    let need = place::Need::of_machine(state, machine).asking(Why::Move);
     let to = match place::on(
         state,
         &change.to,
@@ -6371,6 +6435,9 @@ pub mod fabric;
 
 pub mod architecture;
 pub mod pin;
+mod plugin;
+#[cfg(test)]
+mod plugin_tests;
 
 #[cfg(test)]
 mod fabric_tests;

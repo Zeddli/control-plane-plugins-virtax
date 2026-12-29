@@ -51,7 +51,8 @@ pub struct Current {
 pub struct Shared {
     current: watch::Sender<Current>,
     /// What holds this node up, when its build cannot apply what the cluster
-    /// agreed: it applies nothing from there on.
+    /// agreed, or the node cannot run a plugin a change asks: it applies
+    /// nothing from there on.
     held: watch::Sender<Option<String>>,
     agreed: crate::agreed::Sender,
     /// Whether the state machine has stopped, its state kept.
@@ -146,7 +147,8 @@ impl Shared {
     }
 
     /// What holds this node up, in plain words, while its build cannot apply
-    /// what the cluster agreed; none while nothing does.
+    /// what the cluster agreed, or since the node could not run a plugin;
+    /// none while nothing does.
     pub fn held(&self) -> Option<String> {
         self.held.borrow().clone()
     }
@@ -389,13 +391,17 @@ fn can_hold(applies: crate::proto::Applies, state: &State) -> Result<(), String>
 
 /// Whether a build that applies `applies` can work on a state at `rules`.
 fn can_follow(applies: crate::proto::Applies, rules: u32) -> Result<(), String> {
-    if applies.from <= rules && rules <= applies.to {
+    if crate::rules::can(Some(applies), rules) {
         return Ok(());
     }
-    Err(format!(
-        "the cluster applies changes by rules {rules}, and this node's build applies rules {} to {}: it applies nothing more until it is given a build that can",
-        applies.from, applies.to
-    ))
+    Err(cannot_follow(applies, rules))
+}
+
+fn cannot_follow(applies: crate::proto::Applies, rules: u32) -> String {
+    format!(
+        "the cluster applies changes by rules {rules}, and this node's build applies rules {}: it applies nothing more until it is given a build that can",
+        crate::rules::in_words(applies)
+    )
 }
 
 /// Why this node's build cannot apply `entry` to `state`: it is of a kind
@@ -441,12 +447,23 @@ fn unappliable(
 /// rules older than the agreed ones, is left to the apply, which refuses
 /// the latter as every build does.
 fn past(applies: crate::proto::Applies, to: u32) -> Option<String> {
-    (to > applies.to).then(|| {
-        format!(
-            "the cluster applies changes by rules {to}, and this node's build applies rules {} to {}: it applies nothing more until it is given a build that can",
-            applies.from, applies.to
-        )
-    })
+    crate::rules::past(applies, to).then(|| cannot_follow(applies, to))
+}
+
+/// Why an entry was not applied: `kept` stands where it stood before it.
+#[derive(Debug)]
+enum Unapplied {
+    /// The entry holds no change this build can read.
+    Unread(io::Error),
+    /// This node cannot run a plugin the change asks.
+    Broken(apply::Broken),
+}
+
+/// Why a node applies nothing more that could not run a plugin. Trying again
+/// at once would most likely end the same; the entry is still in the log, and
+/// a node that starts again applies it then.
+fn cannot_run(broken: &apply::Broken) -> String {
+    format!("{broken}: it applies nothing more until it is started again")
 }
 
 /// Applies one entry to `kept`: what it came to and, for a change, how it
@@ -455,7 +472,7 @@ fn applied_one(
     kept: &mut Kept,
     told: &crate::told::Told,
     entry: EntryOf<Types>,
-) -> io::Result<(Option<apply::Outcome>, Option<Agreed>)> {
+) -> Result<(Option<apply::Outcome>, Option<Agreed>), Unapplied> {
     applied_one_noting(kept, told, entry).map(|(outcome, agreed, _, _)| (outcome, agreed))
 }
 
@@ -465,12 +482,15 @@ fn applied_one_noting(
     kept: &mut Kept,
     told: &crate::told::Told,
     entry: EntryOf<Types>,
-) -> io::Result<(
-    Option<apply::Outcome>,
-    Option<Agreed>,
-    apply::Collected,
-    crate::state::Touched,
-)> {
+) -> Result<
+    (
+        Option<apply::Outcome>,
+        Option<Agreed>,
+        apply::Collected,
+        crate::state::Touched,
+    ),
+    Unapplied,
+> {
     let at = entry.log_id.index;
     let applied = match entry.payload {
         EntryPayload::Blank => (
@@ -489,13 +509,18 @@ fn applied_one_noting(
             )
         }
         EntryPayload::Normal(proposal) => {
-            let change = Change::decode(proposal.change.as_slice()).map_err(io)?;
+            let change = Change::decode(proposal.change.as_slice())
+                .map_err(|error| Unapplied::Unread(io(error)))?;
             let repeats = crate::told::repeats(&kept.state, &change);
             let apply::Noted {
                 outcome,
                 collected,
                 touched,
+                broken,
             } = apply::apply_noting(&mut kept.state, change.clone());
+            if let Some(broken) = broken {
+                return Err(Unapplied::Broken(broken));
+            }
             kept.touched.then(touched.clone());
             (
                 Some(told.answered(&change, &repeats, outcome)),
@@ -593,8 +618,14 @@ impl Machine {
                     held = Some(why);
                     break;
                 }
-                applied_one(&mut kept, &told, entry)?;
-                replayed += 1;
+                match applied_one(&mut kept, &told, entry) {
+                    Ok(_) => replayed += 1,
+                    Err(Unapplied::Unread(error)) => return Err(error),
+                    Err(Unapplied::Broken(broken)) => {
+                        held = Some(cannot_run(&broken));
+                        break;
+                    }
+                }
             }
             tracing::info!(
                 from,
@@ -795,6 +826,13 @@ impl Machine {
         self.shared.say_unkept(why);
     }
 
+    /// This node applies nothing from entry `at` on, and says why.
+    fn hold_up(&mut self, at: u64, why: String) {
+        tracing::error!(at, "this node is held up: {why}");
+        self.shared.held.send_replace(Some(why.clone()));
+        self.held = Some(why);
+    }
+
     /// Starts keeping the state in its store on the keeper's thread: from
     /// now on a keep is handed there, and applying never waits for one.
     fn start_keeping(&mut self) -> io::Result<()> {
@@ -986,11 +1024,21 @@ impl Machine {
             .filter(|(ended, _)| *ended > from)
             .flat_map(|(_, batch)| batch.iter().cloned())
             .collect();
-        tracing::dispatcher::with_default(&crate::quiet::QUIET, || {
-            for (change, collected) in lacking {
-                apply::apply_again(&mut state, change, collected);
-            }
+        let brought = tracing::dispatcher::with_default(&crate::quiet::QUIET, || {
+            lacking.into_iter().try_for_each(|(change, collected)| {
+                apply::apply_again(&mut state, change, collected).map(drop)
+            })
         });
+        if let Err(broken) = brought {
+            tracing::warn!(
+                at = self.kept.applied.as_ref().map(|id| id.index),
+                from,
+                "a copy of the state could not be brought up to date, and is thrown away for a copy of what readers have: {broken}"
+            );
+            self.dropper.hand(Arc::new(state));
+            self.copy(&current);
+            return;
+        }
         self.brought_up += 1;
         crate::raft::metrics::copy_brought_up();
         tracing::debug!(
@@ -1137,9 +1185,7 @@ impl RaftStateMachine<Types> for Machine {
             if self.held.is_none()
                 && let Some(why) = unappliable(self.applies, &self.kept.state, &entry)
             {
-                tracing::error!(at, "this node is held up: {why}");
-                self.shared.held.send_replace(Some(why.clone()));
-                self.held = Some(why);
+                self.hold_up(at, why);
             }
             if self.held.is_some() {
                 if let Some(responder) = responder {
@@ -1147,8 +1193,18 @@ impl RaftStateMachine<Types> for Machine {
                 }
                 continue;
             }
-            let (outcome, told, collected, touched) =
-                applied_one_noting(&mut self.kept, &self.shared.told, entry)?;
+            let applied = applied_one_noting(&mut self.kept, &self.shared.told, entry);
+            let (outcome, told, collected, touched) = match applied {
+                Ok(applied) => applied,
+                Err(Unapplied::Unread(error)) => return Err(error),
+                Err(Unapplied::Broken(broken)) => {
+                    self.hold_up(at, cannot_run(&broken));
+                    if let Some(responder) = responder {
+                        answers.push((responder, Applied { at, outcome: None }));
+                    }
+                    continue;
+                }
+            };
             if let Some(told) = &told {
                 self.unpublished.push((told.change.clone(), collected));
             }

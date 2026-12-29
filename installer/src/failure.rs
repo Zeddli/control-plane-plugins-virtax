@@ -28,6 +28,20 @@ pub struct Applies {
     pub to: u32,
 }
 
+impl Applies {
+    fn said(self) -> virtax_cluster::proto::Applies {
+        virtax_cluster::proto::Applies {
+            from: self.from,
+            to: self.to,
+        }
+    }
+
+    /// Whether the release can apply `rules`.
+    pub fn can(self, rules: u32) -> bool {
+        virtax_cluster::rules::can(Some(self.said()), rules)
+    }
+}
+
 /// What a host holds of a first run that stopped before its cluster was whole, made with a state the run was not
 /// given: each thing to take off it with the command that removes it, in the order to run them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +84,7 @@ pub enum Failure {
 /// What a cluster on `agreed` goes through before a release that applies
 /// `applies`, in words.
 fn first(applies: Applies, agreed: u32) -> String {
-    if agreed > applies.to {
+    if virtax_cluster::rules::past(applies.said(), agreed) {
         return format!(
             "the cluster is on rules {agreed}, newer than this release knows: a release that applies rules {agreed}"
         );
@@ -153,7 +167,7 @@ impl Failure {
             Self::CannotFollow { applies, agreed } => vec![
                 (
                     "applies",
-                    format!("rules {} to {}", applies.from, applies.to),
+                    format!("rules {}", virtax_cluster::rules::in_words(applies.said())),
                 ),
                 ("agreed", format!("rules {agreed}")),
                 ("first", first(*applies, *agreed)),

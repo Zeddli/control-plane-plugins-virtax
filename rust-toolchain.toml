@@ -1,4 +1,4 @@
 [toolchain]
 channel = "1.100"
 components = ["clippy", "rustfmt"]
-targets = ["aarch64-apple-darwin", "x86_64-pc-windows-gnu"]
+targets = ["aarch64-apple-darwin", "wasm32v1-none", "x86_64-pc-windows-gnu"]

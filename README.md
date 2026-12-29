@@ -1,3 +1,23 @@
+# Control-plane plugins for virtax
+
+**This is a changed copy of [virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25), not virtax's own repository.** It is a hackathon entry, still being built. Working name: Lockstep.
+
+A plugin is one small WebAssembly file that takes part in virtax's control plane. It runs inside the replicated state, on every node, and every node that applies the same log comes to the same state.
+
+- **Works now:** a plugin chooses the worker for a new machine. The example [`near`](plugins/examples/near/src/lib.rs) keeps the machines made from one point on one worker, where they share memory. No command installs a plugin yet: for now only the tests run them.
+- **Comes next:** quotas, an API and commands, then metering.
+- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+
+To run the tests of the plugins:
+
+```bash
+cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_planted
+```
+
+The rest of this page is virtax's own README.
+
+---
+
 ![Virtax](.github/assets/virtax-logo-light.png#gh-light-mode-only)
 ![Virtax](.github/assets/virtax-logo-dark.png#gh-dark-mode-only)
 

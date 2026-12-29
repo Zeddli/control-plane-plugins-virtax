@@ -44,16 +44,28 @@ pub(super) fn given(machine: &proto::Placed) -> impl Iterator<Item = (String, u6
         .map(move |worker| (worker, memory))
 }
 
+/// The point a machine carries on from, with each worker it is given memory
+/// on.
+pub(super) fn carried_on(machine: &proto::Placed) -> impl Iterator<Item = (String, String)> {
+    let point = machine.from.as_ref();
+    given(machine).filter_map(move |(worker, _)| Some((point?.clone(), worker)))
+}
+
 crate::ordered!(Machines => "machines_taken"; feeds itself);
 
 /// A machine names no layer (its regions are a kind of their own); it
-/// feeds the memory given to each worker, and from the fifth rules is
-/// numbered beside it in the order it was made.
+/// feeds the memory given to each worker and the points its machines carry
+/// on from, and from the fifth rules is numbered beside it in the order it
+/// was made.
 impl Feeds for Machines {
     fn feed(derived: &mut Derived, before: Option<&Self::Row>, after: Option<&Self::Row>) {
         derived.given.moved(
             before.into_iter().flat_map(given),
             after.into_iter().flat_map(given),
+        );
+        derived.carried_on.moved(
+            before.into_iter().flat_map(carried_on),
+            after.into_iter().flat_map(carried_on),
         );
     }
 

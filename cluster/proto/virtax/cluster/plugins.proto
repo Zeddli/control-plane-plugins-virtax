@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+// The cluster's control-plane plugins (plugins/), from rules 1013: a number of
+// rules is virtax's own and, in its thousands, the version of the plugins. A
+// plugin is one WebAssembly module that every node runs at the same place in
+// the same log, so all of them come to the same state.
+//
+// Every number from 1001 on, in the agreed state and in a change, is of the
+// plugins, clear of those virtax itself gives.
+package virtax.cluster;
+
+import "virtax/machine/model.proto";
+
+enum PluginMode {
+  // It is asked nothing.
+  PLUGIN_MODE_OFF = 0;
+  reserved 1;
+  reserved "PLUGIN_MODE_SHADOW";
+  PLUGIN_MODE_ON = 2;
+}
+
+// Where a plugin is asked.
+enum PluginHook {
+  PLUGIN_HOOK_UNSPECIFIED = 0;
+  // A worker is chosen for a machine.
+  PLUGIN_HOOK_PLACE = 1;
+}
+
+// Why a plugin gave no usable answer. Its module and what it was asked alone
+// decide it, so every node finds the same.
+enum PluginFailure {
+  PLUGIN_FAILURE_UNSPECIFIED = 0;
+  PLUGIN_FAILURE_FUEL = 1;
+  PLUGIN_FAILURE_STOPPED = 2;
+  PLUGIN_FAILURE_MEMORY = 3;
+  PLUGIN_FAILURE_TABLE = 4;
+  PLUGIN_FAILURE_DIVIDED_BY_ZERO = 5;
+  PLUGIN_FAILURE_OVERFLOW = 6;
+  PLUGIN_FAILURE_TOO_DEEP = 7;
+  PLUGIN_FAILURE_NO_ROOM = 8;
+  PLUGIN_FAILURE_ANSWER = 9;
+}
+
+message PluginSetting {
+  string key = 1;
+  string value = 2;
+}
+
+// What a module says of itself, as it was read when it was installed.
+message PluginManifest {
+  message Setting {
+    string key = 1;
+    string about = 2;
+  }
+  uint32 abi = 1;
+  string name = 2;
+  string version = 3;
+  string about = 4;
+  repeated PluginHook hooks = 5;
+  repeated Setting settings = 6;
+}
+
+// How a hook of a plugin does, kept from its first failure on until it answers
+// again.
+message HookHealth {
+  PluginHook hook = 1;
+  // How many times in a row it failed.
+  uint32 failures = 2;
+  // It failed so often in a row that it is asked no more until the plugin is
+  // turned on again.
+  bool set_aside = 3;
+  // Why it failed last.
+  PluginFailure last = 4;
+}
+
+message KeptPlugin {
+  // plg_ and the rest of an id.
+  string id = 1;
+  // No two plugins have the same.
+  string name = 2;
+  map<string, string> labels = 3;
+  repeated string tags = 4;
+  // The SHA-256 of its module, by which plugin_modules keeps it.
+  bytes module = 5;
+  PluginManifest manifest = 6;
+  // By key, in the order of the keys.
+  repeated PluginSetting settings = 7;
+  PluginMode mode = 8;
+  // Plugins are asked in this order, the lowest first: the order they were
+  // installed in.
+  uint64 order = 9;
+  // By hook, those that failed when they were last asked.
+  repeated HookHealth health = 11;
+}
+
+// The module of one plugin or of several.
+message KeptModule {
+  // Its SHA-256.
+  bytes digest = 1;
+  bytes module = 2;
+}
+
+// Installs a plugin. Its name is that of its manifest unless one is given.
+// Every node checks and compiles the module itself, and all of them refuse the
+// same modules in the same words.
+message InstallPlugin {
+  string id = 1;
+  bytes module = 2;
+  repeated PluginSetting settings = 3;
+  virtax.machine.Described described = 4;
+  PluginMode mode = 5;
+}
+
+// Turns a plugin on or off. Turning it on forgets how often its hooks failed,
+// so that one that was set aside is asked again.
+message SetPluginMode {
+  string plugin = 1;
+  PluginMode mode = 2;
+}
+
+// Removes a plugin, and its module unless another plugin has the same.
+message RemovePlugin {
+  string plugin = 1;
+}

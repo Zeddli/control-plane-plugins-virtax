@@ -10,6 +10,8 @@ aes-gcm.workspace = true
 hkdf.workspace = true
 anyhow.workspace = true
 fjall.workspace = true
+lockstep-host.workspace = true
+lockstep-types.workspace = true
 openraft.workspace = true
 prost.workspace = true
 prost-types.workspace = true
@@ -36,7 +38,9 @@ opentelemetry = { workspace = true, optional = true }
 virtax-program = { workspace = true, features = ["config"] }
 
 [dev-dependencies]
-virtax-cluster = { path = ".", features = ["from-rest", "counted", "rules-five"] }
+virtax-cluster = { path = ".", features = ["from-rest", "counted", "rules-five", "planted-faults"] }
+lockstep-built.workspace = true
+lockstep-host = { workspace = true, features = ["planted"] }
 opentelemetry_sdk.workspace = true
 prost-reflect.workspace = true
 protox.workspace = true
@@ -45,6 +49,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 virtax-program = { workspace = true, features = ["testing"] }
+wat.workspace = true
 
 [build-dependencies]
 sha2.workspace = true
@@ -57,6 +62,7 @@ keeper-rig = []
 apply-held = []
 rules-at = []
 rules-five = []
+planted-faults = ["lockstep-host/planted"]
 
 [lints]
 workspace = true

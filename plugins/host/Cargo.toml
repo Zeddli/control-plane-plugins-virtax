@@ -1,0 +1,27 @@
+[package]
+name = "lockstep-host"
+description = "Runs control-plane plugins the same way on every node: one engine with one fixed setup, module checks, fuel and memory limits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[features]
+# What the agreement tests break on purpose, to show that they would notice:
+# see `planted`. Never in a build that is not a test's.
+planted = []
+
+[dependencies]
+lockstep-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+wasmi.workspace = true
+
+[dev-dependencies]
+wat.workspace = true
+
+[lints]
+workspace = true

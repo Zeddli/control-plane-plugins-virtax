@@ -255,3 +255,109 @@ fn a_raise_waits_for_the_same_nodes_in_the_same_order_however_the_control_builds
         ]
     );
 }
+
+/// What a build of this crate says it applies, and what virtax's own builds
+/// say, one of today and one of its next release.
+const OURS: Applies = crate::APPLIES;
+const STOCK: Applies = Applies { from: 5, to: 13 };
+const NEXT_STOCK: Applies = Applies { from: 5, to: 14 };
+
+#[test]
+fn a_build_with_plugins_applies_virtax_s_rules_and_the_newest_of_them_with_plugins() {
+    for rules in [5, 12, 13, 1013] {
+        assert!(can(Some(OURS), rules), "{rules}");
+    }
+    for rules in [4, 14, 1004, 1014, 2013] {
+        assert!(!can(Some(OURS), rules), "{rules}");
+    }
+    assert_eq!(in_words(OURS), "5 to 13, and 1013");
+}
+
+#[test]
+fn a_build_of_virtax_without_plugins_never_applies_rules_that_have_them() {
+    for stock in [STOCK, NEXT_STOCK] {
+        for rules in [1005, 1013, 1014] {
+            assert!(!can(Some(stock), rules), "{rules}");
+        }
+        assert!(can(Some(stock), 13));
+    }
+    assert_eq!(in_words(STOCK), "5 to 13");
+}
+
+#[test]
+fn virtax_s_own_rules_are_the_same_with_plugins_as_without() {
+    let at = |rules| {
+        State::from(proto::State {
+            rules,
+            ..Default::default()
+        })
+    };
+    let (without, with) = (at(13), at(1013));
+    for asks in [
+        fifth as fn(&State) -> bool,
+        sixth,
+        seventh,
+        eighth,
+        ninth,
+        tenth,
+        eleventh,
+        twelfth,
+        thirteenth,
+        doubt_held,
+    ] {
+        assert!(asks(&without) && asks(&with));
+    }
+    assert!(!plugins(&without) && plugins(&with));
+}
+
+/// A cluster agreed on `rules`, its control node of this build.
+fn agreed_on(rules: u32, members: &[Applies]) -> State {
+    let mut state = with_members(
+        proto::State {
+            rules,
+            ..Default::default()
+        },
+        members
+            .iter()
+            .enumerate()
+            .map(|(at, applies)| member(&format!("w{at}"), Some((applies.from, applies.to)), true)),
+    );
+    let _ = state.put::<ControlApplies>(ControlApplied::new(String::from("ctl-0"), OURS));
+    let _ = state.put::<ControlBuilds>(ControlBuild::new(String::from("ctl-0"), String::from("b")));
+    state
+}
+
+#[test]
+fn plugins_are_raised_to_once_every_node_has_them_and_never_beside_one_that_does_not() {
+    let controls = [String::from("ctl-0")];
+    assert_eq!(
+        raisable(&agreed_on(13, &[OURS, OURS]), &controls),
+        Some(1013)
+    );
+    for stock in [STOCK, NEXT_STOCK] {
+        let state = agreed_on(13, &[OURS, stock]);
+        assert_eq!(raisable(&state, &controls), None);
+        assert!(!all_can(&state, 1013), "the apply judges it alike");
+        let held = raise(&state, &controls).expect("the raise is held back");
+        assert_eq!(held.to, 1013);
+        assert_eq!(
+            held.waits_for,
+            vec![Waiting {
+                node: String::from("w1"),
+                applies: Some(stock),
+            }]
+        );
+    }
+}
+
+#[test]
+fn beside_a_newer_virtax_the_rules_are_raised_to_what_both_apply() {
+    let controls = [String::from("ctl-0")];
+    let state = agreed_on(12, &[OURS, NEXT_STOCK]);
+    assert_eq!(
+        raisable(&state, &controls),
+        Some(13),
+        "neither 14, which this build cannot apply, nor 1013, which the other cannot"
+    );
+    assert!(all_can(&state, 13));
+}

@@ -27,6 +27,35 @@ pub fn founding(state: &crate::state::State) -> bool {
     state.rules() == 0
 }
 
+/// What a number of rules is made of: this many times the version of the
+/// plugins (`plugins/`, `apply::plugin`), and virtax's own number. 1013 is
+/// virtax's thirteenth rules with the first version of the plugins, and 13
+/// the same rules without any. A build of virtax without plugins knows no
+/// number this large, so it never joins a cluster that has them, and what
+/// virtax adds to its own rules never comes to stand for something else here.
+///
+/// The version of the plugins goes up when anything they decide with does:
+/// the engine or its setup, a price, a limit, a function they may call, what
+/// they are told.
+pub const PLUGIN_LINE: u32 = 1000;
+
+/// The number of virtax's own rules in `rules`, which is what everything
+/// that is not of the plugins asks.
+pub fn base(rules: u32) -> u32 {
+    rules % PLUGIN_LINE
+}
+
+/// The version of the plugins in `rules`: 0 where there are none.
+pub fn line(rules: u32) -> u32 {
+    rules / PLUGIN_LINE
+}
+
+/// Whether `state` applies changes by rules that have plugins: only then can
+/// one be installed.
+pub fn plugins(state: &crate::state::State) -> bool {
+    line(crate::rules_of(state)) >= 1
+}
+
 /// Whether `state` applies changes by the fifth rules or newer: the one
 /// question every part of the fifth rules asks ([`fifth`]).
 pub fn fifth(state: &crate::state::State) -> bool {
@@ -36,7 +65,7 @@ pub fn fifth(state: &crate::state::State) -> bool {
 /// [`fifth`] for a number of rules that no state taken in holds yet (a
 /// log's, a header's, a rest's not taken in), 0 read as the first rules.
 pub fn fifth_number(rules: u32) -> bool {
-    rules.max(1) >= fifth::RULES
+    base(rules).max(1) >= fifth::RULES
 }
 
 /// The number of the sixth rules: the cluster's id, its license, and the
@@ -53,7 +82,7 @@ pub fn sixth(state: &crate::state::State) -> bool {
 /// [`sixth`] for a number of rules that no state holds yet (a log made for
 /// those rules).
 pub fn sixth_number(rules: u32) -> bool {
-    rules >= SIXTH
+    base(rules) >= SIXTH
 }
 
 /// The number of the seventh rules: networks connected to a fabric, a
@@ -67,7 +96,7 @@ pub fn seventh(state: &crate::state::State) -> bool {
 
 /// [`seventh`] for a number of rules that no state holds yet.
 pub fn seventh_number(rules: u32) -> bool {
-    rules >= SEVENTH
+    base(rules) >= SEVENTH
 }
 
 /// The number of the eighth rules: hosts of more than one architecture, what
@@ -86,7 +115,7 @@ pub fn eighth(state: &crate::state::State) -> bool {
 
 /// [`eighth`] for a number of rules that no state holds yet.
 pub fn eighth_number(rules: u32) -> bool {
-    rules >= EIGHTH
+    base(rules) >= EIGHTH
 }
 
 /// The number of the ninth rules: a disk or a point pinned, kept whole on
@@ -101,7 +130,7 @@ pub fn ninth(state: &crate::state::State) -> bool {
 
 /// [`ninth`] for a number of rules that no state holds yet.
 pub fn ninth_number(rules: u32) -> bool {
-    rules >= NINTH
+    base(rules) >= NINTH
 }
 
 /// The number of the tenth rules: a disk not written to since it was last
@@ -117,7 +146,7 @@ pub fn tenth(state: &crate::state::State) -> bool {
 
 /// [`tenth`] for a number of rules that no state holds yet.
 pub fn tenth_number(rules: u32) -> bool {
-    rules >= TENTH
+    base(rules) >= TENTH
 }
 
 /// The number of the eleventh rules: what the record does at the change
@@ -136,7 +165,7 @@ pub fn eleventh(state: &crate::state::State) -> bool {
 
 /// [`eleventh`] for a number of rules that no state holds yet.
 pub fn eleventh_number(rules: u32) -> bool {
-    rules >= ELEVENTH
+    base(rules) >= ELEVENTH
 }
 
 /// The number of the twelfth rules: a worker's word that its local store
@@ -152,7 +181,7 @@ pub fn twelfth(state: &crate::state::State) -> bool {
 
 /// [`twelfth`] for a number of rules that no state holds yet.
 pub fn twelfth_number(rules: u32) -> bool {
-    rules >= TWELFTH
+    base(rules) >= TWELFTH
 }
 
 /// The number of the thirteenth rules: a worker's word that a machine's run
@@ -178,7 +207,7 @@ pub fn thirteenth(state: &crate::state::State) -> bool {
 
 /// [`thirteenth`] for a number of rules that no state holds yet.
 pub fn thirteenth_number(rules: u32) -> bool {
-    rules >= THIRTEENTH
+    base(rules) >= THIRTEENTH
 }
 
 /// The number of the rules from which a disk in doubt is put to no new use:
@@ -197,13 +226,37 @@ pub fn doubt_held(state: &crate::state::State) -> bool {
 
 /// [`doubt_held`] for a number of rules that no state holds yet.
 pub fn doubt_held_number(rules: u32) -> bool {
-    rules >= DOUBT_HELD
+    base(rules) >= DOUBT_HELD
 }
 
 /// Whether a node whose build said `applies` can apply `rules`: one that
 /// said nothing cannot.
 pub fn can(applies: Option<Applies>, rules: u32) -> bool {
-    applies.is_some_and(|applies| applies.from <= rules && rules <= applies.to)
+    applies.is_some_and(|applies| applies.from <= base(rules) && !past(applies, rules))
+}
+
+/// Whether `rules` go past what a build that said `applies` can apply, by
+/// virtax's own number or by the version of the plugins.
+pub fn past(applies: Applies, rules: u32) -> bool {
+    base(rules) > base(applies.to) || line(rules) > line(applies.to)
+}
+
+/// The newest rules that go past neither `one` nor `other`, each the newest
+/// some build applies: the older of virtax's own numbers with the older
+/// version of the plugins. Beside a build of virtax at 14 without plugins one
+/// at 1013 is held to 13, which is neither's newest.
+fn within_both(one: u32, other: u32) -> u32 {
+    line(one).min(line(other)) * PLUGIN_LINE + base(one).min(base(other))
+}
+
+/// The rules a build that said `applies` can apply, in words: "5 to 13", or
+/// "5 to 13, and 1013" for one that has plugins.
+pub fn in_words(applies: Applies) -> String {
+    let Applies { from, to } = applies;
+    match line(to) {
+        0 => format!("{from} to {to}"),
+        _ => format!("{from} to {}, and {to}", base(to)),
+    }
 }
 
 /// What every node has said its build applies, by name, as the state has
@@ -278,8 +331,8 @@ pub fn raisable(state: &State, controls: &[String]) -> Option<u32> {
     let newest = nodes
         .iter()
         .map(|(_, applies)| applies.map(|applies| applies.to))
-        .min()??
-        .min(crate::APPLIES.to);
+        .reduce(|one, other| Some(within_both(one?, other?)))??;
+    let newest = within_both(newest, crate::APPLIES.to);
     (newest > agreed
         && nodes.iter().all(|(_, applies)| can(*applies, newest))
         && all_can(state, newest))
