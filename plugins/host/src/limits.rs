@@ -21,6 +21,45 @@ pub const MANIFEST: usize = 64 << 10;
 pub const SETTING_KEY: usize = 256;
 pub const SETTING_VALUE: usize = 64 << 10;
 
+/// The settings of a plugin at most, and the bytes of all their keys and
+/// values together: `init` is handed all of them, and must have the fuel to
+/// look at each.
+pub const SETTINGS: usize = 2_000;
+pub const SETTINGS_BYTES: usize = 256 << 10;
+
+/// The rows a plugin keeps at most, and the bytes of all their keys and
+/// values together: removing the plugin deletes them in one change.
+pub const ROWS: u32 = 20_000;
+pub const ROW_BYTES: u64 = 8 << 20;
+
+/// The bytes of a row's key and of its value.
+pub const ROW_KEY: usize = 256;
+pub const ROW_VALUE: usize = 64 << 10;
+
+/// The bytes of a message a hook answers with.
+pub const ANSWER: usize = 64 << 10;
+
+/// The bytes of the words a plugin refuses with.
+pub const REFUSAL: usize = 1 << 10;
+
+/// A page of things or of rows ends with the one that brings it to this many
+/// bytes.
+pub const PAGE: usize = 64 << 10;
+
+/// The bytes of what a change altered beside the one thing it is about. That
+/// one is told whatever its length, and the others while they fit.
+///
+/// To be told of something a plugin did not ask for must not use up its fuel:
+/// that would be its failure, and the change refused for it. Reading costs
+/// most where the labels are many and short, and what fits here then takes
+/// less than half of [`fuel::ADMIT`].
+pub const ALTERED: usize = 8 << 10;
+
+/// The lines one call may write to a node's log, and the bytes of each. What
+/// is past them is not written, and the plugin is not told.
+pub const LOG_LINES: u32 = 32;
+pub const LOG_LINE: usize = 1 << 10;
+
 /// Fuel, the engine's budget of instructions: a million take about a
 /// millisecond.
 pub mod fuel {
@@ -28,10 +67,20 @@ pub mod fuel {
     /// choose among 10,000 workers, and 0.17 million among 1,000.
     pub const PLACE: u64 = 2_000_000;
 
+    /// One call of `admit`.
+    pub const ADMIT: u64 = 5_000_000;
+
+    /// One call of `init`, which an operator asks for and which is rare.
+    pub const INIT: u64 = 20_000_000;
+
     /// All the hooks one change asks, together. A hook is asked only while
     /// what is left covers all it may use, so that no plugin is stopped, and
     /// blamed, for what another used.
     pub const CHANGE: u64 = 50_000_000;
+
+    /// What of [`CHANGE`] `place` leaves: were nothing left for `admit`,
+    /// which follows it, the change would be refused.
+    pub const NOT_FOR_PLACE: u64 = 2 * ADMIT;
 }
 
 /// The calls of `place` one change makes: one change can place many machines
@@ -47,6 +96,20 @@ pub const FAILURES_IN_A_ROW: u32 = 16;
 pub mod price {
     /// Every call.
     pub const CALL: u64 = 100;
-    /// Every byte read from the plugin or written to it.
+    /// Every byte read from the plugin and every byte of an answer to it,
+    /// whether the plugin has room for the answer or not.
     pub const BYTE: u64 = 1;
+    /// Every byte of a thing of the cluster besides. The state does not keep
+    /// a thing as a plugin is told of it: it is put together for the plugin,
+    /// each of its words made anew, and most of that is work where the words
+    /// are many and short.
+    pub const TOLD: u64 = 7;
+    /// Every row of the state that is looked at, whether it is one that was
+    /// asked for or not.
+    pub const ROW: u64 = 500;
+    /// Every one of the plugin's own rows that it writes or deletes, whether
+    /// it had such a row or not. The state takes them in once the change is
+    /// made, scattered as they may be, and each costs a node one to three
+    /// microseconds then.
+    pub const KEPT: u64 = 2_000;
 }

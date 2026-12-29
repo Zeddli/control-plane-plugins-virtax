@@ -6,7 +6,7 @@
 # and try them on your own computer with `cargo test`.
 [workspace]
 resolver = "3"
-members = ["near", "chaos"]
+members = ["near", "quota", "chaos"]
 
 [workspace.package]
 version = "0.1.0"

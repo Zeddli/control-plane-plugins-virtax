@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use prost::Message;
 use virtax_cluster::apply::{Outcome, apply_to};
 use virtax_cluster::proto::change::Change as C;
 use virtax_cluster::proto::{self, Change, PluginMode};
@@ -44,10 +45,27 @@ fn all_off(state: &State) -> State {
     off
 }
 
-/// Whether `change`, which took `before` to `after`, put a machine elsewhere
-/// than it would have with every plugin off.
-pub fn chosen_otherwise(before: &State, change: &Change, after: &State) -> bool {
+/// Whether `change`, which took `before` to `after` and came to `outcome`, put
+/// a machine elsewhere than it would have with every plugin off. One that a
+/// plugin refused put none anywhere.
+pub fn chosen_otherwise(before: &State, change: &Change, outcome: &Outcome, after: &State) -> bool {
+    if !matches!(outcome, Outcome::Done(_)) {
+        return false;
+    }
     let mut without = all_off(before);
     let _ = apply_to(&mut without, change.clone());
     placed(after) != placed(&without)
+}
+
+/// Whether a plugin refused a change that came to `outcome`, and whether it
+/// did by failing.
+pub fn refused_by_a_plugin(outcome: &Outcome) -> Option<bool> {
+    let Outcome::Refused(refusal) = outcome else {
+        return None;
+    };
+    (refusal.detail_type == "virtax.cluster.PluginRefused").then(|| {
+        proto::PluginRefused::decode(&refusal.detail[..])
+            .expect("the detail reads")
+            .failed
+    })
 }

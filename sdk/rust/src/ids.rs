@@ -118,6 +118,8 @@ ids! {
     PairingId;
     /// A sign-in at a browser that has begun.
     AttemptId;
+    /// A plugin's id, or its name: the API takes either, as no two plugins share a name.
+    PluginId;
 }
 
 macro_rules! of_things {
@@ -137,6 +139,7 @@ of_things! {
     crate::Point => PointId;
     crate::SecretStore => StoreId;
     crate::RegistryCredential => CredentialId;
+    crate::Plugin => PluginId;
     crate::PublicPort => PortId;
     crate::Host => HostId;
     crate::Zone => ZoneId;

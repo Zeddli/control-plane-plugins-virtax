@@ -155,6 +155,8 @@ named! {
     proto::Zone => "virtax.cluster.Zone",
     proto::Certificate => "virtax.cluster.Certificate",
     proto::KeptPlugin => "virtax.cluster.KeptPlugin",
+    proto::PluginNotTaken => "virtax.cluster.PluginNotTaken",
+    proto::PluginRefused => "virtax.cluster.PluginRefused",
 }
 
 failures! {
@@ -263,6 +265,7 @@ failures! {
     proto::CertificateInUse => "virtax.cluster.CertificateInUse", Conflict, "hosts still show the certificate";
     proto::NoSuchHostService => "virtax.cluster.NoSuchHostService", Missing, "the configuration has no such host service";
     proto::NoSuchGuestService => "virtax.cluster.NoSuchGuestService", Missing, "the configuration has no such guest service";
+    proto::NoSuchPlugin => "virtax.cluster.NoSuchPlugin", Missing, "no such plugin";
 }
 
 pub struct Limits {
@@ -461,7 +464,11 @@ fn in_its_words(state: &State, mut refusal: Refusal) -> Refusal {
 /// [`Noted`]. A change this node could not apply leaves `state` as it was.
 pub fn apply_noting(state: &mut State, change: proto::Change) -> Noted {
     let before = plugin::may_run(state, &change).then(|| state.copy_noting());
-    let mut noted = looked_at_noting(state, change);
+    let asks = Asks::All {
+        before: before.as_ref(),
+        aloud: true,
+    };
+    let mut noted = looked_at_noting(state, change, asks);
     if let Some(broken) = &noted.broken
         && let Some(before) = before
     {
@@ -477,11 +484,11 @@ pub fn apply_noting(state: &mut State, change: proto::Change) -> Noted {
 }
 
 /// Applies `change` as [`apply_noting`] does, but for a plugin this node
-/// cannot run, which is passed over as one without an opinion: for a view of
-/// what is not agreed yet, which holds nothing up.
-fn looked_at_noting(state: &mut State, change: proto::Change) -> Noted {
+/// cannot run, which is passed over as one without an opinion, and asks the
+/// plugins no more than `asks` says.
+fn looked_at_noting(state: &mut State, change: proto::Change, asks: Asks<'_>) -> Noted {
     let before = keys_looked_at(state, &change).then(|| state.copy_noting());
-    let mut noted = applied_noting(state, change);
+    let mut noted = applied_noting(state, change, asks);
     if let Some(before) = before
         && let Some(refusal) = key_too_long(state, &noted.touched)
     {
@@ -533,12 +540,12 @@ fn key_too_long(state: &State, touched: &crate::state::Touched) -> Option<Refusa
 /// keys of the rows it makes: what the door looks at those keys in, so that
 /// it refuses a change whose key the store cannot keep before it is
 /// proposed, at every rules, in its own words.
-pub(crate) fn applied_noting(state: &mut State, change: proto::Change) -> Noted {
+pub(crate) fn applied_noting(state: &mut State, change: proto::Change, asks: Asks<'_>) -> Noted {
     #[cfg(debug_assertions)]
     images::SETTLED_BEFORE.set(images::settled(state));
     #[cfg(debug_assertions)]
     pool::COLLECTED_BEFORE.set(images::settled(state) && pool::collected(state));
-    let ((outcome, collected), broken) = plugin::during(state, |state| {
+    let (outcome, collected, broken) = plugin::during(state, change, asks, |state, change| {
         let applied = match change.change {
             Some(change) => applied(state, change),
             None => Err(malformed("the change is empty")),
@@ -598,17 +605,22 @@ pub(crate) fn apply_own_noting(
             }
         }
         _ => {
-            let noted = looked_at_noting(state, change);
+            let noted = looked_at_noting(state, change, Asks::Place);
             return (noted.outcome, noted.touched);
         }
     };
-    let (outcome, _) = plugin::during(state, |state| match self::reported(state, own) {
-        Ok(answer) => {
-            settle(state);
-            Outcome::Done(answer)
-        }
-        Err(refusal) => Outcome::Refused(in_its_words(state, refusal)),
-    });
+    let (outcome, ..) = plugin::during(
+        state,
+        change,
+        Asks::Place,
+        |state, _| match self::reported(state, own) {
+            Ok(answer) => (Outcome::Done(answer), settle(state)),
+            Err(refusal) => (
+                Outcome::Refused(in_its_words(state, refusal)),
+                Collected::Nothing,
+            ),
+        },
+    );
     (outcome, state.take_touched())
 }
 
@@ -632,11 +644,16 @@ pub fn apply_again(
     change: proto::Change,
     collected: Collected,
 ) -> Result<Outcome, Broken> {
+    let before = plugin::may_run(state, &change).then(|| state.copy_noting());
+    let asks = Asks::All {
+        before: before.as_ref(),
+        aloud: false,
+    };
     if collected == Collected::Something || keys_looked_at(state, &change) {
-        let noted = looked_at_noting(state, change);
+        let noted = looked_at_noting(state, change, asks);
         return noted.broken.map_or(Ok(noted.outcome), Err);
     }
-    let (outcome, broken) = plugin::during(state, |state| {
+    let (outcome, _, broken) = plugin::during(state, change, asks, |state, change| {
         let applied = match change.change {
             Some(change) => applied(state, change),
             None => Err(malformed("the change is empty")),
@@ -649,9 +666,12 @@ pub fn apply_again(
                 for (_, pass) in passes {
                     pass(state);
                 }
-                Outcome::Done(answer)
+                (Outcome::Done(answer), Collected::Nothing)
             }
-            Err(refusal) => Outcome::Refused(in_its_words(state, refusal)),
+            Err(refusal) => (
+                Outcome::Refused(in_its_words(state, refusal)),
+                Collected::Nothing,
+            ),
         }
     });
     drop(state.take_touched());
@@ -659,6 +679,8 @@ pub fn apply_again(
 }
 
 pub use lockstep_host::Broken;
+pub(crate) use plugin::Asks;
+pub use plugin::{failure_of, tried};
 pub use pool::Collected;
 
 type Pass = fn(&mut State);
@@ -865,8 +887,11 @@ fn applied(state: &mut State, change: Change) -> Applied {
             false => Err(unknown_below_ninth()),
         },
         Change::InstallPlugin(install) => plugin::install(state, install),
+        Change::UpgradePlugin(upgrade) => plugin::upgrade(state, upgrade),
+        Change::UpdatePlugin(update) => plugin::update(state, update),
+        Change::ConfigurePlugin(configure) => plugin::configure(state, configure),
         Change::SetPluginMode(set) => plugin::set_mode(state, &set),
-        Change::RemovePlugin(remove) => plugin::remove(state, remove),
+        Change::RemovePlugin(remove) => plugin::remove(state, &remove),
         Change::Capacity(change) => place::capacity(state, change),
         Change::CreateCredential(change) => registries::create(state, change),
         Change::UpdateCredential(change) => registries::change(state, change),
@@ -3525,6 +3550,7 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
                     memory: start.memory,
                     ..Default::default()
                 }),
+                wanted: Phase::Running as i32,
                 from: from.clone(),
                 ..Default::default()
             };

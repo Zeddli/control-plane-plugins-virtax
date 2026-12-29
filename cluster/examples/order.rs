@@ -426,7 +426,7 @@ mod tests {
 
     /// Kinds written only from the rules that have plugins, which stand in
     /// key order for the same reason.
-    const OF_THE_PLUGINS: &[&str] = &["plugins", "plugin_modules"];
+    const OF_THE_PLUGINS: &[&str] = &["plugins", "plugin_modules", "plugin_rows"];
 
     #[test]
     fn the_order_run_runs_and_reorders_every_held_kind() {

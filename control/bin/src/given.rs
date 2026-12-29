@@ -7,7 +7,7 @@ use tonic::Status;
 use virtax_cluster::proto::{HostTarget, Learner, Target, learner};
 use virtax_control_api::{
     access, certificate, cluster, disk, fs, gateway, guest_service, host, host_service, inside,
-    issuer, license, machine, network, point, port, range, registry, secret, zone,
+    issuer, license, machine, network, plugin, point, port, range, registry, secret, zone,
 };
 use virtax_machine::proto::{
     Device, Egress, Environment, PortOrRange, SecretRef, Size, Start, UsesService, device,
@@ -56,6 +56,16 @@ fn each_filled(values: &[String], field: &Field) -> Result<(), Status> {
         .iter()
         .enumerate()
         .try_for_each(|(at, value)| filled(value, &field.at(at)))
+}
+
+fn keys_filled(
+    map: &std::collections::HashMap<String, String>,
+    field: &Field,
+) -> Result<(), Status> {
+    match map.contains_key("") {
+        true => Err(not_given(&field.key(""))),
+        false => Ok(()),
+    }
 }
 
 fn secret_ref(secret: &SecretRef, field: &Field) -> Result<(), Status> {
@@ -208,6 +218,11 @@ macro_rules! ids {
 
 ids! {
     license::InstallRequest => text;
+    plugin::GetRequest => plugin;
+    plugin::UpdateRequest => plugin;
+    plugin::EnableRequest => plugin;
+    plugin::DisableRequest => plugin;
+    plugin::RemoveRequest => plugin;
     machine::GetRequest => machine;
     machine::UpdateRequest => machine;
     machine::RemoveRequest => machine;
@@ -281,6 +296,29 @@ ids! {
     cluster::UndrainRequest => node;
     host_service::GetRequest => service;
     guest_service::GetRequest => service;
+}
+
+impl Given for plugin::InstallRequest {
+    fn given(&self) -> Result<(), Status> {
+        filled(&self.layer, &of("layer"))?;
+        bytes_filled(&self.module, &of("module"))?;
+        keys_filled(&self.config, &of("config"))
+    }
+}
+
+impl Given for plugin::UpgradeRequest {
+    fn given(&self) -> Result<(), Status> {
+        filled(&self.plugin, &of("plugin"))?;
+        bytes_filled(&self.module, &of("module"))
+    }
+}
+
+impl Given for plugin::ConfigureRequest {
+    fn given(&self) -> Result<(), Status> {
+        filled(&self.plugin, &of("plugin"))?;
+        keys_filled(&self.config, &of("config"))?;
+        each_filled(&self.unset, &of("unset"))
+    }
 }
 
 impl Given for machine::CreateRequest {

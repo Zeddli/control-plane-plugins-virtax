@@ -80,6 +80,7 @@ services! {
     host_service: host_service::host_service_client::HostServiceClient,
     guest_service: guest_service::guest_service_client::GuestServiceClient,
     license: license::license_client::LicenseClient,
+    plugin: plugin::plugin_client::PluginClient,
     usage_reports: usage_reports::usage_reports_client::UsageReportsClient,
 }
 

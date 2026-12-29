@@ -101,6 +101,9 @@ const NEVER_TAKEN_AT_FIVE: &[&str] = &[
     "virtax.cluster.Change.change=install_plugin",
     "virtax.cluster.Change.change=set_plugin_mode",
     "virtax.cluster.Change.change=remove_plugin",
+    "virtax.cluster.Change.change=upgrade_plugin",
+    "virtax.cluster.Change.change=update_plugin",
+    "virtax.cluster.Change.change=configure_plugin",
 ];
 
 /// Kinds of change a log at rules 5 makes but no run applies, with why.

@@ -278,6 +278,29 @@ pub enum Invalid {
         /// Why.
         why: crate::license::Rejection,
     },
+    /// The cluster does not take the module, the settings or the name a plugin was to have; nothing was changed.
+    PluginNotTaken {
+        /// Why.
+        why: String,
+        /// The API's own sentence, which says what it does not take, and why.
+        sentence: String,
+    },
+    /// The plugin cannot go by what it was given; nothing was changed.
+    PluginRefused {
+        /// The plugin's name.
+        plugin: String,
+        /// Why, in the plugin's own words, or how it failed.
+        why: String,
+        /// Whether it gave no answer.
+        failed: bool,
+        /// The API's own sentence, with all of that in it.
+        sentence: String,
+    },
+    /// Plugins do not run in this layer.
+    NoSuchLayer {
+        /// The layer given.
+        layer: String,
+    },
     /// A name, a label or a tag is longer than it may be, or there are too many of something.
     OverLimit {
         /// What is too long or too many.
@@ -525,7 +548,10 @@ impl Invalid {
             Self::NotSmaller { .. } => "a disk can be made larger, never smaller",
             Self::NotASignal { .. } => "this is not the name of a signal",
             Self::NotTaken { .. } => "the text is not a license this cluster takes",
-            Self::OverLimit { sentence, .. } => sentence,
+            Self::NoSuchLayer { .. } => "plugins run in the layer \"control\" and in no other",
+            Self::PluginNotTaken { sentence, .. }
+            | Self::PluginRefused { sentence, .. }
+            | Self::OverLimit { sentence, .. } => sentence,
             Self::RuleNotRead { .. } => "a part of a rule cannot be read",
             Self::NotGiven { .. } => "the request leaves out a field",
             Self::NotAName { .. } => {
@@ -630,6 +656,8 @@ impl fmt::Display for Invalid {
             Self::NotSmaller { size } => Said::new(self.reason()).field("size", size),
             Self::NotASignal { signal } => Said::new(self.reason()).field("signal", signal),
             Self::NotTaken { why } => Said::new(self.reason()).field("why", why),
+            Self::PluginNotTaken { .. } | Self::PluginRefused { .. } => Said::new(self.reason()),
+            Self::NoSuchLayer { layer } => Said::new(self.reason()).field("layer", layer),
             Self::OverLimit { what, .. } => Said::new(self.reason()).field("what", what),
             Self::RuleNotRead { rule, what } => Said::new(self.reason())
                 .field("rule", rule)
@@ -771,6 +799,11 @@ pub enum Missing {
     },
     /// The cluster has no license.
     NoLicense,
+    /// No such plugin.
+    NoSuchPlugin {
+        /// The id or the name given.
+        plugin: crate::PluginId,
+    },
     /// No such node.
     NoSuchNode {
         /// The name given.
@@ -882,6 +915,7 @@ impl Missing {
             Self::NoSuchSecret { .. } => "no such secret",
             Self::NoSuchCredential { .. } => "no such registry credential",
             Self::NoLicense => "the cluster has no license",
+            Self::NoSuchPlugin { .. } => "no such plugin",
             Self::NoSuchNode { .. } => "no such node",
             Self::NoSuchRange { .. } => "no such range",
             Self::NoSuchPort { .. } => "no such public port",
@@ -924,6 +958,7 @@ impl fmt::Display for Missing {
                 Said::new(self.reason()).field("credential", credential)
             }
             Self::NoLicense => Said::new(self.reason()),
+            Self::NoSuchPlugin { plugin } => Said::new(self.reason()).field("plugin", plugin),
             Self::NoSuchNode { node } => Said::new(self.reason()).field("node", node),
             Self::NoSuchRange { range } => Said::new(self.reason()).field("range", range),
             Self::NoSuchPort { port } => Said::new(self.reason()).field("port", port),
@@ -1607,6 +1642,18 @@ pub enum Forbidden {
         /// Each reserved target the request names, importing or exporting; none when it is the number alone.
         targets: Vec<String>,
     },
+    /// A plugin of the cluster does not let it stand: nothing of it was done.
+    PluginRefused {
+        /// The plugin's name.
+        plugin: String,
+        /// Why, in the plugin's own words, or how it failed.
+        why: String,
+        /// Whether it gave no answer: what a plugin does not allow is refused then, unless its setting `on_failure`
+        /// is `allow`.
+        failed: bool,
+        /// The API's own sentence, with all of that in it.
+        sentence: String,
+    },
     /// A failure of this class that this SDK does not know by name, with the API's own words.
     Other {
         /// The API's name for the failure; empty when it sent none.
@@ -1632,6 +1679,7 @@ impl Forbidden {
             Self::ReservedInTheFabric { .. } => {
                 "the routed network or one of the route targets is reserved in the cluster's configuration, and no network may name it"
             }
+            Self::PluginRefused { sentence, .. } => sentence,
             Self::Other { reason, .. } => reason,
         }
     }
@@ -1652,7 +1700,7 @@ impl fmt::Display for Forbidden {
                     (!targets.is_empty()).then(|| targets.join(", ")).as_ref(),
                 )
             }
-            Self::Other { .. } => Said::new(self.reason()),
+            Self::PluginRefused { .. } | Self::Other { .. } => Said::new(self.reason()),
         }
         .fmt(f)
     }
@@ -1931,7 +1979,7 @@ fn limited(value: i32) -> Option<Limited> {
     })
 }
 
-fn known(name: &str, bytes: &[u8], sentence: &str) -> Option<Error> {
+fn known(class: Class, name: &str, bytes: &[u8], sentence: &str) -> Option<Error> {
     let failure = match name {
         "virtax.control.access.NotAdmitted" => {
             let it: api::access::NotAdmitted = decoded(bytes)?;
@@ -2059,6 +2107,43 @@ fn known(name: &str, bytes: &[u8], sentence: &str) -> Option<Error> {
             })
         }
         "virtax.control.license.NoLicense" => Error::Missing(Missing::NoLicense),
+        "virtax.control.plugin.NoSuchLayer" => {
+            let it: api::plugin::NoSuchLayer = decoded(bytes)?;
+            Error::Invalid(Invalid::NoSuchLayer { layer: it.layer })
+        }
+        "virtax.cluster.NoSuchPlugin" => {
+            let it: cluster::NoSuchPlugin = decoded(bytes)?;
+            Error::Missing(Missing::NoSuchPlugin {
+                plugin: it.plugin.into(),
+            })
+        }
+        "virtax.cluster.PluginNotTaken" => {
+            let it: cluster::PluginNotTaken = decoded(bytes)?;
+            Error::Invalid(Invalid::PluginNotTaken {
+                why: it.why,
+                sentence: sentence.to_owned(),
+            })
+        }
+        // A plugin that refuses what it was itself given is not one that forbids something.
+        "virtax.cluster.PluginRefused" => {
+            let it: cluster::PluginRefused = decoded(bytes)?;
+            let (plugin, why, failed) = (it.plugin, it.why, it.failed);
+            let sentence = sentence.to_owned();
+            match class {
+                Class::Invalid => Error::Invalid(Invalid::PluginRefused {
+                    plugin,
+                    why,
+                    failed,
+                    sentence,
+                }),
+                _ => Error::Forbidden(Forbidden::PluginRefused {
+                    plugin,
+                    why,
+                    failed,
+                    sentence,
+                }),
+            }
+        }
         "virtax.machine.NotASignal" => {
             let it: model::NotASignal = decoded(bytes)?;
             Error::Invalid(Invalid::NotASignal { signal: it.signal })
@@ -2774,7 +2859,7 @@ impl From<tonic::Status> for Error {
             .next()
             .unwrap_or_default()
             .to_owned();
-        known(&name, &detail.value, status.message())
+        known(class, &name, &detail.value, status.message())
             .unwrap_or_else(|| other(class, name, status.message().to_owned()))
     }
 }

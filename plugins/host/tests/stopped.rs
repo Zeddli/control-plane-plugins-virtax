@@ -281,13 +281,9 @@ fn asking_the_host_costs_fuel() {
     };
     let one = used(2, 0) - used(1, 0);
     assert_eq!(used(9, 0) - used(8, 0), one, "every call the same");
-    let asked = price::CALL + 7 * price::BYTE;
+    let asked = price::CALL + (7 + 1000) * price::BYTE;
     assert!((asked..asked + 20).contains(&one), "{one}");
-    assert_eq!(
-        used(1, 1000) - used(1, 0),
-        1000 * price::BYTE,
-        "the bytes it is given"
-    );
+    assert_eq!(used(1, 1000), used(1, 0), "with room for it or without");
 }
 
 /// The fuel of one module, held to a number. A node that counts otherwise

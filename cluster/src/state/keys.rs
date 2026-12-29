@@ -451,7 +451,8 @@ kept!(
     super::TakenOf<super::Disks>,
     super::PinsHeld,
     super::Plugins,
-    super::PluginModules;
+    super::PluginModules,
+    super::PluginRows;
     #[cfg(test)] tests:
     super::tests::holdings::Clashing,
     super::tests::holdings::Numbered,

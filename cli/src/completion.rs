@@ -444,10 +444,11 @@ pub enum Thing {
     Issuer,
     HostService,
     GuestService,
+    Plugin,
 }
 
 impl Thing {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Machine,
         Self::Disk,
         Self::Point,
@@ -465,6 +466,7 @@ impl Thing {
         Self::Issuer,
         Self::HostService,
         Self::GuestService,
+        Self::Plugin,
     ];
 
     fn word(self) -> &'static str {
@@ -486,6 +488,7 @@ impl Thing {
             Self::Issuer => "issuer",
             Self::HostService => "host-service",
             Self::GuestService => "guest-service",
+            Self::Plugin => "plugin",
         }
     }
 
@@ -644,6 +647,23 @@ async fn list(thing: Thing, client: &virtax::Client) -> Result<Vec<Known>, Failu
                     point.name,
                     labelled(point.labels),
                     point.tags,
+                    beside,
+                )
+            })
+            .collect(),
+        // By name, as people know them: no two have the same.
+        Thing::Plugin => client
+            .plugins()
+            .list()
+            .await?
+            .into_iter()
+            .map(|plugin| {
+                let beside = vec![plugin.version, plugin.hooks.join(", ")];
+                described_by(
+                    plugin.name.clone(),
+                    plugin.name,
+                    labelled(plugin.labels),
+                    plugin.tags,
                     beside,
                 )
             })

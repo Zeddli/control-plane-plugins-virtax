@@ -4,14 +4,34 @@
 
 A plugin is one small WebAssembly file that takes part in virtax's control plane. It runs inside the replicated state, on every node, and every node that applies the same log comes to the same state.
 
-- **Works now:** a plugin chooses the worker for a new machine. The example [`near`](plugins/examples/near/src/lib.rs) keeps the machines made from one point on one worker, where they share memory. No command installs a plugin yet: for now only the tests run them.
-- **Comes next:** quotas, an API and commands, then metering.
+- **Works now:** a plugin chooses the worker for a new machine, may refuse a change to a machine, a disk or a point, and keeps rows of its own. `vx plugin` installs, configures, upgrades and removes plugins while the cluster runs.
+- **Examples:** [`near`](plugins/examples/near/src/lib.rs) keeps the machines made from one point on one worker, where they share memory. [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have: 100 creates at once, sent to three control nodes for a team that may have 10 machines, leave exactly 10.
+- **Comes next:** metering, and all of it on a real cluster. So far the tests run real control nodes, but stand in for the workers.
 - **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+
+To build the examples and check one on your own computer, with no cluster:
+
+```bash
+(cd plugins/examples && cargo build --release --target wasm32v1-none)
+cargo run -p virtax-cli -- plugin check --file plugins/examples/target/wasm32v1-none/release/quota.wasm
+```
+
+On a cluster that runs this build on every node, with this build's `vx`:
+
+```bash
+vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
+vx plugin set quota team.blue.machines=20
+vx plugin get quota
+vx plugin disable quota
+```
+
+A machine then needs a label that says whose it is, such as `--label team=blue`: `quota` refuses one without.
 
 To run the tests of the plugins:
 
 ```bash
 cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_planted
+cargo test -p virtax-control --test plugins
 ```
 
 The rest of this page is virtax's own README.

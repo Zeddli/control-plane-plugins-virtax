@@ -31,7 +31,7 @@ pub enum Hook {
 impl Hook {
     /// The hooks this build asks plugins at. A module whose manifest names
     /// another is refused: it would wait for a question nobody asks.
-    pub const ASKED: &[Self] = &[Self::Place];
+    pub const ASKED: &[Self] = &[Self::Init, Self::Place, Self::Admit];
 
     /// Its name in a manifest.
     #[must_use]
@@ -43,6 +43,17 @@ impl Hook {
             Self::Event => "event",
             Self::Call => "call",
         }
+    }
+
+    /// Whether a plugin may look for things there, and not only at those it
+    /// is told of.
+    pub(crate) fn looks_around(self) -> bool {
+        !matches!(self, Self::Place)
+    }
+
+    /// Whether a plugin may write its own rows there.
+    pub(crate) fn writes(self) -> bool {
+        !matches!(self, Self::Place)
     }
 }
 
@@ -278,7 +289,7 @@ mod tests {
     /// that a plugin never waits for a question nobody asks.
     #[test]
     fn a_hook_nobody_asks_at_yet_is_refused() {
-        for hook in ["init", "admit", "event", "call"] {
+        for hook in ["event", "call"] {
             let named = WHOLE.replace("\"place\"", &format!("\"{hook}\""));
             assert!(why(&named).contains(hook), "{hook}");
         }

@@ -188,7 +188,7 @@ pub use networks::{
 };
 pub use pins::PinsHeld;
 pub use places::{Places, PoolPlaces, first_places_missed};
-pub use plugins::{PluginModules, Plugins};
+pub use plugins::{PluginModules, PluginRows, Plugins};
 pub use points::{ByDisk, ByMachine, ByOf, PointEnvFrom, PointSecret, Points, Taken, Unready};
 #[cfg(test)]
 pub(crate) use streamed::each_row_as_before;

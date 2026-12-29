@@ -1,11 +1,15 @@
 //! The logs the plugin tests apply: virtax's own generated ones, at the rules
-//! that have plugins, and among their changes plugins installed, turned on
-//! and off and removed, and machines that somebody has to choose a worker
-//! for, most of them made from one point, so that they share its memory.
+//! that have plugins, and among their changes plugins installed, configured,
+//! upgraded, turned on and off and removed, and machines that somebody has to
+//! choose a worker for, most of them made from one point, so that they share
+//! its memory. Plugins refuse some of all of it.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
-use lockstep_built::{CHAOS, NEAR};
+use lockstep_built::{CHAOS, NEAR, QUOTA};
+use lockstep_host::limits;
+use lockstep_types::place::{Placing, Why, Worker, write};
 use virtax_cluster::proto::change::Change as C;
 use virtax_cluster::proto::reported::Reported;
 use virtax_cluster::proto::stored_layer_name::Name;
@@ -37,24 +41,31 @@ impl Dice {
     }
 }
 
-/// A module of its author's own making, whose `place` does `body` with its
-/// input at local 0, local 1 long.
-pub fn written(name: &str, body: &str) -> Vec<u8> {
+/// The version `version` of a module of its author's own making, whose `hook`
+/// does `body` with its input at local 0, local 1 long.
+pub fn written(name: &str, version: u32, hook: &str, body: &str) -> Vec<u8> {
+    let answer = match hook {
+        "place" => "i32",
+        _ => "i64",
+    };
     wat::parse_str(format!(
-        r#"(module (memory (export "memory") 2 2)
+        r#"(module
+            (import "virtax" "kv_put" (func $kv_put (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 2 2)
+            (data (i32.const 64) "\\0a\\05never")
             (global $calls (mut i32) (i32.const 0))
             (func (export "vx_alloc") (param i32) (result i32) i32.const 1024)
             (func $deeper (param i32) (result i32)
                 (i32.add (call $deeper (local.get 0)) (i32.const 1)))
-            (func (export "vx_place") (param i32 i32) (result i32) {body})
-            (@custom "virtax.plugin" "{{\"abi\":1,\"name\":\"{name}\",\"version\":\"1\",\"hooks\":[\"place\"]}}"))"#
+            (func (export "vx_{hook}") (param i32 i32) (result {answer}) {body})
+            (@custom "virtax.plugin" "{{\"abi\":1,\"name\":\"{name}\",\"version\":\"{version}\",\"hooks\":[\"{hook}\"]}}"))"#
     ))
     .expect("it is written right")
 }
 
-/// What hostile and careless authors write: each fails in its own way, but
-/// for the last three.
-pub const WRITTEN: [(&str, &str); 10] = [
+/// What hostile and careless authors write to choose workers: each fails in
+/// its own way, but for the last three.
+pub const WRITTEN: [(&str, &str); 11] = [
     ("stops", "unreachable"),
     ("spins", "(loop $again (br $again)) unreachable"),
     ("too-deep", "(call $deeper (i32.const 1))"),
@@ -62,6 +73,10 @@ pub const WRITTEN: [(&str, &str); 10] = [
     ("divides", "(i32.div_u (local.get 0) (i32.const 0))"),
     ("names-nobody", "(i32.load offset=4 (local.get 0))"),
     ("makes-numbers-up", "(i32.const -7)"),
+    (
+        "writes-where-it-may-not",
+        "(call $kv_put (i32.const 64) (i32.const 1) (i32.const 64) (i32.const 1))",
+    ),
     ("grows", "(memory.grow (i32.const 1))"),
     (
         "takes-the-last",
@@ -74,6 +89,21 @@ pub const WRITTEN: [(&str, &str); 10] = [
     ),
 ];
 
+/// And to refuse changes: each refuses all it is asked about, most of them by
+/// failing. The last writes a row first.
+pub const REFUSERS: [(&str, &str); 6] = [
+    ("refuses-all", "(i64.const 0x4000000007)"),
+    ("stops-at-admit", "unreachable"),
+    ("spins-at-admit", "(loop $again (br $again)) unreachable"),
+    ("answers-garbage", "(i64.const 0x40000000ff)"),
+    ("answers-too-long", "(i64.const 0x40000fffff)"),
+    (
+        "writes-and-stops",
+        "(drop (call $kv_put (i32.const 64) (i32.const 1) (i32.const 64) (i32.const 7)))
+         unreachable",
+    ),
+];
+
 /// Three workers, a point captured on the first, and then `machines` made of
 /// it, each asked for with no word on where: with the plugin `near` on when
 /// `near`.
@@ -82,7 +112,7 @@ pub fn of_one_point(machines: usize, near: bool) -> Vec<Change> {
     log.changes = generator::generated(1, 0, RULES);
     log.changes.truncate(FIRST);
     if near {
-        log.install(NEAR.to_vec(), "near", &[]);
+        log.install(Module::Near, &[]);
     }
     log.point();
     for _ in 0..machines {
@@ -94,9 +124,9 @@ pub fn of_one_point(machines: usize, near: bool) -> Vec<Change> {
     log.changes
 }
 
-/// Both examples installed, and off.
+/// The examples installed, and off.
 pub fn installed_and_off() -> Vec<Change> {
-    [("near", NEAR), ("chaos", CHAOS)]
+    [("near", NEAR), ("chaos", CHAOS), ("quota", QUOTA)]
         .into_iter()
         .map(|(name, module)| Change {
             change: Some(C::InstallPlugin(proto::InstallPlugin {
@@ -137,12 +167,58 @@ const POINT: &str = "shared";
 const POINT_MEMORY: &str = "shared-memory";
 const POINT_DISK: &str = "shared-boot";
 
+/// The plugin that uses nearly all its fuel ([`Log::one_at_the_edge`]).
+pub const EDGE: &str = "plg-edge";
+
+/// [`CHAOS`] in another file: a section that says nothing is added to it.
+fn another_chaos() -> Vec<u8> {
+    let name = b"edge";
+    let length = u8::try_from(name.len()).expect("a short name");
+    // The kind of a section that says nothing, how long it is, and its name.
+    [CHAOS, &[0, length + 1, length], name].concat()
+}
+
+/// Which module a plugin has.
+#[derive(Clone, Copy)]
+enum Module {
+    Near,
+    Chaos,
+    Quota,
+    /// One of [`WRITTEN`] or [`REFUSERS`]: its name, its hook and its body.
+    Written(&'static str, &'static str, &'static str),
+}
+
+impl Module {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Near => "near",
+            Self::Chaos => "chaos",
+            Self::Quota => "quota",
+            Self::Written(name, ..) => name,
+        }
+    }
+
+    /// Its bytes, those of a later `version` where there is one.
+    fn bytes(self, version: u32) -> Vec<u8> {
+        match self {
+            Self::Near => NEAR.to_vec(),
+            Self::Chaos => CHAOS.to_vec(),
+            Self::Quota => QUOTA.to_vec(),
+            Self::Written(name, hook, body) => written(name, version, hook, body),
+        }
+    }
+}
+
 struct Log {
     dice: Dice,
     changes: Vec<Change>,
-    /// The ids of the plugins installed so far, removed ones among them.
-    plugins: Vec<String>,
+    /// The ids of the plugins installed so far, removed ones among them, and
+    /// the module of each.
+    plugins: Vec<(String, Module)>,
     installed: u64,
+    /// Which of [`WRITTEN`] comes next: they take turns, from another one on
+    /// in each log, so that a few logs have them all.
+    written: usize,
     machines: Vec<String>,
     made: u64,
     /// Of the reports made here, past those of the generator.
@@ -156,6 +232,7 @@ impl Log {
             changes: Vec::new(),
             plugins: Vec::new(),
             installed: 0,
+            written: usize::try_from(seed).unwrap_or(0),
             machines: Vec::new(),
             made: 0,
             sequence: 1 << 32,
@@ -187,118 +264,281 @@ impl Log {
     }
 
     fn begins(&mut self) {
-        self.install(NEAR.to_vec(), "near", &[]);
+        self.one_at_the_edge();
+        self.install(Module::Near, &[]);
         self.point();
-        self.install(CHAOS.to_vec(), "chaos", &[("seed", String::from("1"))]);
+        let calm_enough = [("seed", String::from("1")), ("refuses", String::from("2"))];
+        self.install(Module::Chaos, &calm_enough);
         for _ in 0..6 {
             self.machine();
         }
+        self.the_one_at_the_edge_is_asked();
     }
 
     fn step(&mut self) {
-        match self.dice.roll(24) {
+        match self.dice.roll(32) {
             0 | 1 => self.some_plugin(),
             2 => self.a_plugin_that_is_none(),
             3..=5 => self.some_mode(),
             6 | 7 => {
-                if let Some(plugin) = self.dice.of(&self.plugins).cloned() {
+                if let Some((plugin, _)) = self.dice.of(&self.plugins).cloned() {
                     self.push(C::RemovePlugin(proto::RemovePlugin { plugin }));
                 }
             }
             8..=15 => self.machine(),
             16 => self.many_wait(),
+            17 => self.a_refuser_comes_and_goes(),
+            18 => self.a_quota_comes_and_goes(),
+            19 | 20 => self.some_upgrade(),
+            21 | 22 => self.some_settings(),
+            23 => self.some_name(),
+            24 => self.the_one_at_the_edge_is_asked(),
             _ => self.some_machine_goes_on(),
         }
     }
 
-    fn install(&mut self, module: Vec<u8>, name: &str, settings: &[(&str, String)]) {
+    fn install(&mut self, module: Module, settings: &[(&str, String)]) -> String {
+        self.install_bytes(module, module.bytes(1), settings)
+    }
+
+    fn install_bytes(
+        &mut self,
+        module: Module,
+        bytes: Vec<u8>,
+        settings: &[(&str, String)],
+    ) -> String {
         self.installed += 1;
         let id = format!("plg-{:02}", self.dice.roll(100));
-        self.plugins.push(id.clone());
+        self.plugins.push((id.clone(), module));
         let mode = match self.dice.roll(8) {
             0 => PluginMode::Off,
             _ => PluginMode::On,
         };
         let labels = self.labels();
         self.push(C::InstallPlugin(proto::InstallPlugin {
-            id,
-            module,
-            settings: settings
-                .iter()
-                .map(|(key, value)| proto::PluginSetting {
-                    key: String::from(*key),
-                    value: value.clone(),
-                })
-                .collect(),
+            id: id.clone(),
+            module: bytes,
+            settings: set(settings),
             described: Some(model::Described {
-                name: Some(format!("{name}-{}", self.installed)),
+                name: Some(format!("{}-{}", module.name(), self.installed)),
                 labels: Some(model::Labels { labels }),
                 tags: None,
             }),
             mode: mode.into(),
         }));
+        id
+    }
+
+    /// Installs `chaos` so that it uses nearly all its fuel at `place`. It is
+    /// off, and nothing else in the log touches it.
+    ///
+    /// It is a module of its own: no other plugin that a node asks has any of
+    /// it compiled. And it is the first of all, so while it is on no other is
+    /// asked where a machine goes, for it always has an opinion.
+    fn one_at_the_edge(&mut self) {
+        let settings = [
+            ("seed", String::from("7")),
+            ("refuses", String::from("0")),
+            ("rounds", NEARLY_ALL.to_string()),
+            ("calm", String::from("yes")),
+        ];
+        self.push(C::InstallPlugin(proto::InstallPlugin {
+            id: String::from(EDGE),
+            module: another_chaos(),
+            settings: set(&settings),
+            described: Some(model::Described {
+                name: Some(String::from("edge")),
+                ..Default::default()
+            }),
+            mode: PluginMode::Off.into(),
+        }));
+    }
+
+    /// Long enough that a node which starts again every few changes does so
+    /// meanwhile, and has it compiled anew.
+    fn the_one_at_the_edge_is_asked(&mut self) {
+        self.mode(String::from(EDGE), PluginMode::On);
+        for _ in 0..4 {
+            self.machine();
+        }
+        self.mode(String::from(EDGE), PluginMode::Off);
+    }
+
+    fn seed(&mut self) -> (&'static str, String) {
+        ("seed", self.dice.roll(1 << 32).to_string())
     }
 
     fn some_plugin(&mut self) {
         match self.dice.roll(8) {
-            0 | 1 => {
+            0 => {
                 let full_at = self.dice.roll(120).to_string();
-                self.install(NEAR.to_vec(), "near", &[("full_at", full_at)]);
+                self.install(Module::Near, &[("full_at", full_at)]);
             }
-            2 | 3 => {
-                let seed = self.dice.roll(1 << 32).to_string();
-                self.install(CHAOS.to_vec(), "chaos", &[("seed", seed)]);
+            1 | 2 => {
+                let refuses = ("refuses", self.dice.roll(8).to_string());
+                let mut settings = vec![self.seed(), refuses];
+                if self.dice.roll(2) == 0 {
+                    settings.push(("on_failure", String::from("allow")));
+                }
+                self.install(Module::Chaos, &settings);
             }
-            4 | 5 => {
-                let seed = self.dice.roll(1 << 32).to_string();
-                self.install(
-                    CHAOS.to_vec(),
-                    "chaos",
-                    &[
-                        ("seed", seed),
-                        ("rounds", NEARLY_ALL.to_string()),
-                        ("calm", String::from("yes")),
-                    ],
-                );
+            3 | 4 => {
+                let settings = [
+                    self.seed(),
+                    ("refuses", String::from("0")),
+                    ("rounds", NEARLY_ALL.to_string()),
+                    ("calm", String::from("yes")),
+                ];
+                self.install(Module::Chaos, &settings);
             }
             _ => {
-                if let Some((name, body)) = self.dice.of(&WRITTEN).copied() {
-                    self.install(written(name, body), name, &[]);
-                }
+                let (name, body) = WRITTEN[self.written % WRITTEN.len()];
+                self.written += 1;
+                self.install(Module::Written(name, "place", body), &[]);
             }
         }
     }
 
     /// Installs that every node must refuse for the same reason.
     fn a_plugin_that_is_none(&mut self) {
-        let mut module = match self.dice.roll(2) {
-            0 => NEAR.to_vec(),
-            _ => CHAOS.to_vec(),
+        let module = match self.dice.roll(3) {
+            0 => Module::Near,
+            1 => Module::Quota,
+            _ => Module::Chaos,
         };
-        let long = u64::try_from(module.len()).unwrap_or(1);
+        let mut bytes = module.bytes(1);
+        let long = u64::try_from(bytes.len()).unwrap_or(1);
         let at = usize::try_from(self.dice.roll(long)).unwrap_or(0);
-        match self.dice.roll(3) {
-            0 => module.truncate(at),
-            1 => module[at] ^= 1 << self.dice.roll(8),
-            _ => {
+        match self.dice.roll(4) {
+            0 => bytes.truncate(at),
+            1 => bytes[at] ^= 1 << self.dice.roll(8),
+            2 => {
                 let twice = [("seed", String::from("1")), ("seed", String::from("2"))];
-                return self.install(module, "twice", &twice);
+                self.install(module, &twice);
+                return;
+            }
+            _ => {
+                let how = ["refuse", "stop", "loop"];
+                let how = self.dice.of(&how).copied().unwrap_or_default();
+                let settings = [self.seed(), ("init", String::from(how))];
+                self.install(Module::Chaos, &settings);
+                return;
             }
         }
-        self.install(module, "damaged", &[]);
+        self.install_bytes(module, bytes, &[]);
+    }
+
+    fn mode(&mut self, plugin: String, mode: PluginMode) {
+        self.push(C::SetPluginMode(proto::SetPluginMode {
+            plugin,
+            mode: mode.into(),
+        }));
     }
 
     fn some_mode(&mut self) {
-        let Some(plugin) = self.dice.of(&self.plugins).cloned() else {
+        let Some((plugin, _)) = self.dice.of(&self.plugins).cloned() else {
             return;
         };
         let mode = match self.dice.roll(3) {
             0 => PluginMode::Off,
             _ => PluginMode::On,
         };
-        self.push(C::SetPluginMode(proto::SetPluginMode {
+        self.mode(plugin, mode);
+    }
+
+    /// While one of [`REFUSERS`] is on next to nothing is done, so it is
+    /// turned off soon.
+    fn a_refuser_comes_and_goes(&mut self) {
+        let Some((name, body)) = self.dice.of(&REFUSERS).copied() else {
+            return;
+        };
+        let lenient = [("on_failure", String::from("allow"))];
+        let settings = &lenient[..usize::from(self.dice.roll(3) == 0)];
+        let plugin = self.install(Module::Written(name, "admit", body), settings);
+        self.machine();
+        self.some_machine_goes_on();
+        self.some_machine_goes_on();
+        self.mode(plugin, PluginMode::Off);
+    }
+
+    /// Teams reach their limits, which are then changed; what is not of a
+    /// team is refused all that time.
+    fn a_quota_comes_and_goes(&mut self) {
+        let limit = |most: u64| ("team.team-1.machines", most.to_string());
+        let few = limit(self.dice.roll(4));
+        let memory = ("team.team-0.memory", String::from("768MiB"));
+        let plugin = self.install(Module::Quota, &[few, memory]);
+        for _ in 0..4 {
+            self.machine();
+        }
+        let more = limit(4 + self.dice.roll(8));
+        let set = match self.dice.roll(3) {
+            0 => set(&[("team.team-1.machines", String::from("lots"))]),
+            _ => set(&[more]),
+        };
+        self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
+            plugin: plugin.clone(),
+            set,
+            unset: vec![String::from("team.team-0.memory")],
+        }));
+        for _ in 0..3 {
+            self.machine();
+        }
+        self.mode(plugin, PluginMode::Off);
+    }
+
+    /// Another version of a plugin, or now and then of another one.
+    fn some_upgrade(&mut self) {
+        let Some((plugin, module)) = self.dice.of(&self.plugins).cloned() else {
+            return;
+        };
+        let module = match self.dice.roll(6) {
+            0 => Module::Quota,
+            _ => module,
+        };
+        let version = 2 + u32::try_from(self.dice.roll(3)).unwrap_or(0);
+        self.push(C::UpgradePlugin(proto::UpgradePlugin {
             plugin,
-            mode: mode.into(),
+            module: module.bytes(version),
+        }));
+    }
+
+    fn some_settings(&mut self) {
+        let Some((plugin, _)) = self.dice.of(&self.plugins).cloned() else {
+            return;
+        };
+        let mut set_to = vec![self.seed()];
+        let mut unset = Vec::new();
+        match self.dice.roll(8) {
+            0 => set_to.push(("init", String::from("refuse"))),
+            1 => set_to.push(("init", String::from("stop"))),
+            2 => set_to.push(("on_failure", String::from("sometimes"))),
+            3 => unset.push(String::from("seed")),
+            4 => set_to.push(("refuses", self.dice.roll(12).to_string())),
+            5 => unset.push(String::from("calm")),
+            _ => set_to.push(("on_failure", String::from("allow"))),
+        }
+        self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
+            plugin,
+            set: set(&set_to),
+            unset,
+        }));
+    }
+
+    /// Another name, which another plugin may have.
+    fn some_name(&mut self) {
+        let Some((plugin, module)) = self.dice.of(&self.plugins).cloned() else {
+            return;
+        };
+        let name = format!("{}-{}", module.name(), self.dice.roll(self.installed + 1));
+        let labels = self.labels();
+        self.push(C::UpdatePlugin(proto::UpdatePlugin {
+            plugin,
+            described: Some(model::Described {
+                name: Some(name),
+                labels: Some(model::Labels { labels }),
+                tags: None,
+            }),
         }));
     }
 
@@ -330,7 +570,11 @@ impl Log {
     }
 
     fn create(&mut self, id: &str, from: model::start::From, on: &str) {
-        let labels = self.labels();
+        let mut labels = self.labels();
+        if self.dice.roll(4) != 0 {
+            let team = format!("team-{}", self.dice.roll(3));
+            labels.insert(String::from("team"), team);
+        }
         self.push(C::CreateMachine(proto::CreateMachine {
             id: String::from(id),
             start: Some(model::Start { from: Some(from) }),
@@ -550,8 +794,50 @@ impl Log {
     }
 }
 
-/// So many bytes to hash that `chaos` uses nearly all its fuel, 1.986 of its
-/// 2 million: a node that counted a little more of it for the same call, as
-/// for compiling what it calls, would have it stopped. `plugins_planted.rs`
-/// notices when a new build of `chaos` needs another number.
-pub const NEARLY_ALL: u64 = 66_000;
+fn set(settings: &[(&str, String)]) -> Vec<proto::PluginSetting> {
+    settings
+        .iter()
+        .map(|(key, value)| proto::PluginSetting {
+            key: String::from(*key),
+            value: value.clone(),
+        })
+        .collect()
+}
+
+/// So many bytes to hash that `chaos`, as it is built now, uses all but
+/// [`TO_SPARE`] of its fuel: a node that counted a little more of it for the
+/// same call, as for compiling what it calls, would have it stopped.
+static NEARLY_ALL: LazyLock<u64> = LazyLock::new(|| {
+    /// The one setting that is asked for.
+    struct Rounds(String);
+    impl lockstep_host::Cluster for Rounds {
+        fn setting(&self, key: &str) -> Option<&str> {
+            (key == "rounds").then_some(self.0.as_str())
+        }
+    }
+    let chaos = lockstep_host::Plugin::new(CHAOS).expect("chaos is a plugin");
+    let workers = ["w1", "w2", "w3"].map(|name| Worker {
+        name,
+        ..Worker::default()
+    });
+    let placing = Placing {
+        why: Why::Create,
+        cpus: 1,
+        memory: 1 << 28,
+        view: &[0; 200],
+    };
+    let input = write(&placing, &workers).expect("short enough");
+    let used = |rounds: u64| {
+        let ran = chaos.place(&input, workers.len(), &Rounds(rounds.to_string()));
+        ran.expect("it runs").fuel
+    };
+    let (few, twice) = (used(FEW), used(2 * FEW));
+    FEW + (limits::fuel::PLACE - TO_SPARE - few) * FEW / (twice - few)
+});
+
+/// Enough bytes to tell what one more costs.
+const FEW: u64 = 10_000;
+/// More than the logs' questions differ from each other by, some 1,200, and
+/// less than it costs to compile what `chaos` calls at `place` alone, some
+/// 6,900.
+const TO_SPARE: u64 = 3_000;

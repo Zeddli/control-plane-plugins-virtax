@@ -35,7 +35,7 @@ use log::RULES;
 use paths::{PATHS, Path, along, start};
 use virtax_cluster::apply::{Outcome, apply_to};
 use virtax_cluster::proto::{self, Change, PluginFailure};
-use virtax_cluster::state::{Machines, Plugins, State};
+use virtax_cluster::state::{Machines, PluginRows, Plugins, State};
 use virtax_machine::proto as model;
 
 const SEEDS: [u64; 4] = [1, 2, 6, 8];
@@ -135,9 +135,12 @@ fn a_process_of_its_own_comes_to_the_same_state() {
 /// What the plugins of a log came to while it was applied.
 #[derive(Default, Debug)]
 struct Seen {
-    installed: usize,
-    not_installed: usize,
-    removed: usize,
+    /// The changes to plugins by their kind: those done, and those refused.
+    of_plugins: BTreeMap<String, (usize, usize)>,
+    /// The other changes plugins refused, by their kind: those a plugin gave
+    /// a reason for, and those one failed at.
+    refused: BTreeMap<String, (usize, usize)>,
+    most_rows: usize,
     failures: BTreeSet<PluginFailure>,
     set_aside: BTreeSet<String>,
     most_at_once: usize,
@@ -163,16 +166,24 @@ fn seen(seed: u64) -> Seen {
     for change in log::generated(seed, STEPS) {
         let kind = kind(&change);
         let before = state.clone();
-        let done = matches!(apply_to(&mut state, change.clone()), Outcome::Done(_));
-        if choices::chosen_otherwise(&before, &change, &state) {
+        let outcome = apply_to(&mut state, change.clone());
+        if choices::chosen_otherwise(&before, &change, &outcome, &state) {
             *seen.chosen.entry(kind.clone()).or_default() += 1;
         }
-        match (kind.as_str(), done) {
-            ("InstallPlugin", true) => seen.installed += 1,
-            ("InstallPlugin", false) => seen.not_installed += 1,
-            ("RemovePlugin", true) => seen.removed += 1,
-            _ => {}
+        if kind.contains("Plugin") {
+            let (done, refused) = seen.of_plugins.entry(kind).or_default();
+            match outcome {
+                Outcome::Done(_) => *done += 1,
+                Outcome::Refused(_) => *refused += 1,
+            }
+        } else if let Some(failed) = choices::refused_by_a_plugin(&outcome) {
+            let (said_why, by_failing) = seen.refused.entry(kind).or_default();
+            match failed {
+                false => *said_why += 1,
+                true => *by_failing += 1,
+            }
         }
+        seen.most_rows = seen.most_rows.max(state.table::<PluginRows>().len());
         for plugin in state.table::<Plugins>().in_order() {
             for health in &plugin.health {
                 seen.failures.insert(health.last());
@@ -200,6 +211,8 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
         PluginFailure::DividedByZero,
         PluginFailure::TooDeep,
         PluginFailure::Answer,
+        PluginFailure::TooLong,
+        PluginFailure::Misused,
     ]
     .into();
     let failures: BTreeSet<PluginFailure> = seen
@@ -208,19 +221,35 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
         .collect();
     assert!(failures.is_superset(&every), "{failures:?}");
     for seen in &seen {
-        assert!(seen.installed >= 10, "{seen:?}");
-        assert!(seen.not_installed >= 1, "{seen:?}");
-        assert!(seen.removed >= 1, "{seen:?}");
+        let of = |kind: &str| seen.of_plugins.get(kind).copied().unwrap_or_default();
+        for (kind, done, refused) in [
+            ("InstallPlugin", 10, 1),
+            ("UpgradePlugin", 5, 1),
+            ("ConfigurePlugin", 5, 1),
+            ("UpdatePlugin", 1, 1),
+            ("SetPluginMode", 10, 1),
+            ("RemovePlugin", 1, 1),
+        ] {
+            let of = of(kind);
+            assert!(of.0 >= done && of.1 >= refused, "{kind}: {seen:?}");
+        }
         assert!(seen.most_at_once >= 5, "{seen:?}");
-        assert!(seen.chosen.values().sum::<usize>() >= 50, "{seen:?}");
+        assert!(seen.most_rows >= 20, "{seen:?}");
+        assert!(seen.refused.len() >= 6, "{seen:?}");
     }
+    let sum = |of: &dyn Fn(&Seen) -> usize| seen.iter().map(of).sum::<usize>();
+    let chosen = sum(&|seen| seen.chosen.values().sum());
+    let said_why = sum(&|seen| seen.refused.values().map(|of| of.0).sum());
+    let by_failing = sum(&|seen| seen.refused.values().map(|of| of.1).sum());
+    println!("{chosen} chosen, {said_why} refused with a reason, {by_failing} by a failure");
+    assert!(chosen >= 100 && said_why >= 100 && by_failing >= 100);
     assert!(seen.iter().any(|seen| !seen.set_aside.is_empty()));
 }
 
 /// The fields of a state only this test's two clusters may differ in: the
 /// rules' number, and what of the plugins is kept.
 const OF_THE_RULES: u32 = 39;
-const OF_THE_PLUGINS: [u32; 2] = [1001, 1002];
+const OF_THE_PLUGINS: [u32; 3] = [1001, 1002, 1003];
 
 /// A state written out in one way, but for its fields `but`.
 fn written_but(shape: &canonical::Shape, state: &State, but: &[u32]) -> Vec<u8> {
@@ -296,7 +325,7 @@ fn plugins_that_are_off_do_nothing() {
             let outcome = apply_to(&mut with, change);
             assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
         }
-        assert_eq!(with.table::<Plugins>().len(), 2);
+        assert_eq!(with.table::<Plugins>().len(), 3);
         do_the_same(
             without,
             with,

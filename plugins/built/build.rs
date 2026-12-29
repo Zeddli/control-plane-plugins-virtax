@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PLUGINS: [&str; 2] = ["near", "chaos"];
+const PLUGINS: [&str; 3] = ["near", "quota", "chaos"];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
@@ -14,7 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             examples.join(watched).display()
         );
     }
-    for package in [examples.join("near"), examples.join("chaos")]
+    for package in PLUGINS
+        .map(|plugin| examples.join(plugin))
         .into_iter()
         .chain(["../sdk", "../types"].map(PathBuf::from))
     {

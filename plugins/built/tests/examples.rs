@@ -3,27 +3,40 @@
 
 use std::collections::BTreeMap;
 
-use lockstep_built::{CHAOS, NEAR};
-use lockstep_host::{Cluster, Failure, Placed, Plugin, Ran, Unfit, limits};
-use lockstep_types::Machine;
+use lockstep_built::{CHAOS, NEAR, QUOTA};
+use lockstep_host::{Cluster, Failure, Hook, Placed, Plugin, Ran, Unfit, Wrote, limits};
 use lockstep_types::place::{Placing, Why, Worker, write};
+use lockstep_types::{
+    Action, Admit, Init, Label, Machine, MachineAltered, Phase, Step, Total, Verdict,
+};
 use prost::Message;
 
+/// A cluster of which a plugin sees its settings, and that every label has
+/// the same machines.
 #[derive(Default)]
-struct Settings(BTreeMap<&'static str, String>);
+struct Settings {
+    of: BTreeMap<&'static str, String>,
+    total: Total,
+}
 
 impl Cluster for Settings {
     fn setting(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(String::as_str)
+        self.of.get(key).map(String::as_str)
+    }
+
+    fn total(&self, _: &str, _: &str) -> Total {
+        self.total
     }
 }
 
 fn settings(of: &[(&'static str, &str)]) -> Settings {
-    Settings(
-        of.iter()
+    Settings {
+        of: of
+            .iter()
             .map(|(key, value)| (*key, String::from(*value)))
             .collect(),
-    )
+        ..Settings::default()
+    }
 }
 
 const GIB: u64 = 1 << 30;
@@ -73,10 +86,14 @@ fn asked_of(plugin: &Plugin, workers: usize, input: &[u8], of: &Settings) -> Ran
 
 #[test]
 fn virtax_takes_every_example() {
-    for (module, name) in [(NEAR, "near"), (CHAOS, "chaos")] {
+    for (module, name, most) in [
+        (NEAR, "near", 8 << 10),
+        (QUOTA, "quota", 64 << 10),
+        (CHAOS, "chaos", 256 << 10),
+    ] {
         let plugin = Plugin::new(module).expect(name);
         assert_eq!(plugin.manifest().name, name);
-        assert!(module.len() < 64 << 10, "{name} has {} bytes", module.len());
+        assert!(module.len() < most, "{name} has {} bytes", module.len());
     }
     let near = Plugin::new(NEAR).expect("near");
     assert_eq!(near.manifest().settings[0].key, "full_at");
@@ -163,10 +180,12 @@ fn a_damaged_module_is_refused_or_runs_alike_every_time() {
         usize::try_from(dice % most as u64).expect("below a usize")
     };
     let input = input(5, 3, 7);
+    let change = creates(&["blue"]);
     let (mut refused, mut ran) = (0, 0);
     for _ in 0..1500 {
-        let mut module = match roll(2) {
+        let mut module = match roll(3) {
             0 => NEAR.to_vec(),
+            1 => QUOTA.to_vec(),
             _ => CHAOS.to_vec(),
         };
         for _ in 0..=roll(3) {
@@ -178,14 +197,179 @@ fn a_damaged_module_is_refused_or_runs_alike_every_time() {
             Err(Unfit::Broken(broken)) => panic!("{broken}"),
             Ok(plugin) => {
                 ran += 1;
-                let first = plugin.place(&input, 5, &Settings::default());
-                let first = first.expect("no damage breaks the node");
+                let does = |plugin: &Plugin| {
+                    let hooks = &plugin.manifest().hooks;
+                    let of = Settings::default();
+                    let placed = hooks
+                        .contains(&Hook::Place)
+                        .then(|| plugin.place(&input, 5, &of));
+                    let admitted = hooks
+                        .contains(&Hook::Admit)
+                        .then(|| plugin.admit(&change, &of));
+                    (
+                        placed.map(|ran| ran.expect("no damage breaks the node")),
+                        admitted.map(|ran| ran.expect("no damage breaks the node")),
+                    )
+                };
                 let again = Plugin::new(&module).expect("taken once, taken again");
-                let again = again.place(&input, 5, &Settings::default());
-                assert_eq!(again.expect("no damage breaks the node"), first);
+                assert_eq!(does(&again), does(&plugin));
             }
         }
     }
     println!("{refused} refused, {ran} ran");
     assert!(refused > 100 && ran > 100, "{refused} refused, {ran} ran");
+}
+
+/// The input for a change that creates a machine of 4 GiB for each team.
+fn creates(teams: &[&str]) -> Vec<u8> {
+    let machines = teams.iter().zip(0..).map(|(team, at)| MachineAltered {
+        before: None,
+        after: Some(Machine {
+            id: format!("mch_{at:020x}"),
+            name: format!("machine-{at}"),
+            labels: [("env", "production"), ("team", *team)]
+                .map(|(key, value)| Label {
+                    key: String::from(key),
+                    value: String::from(value),
+                })
+                .to_vec(),
+            cpus: 2,
+            memory: 4 * GIB,
+            wanted: Phase::Running.into(),
+            on: Some(String::from("worker-1")),
+            ..Machine::default()
+        }),
+    });
+    Admit {
+        action: Action::CreateMachine.into(),
+        machines: machines.collect(),
+        ..Admit::default()
+    }
+    .encode_to_vec()
+}
+
+/// What `plugin` says of the input `change`, and the fuel that took.
+fn admitted(plugin: &Plugin, change: &[u8], of: &Settings) -> (Option<String>, u64) {
+    let ran = plugin.admit(change, of).expect("this node runs it");
+    assert_eq!(plugin.admit(change, of).expect("again"), ran);
+    assert_eq!(ran.wrote, Wrote::default(), "it keeps no rows");
+    let Verdict { refused } = ran.answer.expect("it does not fail");
+    (refused, ran.fuel)
+}
+
+#[test]
+fn quota_holds_a_team_to_its_limits() {
+    let quota = Plugin::new(QUOTA).expect("quota");
+    let limited = |has: u64| Settings {
+        total: Total {
+            machines: has,
+            cpus: 2 * has,
+            memory: has * 4 * GIB,
+        },
+        ..settings(&[
+            ("team.blue.memory", "64GiB"),
+            ("team.blue.cpus", "100"),
+            ("team.blue.machines", "100"),
+        ])
+    };
+    let one = creates(&["blue"]);
+    let (allowed, fuel) = admitted(&quota, &one, &limited(16));
+    assert_eq!(allowed, None);
+    let (refused, _) = admitted(&quota, &one, &limited(17));
+    assert_eq!(
+        refused.as_deref(),
+        Some("team blue would have 68 GiB of memory, and may have 64 GiB")
+    );
+    println!("one machine: {fuel} fuel");
+    assert!(fuel < 50_000, "{fuel} fuel");
+}
+
+/// Whatever a change alters, a plugin has the fuel to read what it is told
+/// of it: were it not so, the largest things virtax allows could not be
+/// changed any more once a plugin is asked about them.
+#[test]
+fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
+    let quota = Plugin::new(QUOTA).expect("quota");
+    // The most labels and tags a machine may have, in the longest letters.
+    let long = |start: String, letters: usize| -> String {
+        let more = letters - start.chars().count();
+        start + &"\u{10348}".repeat(more)
+    };
+    let largest = |on: &str| Machine {
+        id: String::from("mch_0123456789abcdefghij"),
+        name: long(String::new(), 128),
+        labels: (0..63)
+            .map(|at| (long(format!("{at:02}"), 63), long(String::new(), 255)))
+            .chain([(String::from("team"), String::from("blue"))])
+            .map(|(key, value)| Label { key, value })
+            .collect(),
+        tags: (0..64).map(|at| long(format!("{at}"), 63)).collect(),
+        cpus: 2,
+        memory: 4 * GIB,
+        wanted: Phase::Running.into(),
+        on: Some(String::from(on)),
+        ..Machine::default()
+    };
+    // As many others as are told, with as many labels as fit.
+    let short = |on: &str| Machine {
+        labels: (0..64)
+            .map(|at| Label {
+                key: format!("{at:02}"),
+                value: String::new(),
+            })
+            .collect(),
+        wanted: Phase::Running.into(),
+        on: Some(String::from(on)),
+        ..Machine::default()
+    };
+    let (mut machines, mut others) = (Vec::new(), 0);
+    loop {
+        let other = MachineAltered {
+            before: Some(short("a")),
+            after: Some(short("b")),
+        };
+        others += other.encoded_len();
+        if others > limits::ALTERED {
+            break;
+        }
+        machines.push(other);
+    }
+    for before in [None, Some(largest("worker-1"))] {
+        let subject = MachineAltered {
+            before,
+            after: Some(largest("worker-2")),
+        };
+        let change = Admit {
+            action: Action::ResizeMachine.into(),
+            machines: [vec![subject], machines.clone()].concat(),
+            ..Admit::default()
+        }
+        .encode_to_vec();
+        let (allowed, fuel) = admitted(&quota, &change, &settings(&[]));
+        assert_eq!(allowed, None);
+        println!("{} bytes: {fuel} fuel", change.len());
+        assert!(fuel < limits::fuel::ADMIT * 9 / 10, "{fuel} fuel");
+    }
+}
+
+#[test]
+fn quota_goes_by_no_setting_it_cannot_read() {
+    let quota = Plugin::new(QUOTA).expect("quota");
+    let init = |key: &str, value: &str| {
+        let init = Init {
+            step: Step::Configured.into(),
+            settings: vec![Label {
+                key: String::from(key),
+                value: String::from(value),
+            }],
+            ..Init::default()
+        };
+        let ran = quota.init(&init.encode_to_vec(), &Settings::default());
+        ran.expect("this node runs it").answer.expect("it answers")
+    };
+    assert_eq!(init("team.blue.memory", "64GiB"), Verdict::default());
+    assert_eq!(
+        init("team.blue.memory", "lots").refused.as_deref(),
+        Some("team.blue.memory must be a size such as 64GiB, not \"lots\"")
+    );
 }

@@ -203,6 +203,7 @@ impl Fake {
                 .add_service(
                     api::host_service::host_service_server::HostServiceServer::new(fake.clone()),
                 )
+                .add_service(api::plugin::plugin_server::PluginServer::new(fake.clone()))
                 .add_service(api::zone::zone_server::ZoneServer::new(fake.clone()))
                 .add_service(api::issuer::issuer_server::IssuerServer::new(fake.clone()))
                 .add_service(
@@ -1454,6 +1455,18 @@ canned!(api::guest_service::guest_service_server::GuestService, "GuestService" =
 canned!(api::host_service::host_service_server::HostService, "HostService" => {
     get(api::host_service::GetRequest) -> cluster::HostService, "Get";
     list(api::host_service::ListRequest) -> api::host_service::ListAnswer, "List";
+});
+
+canned!(api::plugin::plugin_server::Plugin, "Plugin" => {
+    install(api::plugin::InstallRequest) -> api::plugin::PluginSeen, "Install";
+    get(api::plugin::GetRequest) -> api::plugin::PluginSeen, "Get";
+    list(api::plugin::ListRequest) -> api::plugin::ListAnswer, "List";
+    update(api::plugin::UpdateRequest) -> api::plugin::PluginSeen, "Update";
+    upgrade(api::plugin::UpgradeRequest) -> api::plugin::PluginSeen, "Upgrade";
+    configure(api::plugin::ConfigureRequest) -> api::plugin::PluginSeen, "Configure";
+    enable(api::plugin::EnableRequest) -> api::plugin::PluginSeen, "Enable";
+    disable(api::plugin::DisableRequest) -> api::plugin::PluginSeen, "Disable";
+    remove(api::plugin::RemoveRequest) -> api::plugin::RemoveAnswer, "Remove";
 });
 
 canned!(api::gateway::gateway_server::Gateway, "Gateway" => {

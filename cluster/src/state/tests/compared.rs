@@ -81,6 +81,7 @@ const ORDERS: &[(&str, Order)] = &[
     ("pins_held", Order::Free),
     ("plugins", Order::Free),
     ("plugin_modules", Order::Free),
+    ("plugin_rows", Order::Free),
 ];
 
 #[test]

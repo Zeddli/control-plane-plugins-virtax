@@ -21,7 +21,7 @@ use super::members::Members;
 use super::networks::{Gateways, Listeners, Networks, Ports, Ranges};
 use super::pins::PinsHeld;
 use super::places::PoolPlaces;
-use super::plugins::{PluginModules, Plugins};
+use super::plugins::{PluginModules, PluginRows, Plugins};
 use super::points::{Points, Taken};
 use super::table::{Field, Kind, NoIndexes, Table, Untaken, untallied};
 use super::taken::{Counters, Taken as TakenOf, Taking};
@@ -291,7 +291,8 @@ held!(
     disks_taken: Table<TakenOf<Disks>>,
     pins_held: Table<PinsHeld>,
     plugins: Table<Plugins>,
-    plugin_modules: Table<PluginModules>;
+    plugin_modules: Table<PluginModules>,
+    plugin_rows: Table<PluginRows>;
     #[cfg(test)] tests:
     clashing: Table<Clashing>,
     numbered: Positions<Numbered>,

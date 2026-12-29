@@ -5,7 +5,8 @@ use lockstep_types::names;
 use sha2::{Digest as _, Sha256};
 use wasmi::{ExternType, FuncType, Module, ValType};
 
-use crate::call::{Cluster, Import};
+use crate::ask::Import;
+use crate::call::Cluster;
 use crate::failure::{Broken, guarded, no_memory_left};
 use crate::manifest::{Hook, Manifest};
 use crate::{engine, limits};
@@ -72,6 +73,14 @@ impl Plugin {
                 limits::MODULE
             )));
         }
+        if !bytes.starts_with(FIRST_VERSION) {
+            return Err(refused(String::from(match bytes.starts_with(b"\0asm") {
+                true => {
+                    "it is not of WebAssembly's first version, as a plugin is: build it for the target wasm32v1-none"
+                }
+                false => "it is no WebAssembly module",
+            })));
+        }
         let module = Module::new(&engine::engine(), bytes)
             .map_err(|error| unfit("it is no module this cluster can run", &error))?;
         let imports = imports(&module)?;
@@ -86,11 +95,15 @@ impl Plugin {
         // A data segment or a table too large for its place is found when a
         // module is started, not when it is read. Nothing of it runs here.
         plugin
-            .started(&Nothing, limits::fuel::PLACE)
+            .started(&Nothing, Hook::Place, limits::fuel::PLACE)
             .map_err(|error| unfit("it cannot be started", &error))?;
         Ok(plugin)
     }
 }
+
+/// What a module of WebAssembly's first version begins with. A component,
+/// which some compilers make instead, says another version.
+const FIRST_VERSION: &[u8] = b"\0asm\x01\0\0\0";
 
 /// The cluster a module is started in to be judged: one with no settings.
 struct Nothing;
@@ -110,7 +123,12 @@ fn refused(why: String) -> Unfit {
 fn unfit(what: &str, error: &wasmi::Error) -> Unfit {
     match no_memory_left(error) {
         true => Broken(String::from("it has no memory left to judge a module")).into(),
-        false => refused(format!("{what}: {error}")),
+        false => {
+            // The engine breaks some of its words into lines.
+            let error = error.to_string();
+            let words: Vec<&str> = error.split_whitespace().collect();
+            refused(format!("{what}: {}", words.join(" ")))
+        }
     }
 }
 
@@ -184,12 +202,13 @@ fn manifest(module: &Module) -> Result<Manifest, Unfit> {
 
 /// The function a hook asks a module for.
 fn asked_at(hook: Hook) -> Option<(&'static str, FuncType)> {
+    let answers = |with: ValType| FuncType::new([ValType::I32, ValType::I32], [with]);
     match hook {
-        Hook::Place => Some((
-            names::PLACE,
-            FuncType::new([ValType::I32, ValType::I32], [ValType::I32]),
-        )),
-        Hook::Init | Hook::Admit | Hook::Event | Hook::Call => None,
+        Hook::Place => Some((names::PLACE, answers(ValType::I32))),
+        Hook::Init => Some((names::INIT, answers(ValType::I64))),
+        Hook::Admit => Some((names::ADMIT, answers(ValType::I64))),
+        // No manifest that names one of these is read ([`Hook::ASKED`]).
+        Hook::Event | Hook::Call => None,
     }
 }
 

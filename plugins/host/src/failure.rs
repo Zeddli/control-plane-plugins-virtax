@@ -27,6 +27,10 @@ pub enum Failure {
     NoRoom,
     #[error("its answer cannot be read")]
     Answer,
+    #[error("its answer is longer than it may be")]
+    TooLong,
+    #[error("it asked virtax for what it may not have there, or in no way virtax knows")]
+    Misused,
 }
 
 /// This node could not run a plugin, and why: it has no memory left, or our

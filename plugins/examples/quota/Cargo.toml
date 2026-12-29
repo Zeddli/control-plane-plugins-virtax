@@ -1,0 +1,17 @@
+[package]
+name = "quota"
+description = "Limits the machines, processors and memory of each team."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lockstep-plugin.workspace = true
+
+[lints]
+workspace = true

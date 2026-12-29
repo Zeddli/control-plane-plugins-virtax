@@ -26,6 +26,81 @@ struct Sent {
 }
 
 fn table() -> Vec<Sent> {
+    let mut table = plugins();
+    table.extend(all_others());
+    table
+}
+
+fn plugins() -> Vec<Sent> {
+    vec![
+        Sent {
+            code: Code::NotFound,
+            sentence: "no such plugin",
+            name: "virtax.cluster.NoSuchPlugin",
+            detail: cluster::NoSuchPlugin {
+                plugin: "quota".into(),
+            }
+            .encode_to_vec(),
+            shown: &["plugin quota"],
+            class: Class::Missing,
+            is: |e| matches!(e, Error::Missing(Missing::NoSuchPlugin { plugin }) if plugin.as_str() == "quota"),
+        },
+        Sent {
+            code: Code::InvalidArgument,
+            sentence: "the cluster does not take this name: another plugin is called quota",
+            name: "virtax.cluster.PluginNotTaken",
+            detail: cluster::PluginNotTaken {
+                why: "another plugin is called quota".into(),
+            }
+            .encode_to_vec(),
+            shown: &[],
+            class: Class::Invalid,
+            is: |e| matches!(e, Error::Invalid(Invalid::PluginNotTaken { why, .. }) if why == "another plugin is called quota"),
+        },
+        Sent {
+            code: Code::InvalidArgument,
+            sentence: "the plugin quota refused it: team.blue.cpus must be a whole number",
+            name: "virtax.cluster.PluginRefused",
+            detail: cluster::PluginRefused {
+                plugin: "quota".into(),
+                why: "team.blue.cpus must be a whole number".into(),
+                failed: false,
+            }
+            .encode_to_vec(),
+            shown: &[],
+            class: Class::Invalid,
+            is: |e| matches!(e, Error::Invalid(Invalid::PluginRefused { plugin, failed: false, .. }) if plugin == "quota"),
+        },
+        Sent {
+            code: Code::PermissionDenied,
+            sentence: "the plugin quota failed, and what it does not allow is refused: it used all its fuel",
+            name: "virtax.cluster.PluginRefused",
+            detail: cluster::PluginRefused {
+                plugin: "quota".into(),
+                why: "it used all its fuel".into(),
+                failed: true,
+            }
+            .encode_to_vec(),
+            shown: &[],
+            class: Class::Forbidden,
+            is: |e| matches!(e, Error::Forbidden(Forbidden::PluginRefused { why, failed: true, .. }) if why == "it used all its fuel"),
+        },
+        Sent {
+            code: Code::InvalidArgument,
+            sentence: "plugins run in the layer \"control\" and in no other",
+            name: "virtax.control.plugin.NoSuchLayer",
+            detail: api::plugin::NoSuchLayer {
+                layer: "ingress".into(),
+            }
+            .encode_to_vec(),
+            shown: &["layer ingress"],
+            class: Class::Invalid,
+            is: |e| matches!(e, Error::Invalid(Invalid::NoSuchLayer { layer }) if layer == "ingress"),
+        },
+    ]
+}
+
+fn all_others() -> Vec<Sent> {
     vec![
         Sent {
             code: Code::InvalidArgument,

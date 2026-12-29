@@ -1,6 +1,7 @@
 //! The plugins of the cluster's control plane (`plugins/`), from rules 1013:
-//! installed, turned on and off and removed by changes of their own, and
-//! asked while other changes are applied.
+//! installed, changed and removed by changes of their own (`lifecycle`), and
+//! asked while other changes are applied: where a machine goes ([`chosen`]),
+//! and whether what somebody asked for may stand (`admit`).
 //!
 //! Every node applies the same changes to the same state, so each asks the
 //! same plugins the same questions, and what they answer, and how often they
@@ -9,32 +10,63 @@
 //! change and applies nothing more, so it is behind the others and never
 //! different.
 
+mod admit;
+#[cfg(test)]
+mod admit_tests;
+mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
+mod seen;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
-use lockstep_host::{Broken, Failure, Hook, Placed, Ran, Unfit, limits};
+use lockstep_host::{Broken, Failure, Hook, Placed, Ran, Unfit, Wrote, limits};
+use lockstep_types::Verdict;
+use prost::Message;
 
-use super::{
-    Answer, Applied, Refusal, State, described, fresh_id, given, malformed, proto, removed,
-    within_limits,
-};
+use super::pool::Collected;
+use super::{Class, Named, Outcome, Refusal, State, proto};
 use crate::proto::change::Change;
 use crate::proto::{PluginFailure, PluginHook, PluginMode};
-use crate::state::{PluginModules, Plugins};
+use crate::state::{PluginModules, PluginRows, Plugins};
+
+pub(super) use lifecycle::{configure, install, remove, set_mode, update, upgrade};
+pub(super) use seen::machine as seen_machine;
+
+/// What the plugins of the cluster are asked while a change is applied.
+#[derive(Clone, Copy)]
+pub(crate) enum Asks<'a> {
+    /// Everything: the outcome is the cluster's.
+    All {
+        /// The state before the change, which is put back when a plugin
+        /// refuses it. A state without plugins needs none.
+        before: Option<&'a State>,
+        /// Whether this node's log hears what the plugins say: once for each
+        /// change that is agreed.
+        aloud: bool,
+    },
+    /// Where a machine goes, and not whether the change may stand: it is not
+    /// agreed yet, and what others propose may come before it.
+    Place,
+}
 
 /// What the plugins one change asks came to so far.
 #[derive(Default)]
 struct Asking {
     /// The calls of `place`.
-    calls: u32,
-    /// The fuel all of them used.
+    places: u32,
+    /// The fuel all of the calls used.
     fuel: u64,
-    /// How `place` does of each plugin that failed at it in this change, or
-    /// answered again after it had failed before: none for the latter.
-    health: BTreeMap<String, Option<proto::HookHealth>>,
+    /// How each hook of a plugin does that failed in this change, or answered
+    /// again after it had failed before: none for the latter.
+    health: BTreeMap<(String, PluginHook), Option<proto::HookHealth>>,
     /// Why this node could not run one.
     broken: Option<Broken>,
+    /// Whether what the plugins write to the log is written to this node's.
+    aloud: bool,
 }
 
 thread_local! {
@@ -44,34 +76,56 @@ thread_local! {
     static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
 }
 
-/// Does `work`, which applies one change to `state`: plugins are asked
-/// meanwhile, and nowhere else. How they did is then written to `state`,
-/// whether the change was done or refused.
+/// Does `work`, which applies `change` to `state`: plugins are asked
+/// meanwhile, and nowhere else. A change that is done is then judged by the
+/// plugins that may refuse it, and how all of them did is written to `state`,
+/// whatever became of the change.
 ///
 /// Says why this node could not run a plugin, when it could not: the change
 /// was then applied as though that plugin had no opinion, which is no outcome
 /// the other nodes share.
-pub(super) fn during<T>(
+pub(super) fn during(
     state: &mut State,
-    work: impl FnOnce(&mut State) -> T,
-) -> (T, Option<Broken>) {
-    ASKING.set(Some(Asking::default()));
-    let made = work(state);
-    let asking = ASKING.take().unwrap_or_default();
-    for (plugin, health) in asking.health {
+    change: proto::Change,
+    asks: Asks<'_>,
+    work: impl FnOnce(&mut State, proto::Change) -> (Outcome, Collected),
+) -> (Outcome, Collected, Option<Broken>) {
+    let judged = match asks {
+        Asks::All {
+            before: Some(before),
+            ..
+        } if !on_at(before, PluginHook::Admit).is_empty() => {
+            admit::About::of(&change).map(|about| (before, about))
+        }
+        Asks::All { .. } | Asks::Place => None,
+    };
+    ASKING.set(Some(Asking {
+        aloud: matches!(asks, Asks::All { aloud: true, .. }),
+        ..Asking::default()
+    }));
+    let (mut outcome, collected) = work(state, change);
+    let mut asking = ASKING.take().unwrap_or_default();
+    if let Some((before, about)) = judged
+        && matches!(outcome, Outcome::Done(_))
+    {
+        // What the collection did stays said when the change is refused
+        // here: applied again without it, the plugins would be asked about
+        // another state ([`super::apply_again`]).
+        admit::judge(&mut asking, before, &about, state, &mut outcome);
+    }
+    for ((plugin, hook), health) in asking.health {
         state.update::<Plugins, ()>(&plugin, |plugin| {
-            plugin
-                .health
-                .retain(|known| known.hook() != PluginHook::Place);
+            plugin.health.retain(|known| known.hook() != hook);
             plugin.health.extend(health);
+            plugin.health.sort_by_key(|known| known.hook);
         });
     }
-    (made, asking.broken)
+    (outcome, collected, asking.broken)
 }
 
 /// Whether a plugin is asked where a machine goes.
 pub(super) fn are_asked_to_place(state: &State) -> bool {
-    !state.table::<Plugins>().is_empty() && !on_at(state, PluginHook::Place).is_empty()
+    !on_at(state, PluginHook::Place).is_empty()
 }
 
 /// Whether applying `change` to `state` may run a plugin, which this node may
@@ -80,11 +134,32 @@ pub(super) fn may_run(state: &State, change: &proto::Change) -> bool {
     !state.table::<Plugins>().is_empty() || matches!(change.change, Some(Change::InstallPlugin(_)))
 }
 
+/// Whether the cluster would take `change`, as far as this node can tell: it
+/// is applied to a copy of `state`, which says what the cluster would. What a
+/// control node finds wrong with a module or with settings so never reaches
+/// the log, and a module it finds nothing wrong with is compiled already when
+/// the change is agreed.
+pub fn tried(state: &State, change: Change) -> Result<(), Refusal> {
+    let change = proto::Change {
+        change: Some(change),
+    };
+    let asks = Asks::All {
+        before: Some(state),
+        aloud: false,
+    };
+    let noted = super::looked_at_noting(&mut state.clone(), change, asks);
+    match (noted.broken, noted.outcome) {
+        (Some(broken), _) => Err(unapplied(&broken)),
+        (None, Outcome::Refused(refusal)) => Err(refusal),
+        (None, Outcome::Done(_)) => Ok(()),
+    }
+}
+
 /// How a change is answered that this node could not apply, where nobody asks
 /// [`super::Noted::broken`].
 pub(super) fn unapplied(broken: &Broken) -> Refusal {
     Refusal {
-        code: super::Class::Unavailable.code() as i32,
+        code: Class::Unavailable.code() as i32,
         reason: broken.to_string(),
         detail_type: String::new(),
         detail: Vec::new(),
@@ -103,10 +178,13 @@ pub(super) fn chosen(
     question: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Option<usize> {
     // Among one worker there is nothing to choose.
-    if workers < 2 || !are_asked_to_place(state) {
+    if workers < 2 {
         return None;
     }
     let plugins = on_at(state, PluginHook::Place);
+    if plugins.is_empty() {
+        return None;
+    }
     ASKING.with_borrow_mut(|asking| {
         let asking = asking.as_mut()?;
         let question = question()?;
@@ -116,7 +194,66 @@ pub(super) fn chosen(
     })
 }
 
+/// What the metrics call an answer.
+trait Said {
+    fn outcome(&self) -> &'static str;
+}
+
+impl Said for Placed {
+    fn outcome(&self) -> &'static str {
+        match self {
+            Self::On(_) => "chosen",
+            Self::NoOpinion => "no_opinion",
+        }
+    }
+}
+
+impl Said for Verdict {
+    fn outcome(&self) -> &'static str {
+        match self.refused {
+            Some(_) => "refused",
+            None => "allowed",
+        }
+    }
+}
+
 impl Asking {
+    /// Has `ask` ask `plugin` at `hook`, and counts it in this node's metrics.
+    /// How long it took goes nowhere else: no two nodes take as long.
+    fn counted<T: Said>(
+        &self,
+        plugin: &proto::KeptPlugin,
+        hook: Hook,
+        ask: impl FnOnce() -> Result<Ran<T>, Broken>,
+    ) -> Result<Ran<T>, Broken> {
+        let began = Instant::now();
+        let ran = ask()?;
+        if self.aloud {
+            let outcome = ran.answer.as_ref().map_or("failed", Said::outcome);
+            crate::raft::metrics::plugin_asked(
+                &plugin.name,
+                hook.name(),
+                outcome,
+                ran.fuel,
+                began.elapsed(),
+            );
+        }
+        Ok(ran)
+    }
+
+    /// The fuel the change's plugins may still use together.
+    fn left(&self) -> u64 {
+        limits::fuel::CHANGE.saturating_sub(self.fuel)
+    }
+
+    fn seen<'a>(&self, state: &'a State, plugin: &'a proto::KeptPlugin) -> seen::Seen<'a> {
+        seen::Seen {
+            state,
+            plugin,
+            aloud: self.aloud,
+        }
+    }
+
     /// Asks `plugin` which of `workers` a machine goes on, unless the change
     /// has asked as much as it may, or the plugin is asked no more.
     fn place(
@@ -126,24 +263,25 @@ impl Asking {
         question: &[u8],
         workers: usize,
     ) -> Option<usize> {
-        let left = limits::fuel::CHANGE.saturating_sub(self.fuel);
-        if self.broken.is_some() || self.calls >= limits::PLACE_CALLS || left < limits::fuel::PLACE
+        // What is left for the plugins that may refuse the change is not
+        // theirs to use: without it none of them is asked, and it is refused.
+        let left = self.left().saturating_sub(limits::fuel::NOT_FOR_PLACE);
+        if self.broken.is_some()
+            || self.places >= limits::PLACE_CALLS
+            || left < limits::fuel::PLACE
+            || self
+                .health(plugin, PluginHook::Place)
+                .is_some_and(|known| known.set_aside)
         {
             return None;
         }
-        let before = match self.health.get(&plugin.id) {
-            Some(known) => *known,
-            None => plugin
-                .health
-                .iter()
-                .find(|known| known.hook() == PluginHook::Place)
-                .copied(),
-        };
-        if before.as_ref().is_some_and(|known| known.set_aside) {
-            return None;
-        }
-        self.calls += 1;
-        let ran = match asked(state, plugin, question, workers) {
+        self.places += 1;
+        let ran = compiled(state, plugin).and_then(|module| {
+            self.counted(plugin, Hook::Place, || {
+                module.place(question, workers, &self.seen(state, plugin))
+            })
+        });
+        let ran = match ran {
             Ok(ran) => ran,
             Err(broken) => {
                 self.broken = Some(broken);
@@ -153,79 +291,178 @@ impl Asking {
         self.fuel = self.fuel.saturating_add(ran.fuel);
         match ran.answer {
             Ok(placed) => {
-                if before.is_some() {
-                    self.health.insert(plugin.id.clone(), None);
-                }
+                self.answered(plugin, PluginHook::Place);
                 match placed {
                     Placed::On(at) => Some(at),
                     Placed::NoOpinion => None,
                 }
             }
             Err(failure) => {
-                let failures = before.map_or(0, |known| known.failures).saturating_add(1);
-                let set_aside = failures >= limits::FAILURES_IN_A_ROW;
-                tracing::warn!(
-                    plugin = plugin.name,
-                    failures,
-                    set_aside,
-                    "a plugin asked for a worker gave no answer: {failure}"
-                );
-                self.health.insert(
-                    plugin.id.clone(),
-                    Some(proto::HookHealth {
-                        hook: PluginHook::Place.into(),
-                        failures,
-                        set_aside,
-                        last: kept_as(failure).into(),
-                    }),
-                );
+                self.failed(plugin, PluginHook::Place, failure);
                 None
             }
         }
+    }
+
+    /// How `hook` of `plugin` does: none when it answered the last time.
+    fn health(&self, plugin: &proto::KeptPlugin, hook: PluginHook) -> Option<proto::HookHealth> {
+        match self.health.get(&(plugin.id.clone(), hook)) {
+            Some(known) => *known,
+            None => plugin
+                .health
+                .iter()
+                .find(|known| known.hook() == hook)
+                .copied(),
+        }
+    }
+
+    fn answered(&mut self, plugin: &proto::KeptPlugin, hook: PluginHook) {
+        if self.health(plugin, hook).is_some() {
+            self.health.insert((plugin.id.clone(), hook), None);
+        }
+    }
+
+    /// Counts a failure. A plugin that chooses workers and fails too often in
+    /// a row is asked no more, as virtax can choose without it; one that may
+    /// refuse a change is always asked, or what it is there to refuse would
+    /// pass.
+    fn failed(&mut self, plugin: &proto::KeptPlugin, hook: PluginHook, failure: Failure) {
+        let failures = self
+            .health(plugin, hook)
+            .map_or(0, |known| known.failures)
+            .saturating_add(1);
+        let set_aside = hook == PluginHook::Place && failures >= limits::FAILURES_IN_A_ROW;
+        if self.aloud {
+            tracing::warn!(
+                plugin = plugin.name,
+                hook = hook.as_str_name(),
+                failures,
+                set_aside,
+                "a plugin gave no answer: {failure}"
+            );
+        }
+        self.health.insert(
+            (plugin.id.clone(), hook),
+            Some(proto::HookHealth {
+                hook: hook.into(),
+                failures,
+                set_aside,
+                last: kept_as(failure).into(),
+            }),
+        );
     }
 }
 
 /// The plugins that are on and have `hook`, in the order they are asked in.
 fn on_at(state: &State, hook: PluginHook) -> Vec<&proto::KeptPlugin> {
-    let mut plugins: Vec<&proto::KeptPlugin> = state
-        .table::<Plugins>()
+    let plugins = state.table::<Plugins>();
+    if plugins.is_empty() {
+        return Vec::new();
+    }
+    let mut plugins: Vec<&proto::KeptPlugin> = plugins
         .in_order()
-        .filter(|plugin| plugin.mode() == PluginMode::On)
-        .filter(|plugin| {
-            plugin
-                .manifest
-                .iter()
-                .any(|manifest| manifest.hooks().any(|has| has == hook))
-        })
+        .filter(|plugin| plugin.mode() == PluginMode::On && has(plugin, hook))
         .collect();
     plugins.sort_by_key(|plugin| plugin.order);
     plugins
 }
 
-/// What a plugin may ask of the cluster while it is asked itself.
-struct Seen<'a> {
-    settings: &'a [proto::PluginSetting],
+fn has(plugin: &proto::KeptPlugin, hook: PluginHook) -> bool {
+    plugin
+        .manifest
+        .iter()
+        .any(|manifest| manifest.hooks().any(|has| has == hook))
 }
 
-impl lockstep_host::Cluster for Seen<'_> {
-    fn setting(&self, key: &str) -> Option<&str> {
-        self.settings
-            .binary_search_by(|setting| setting.key.as_str().cmp(key))
-            .ok()
-            .map(|at| self.settings[at].value.as_str())
+/// The setting `key` of a plugin: they are kept in the order of their keys.
+fn setting<'a>(plugin: &'a proto::KeptPlugin, key: &str) -> Option<&'a str> {
+    plugin
+        .settings
+        .binary_search_by(|setting| setting.key.as_str().cmp(key))
+        .ok()
+        .map(|at| plugin.settings[at].value.as_str())
+}
+
+/// The setting of every plugin that says what becomes of a change when the
+/// plugin that may refuse it fails: it is refused, unless this is `allow`.
+/// virtax goes by it, and the plugin is not told of it with its own.
+const ON_FAILURE: &str = "on_failure";
+
+fn lets_failures_pass(plugin: &proto::KeptPlugin) -> bool {
+    setting(plugin, ON_FAILURE) == Some("allow")
+}
+
+/// The refusal of a change by `plugin`, in its own words.
+fn refused(plugin: &proto::KeptPlugin, hook: Hook, why: String) -> Refusal {
+    let reason = match why.as_str() {
+        "" => format!("the plugin {} refused it", plugin.name),
+        why => format!("the plugin {} refused it: {why}", plugin.name),
+    };
+    refusal(plugin, class_at(hook), reason, why, false)
+}
+
+/// The refusal of a change that `plugin` gave no answer about when it was
+/// asked at `hook`.
+fn failed(plugin: &proto::KeptPlugin, hook: Hook, why: String) -> Refusal {
+    let reason = format!(
+        "the plugin {} failed, and what it does not allow is refused: {why}",
+        plugin.name
+    );
+    refusal(plugin, class_at(hook), reason, why, true)
+}
+
+/// A plugin that is asked whether it can go by what it is given finds a fault
+/// with the request; asked anywhere else, it forbids something.
+fn class_at(hook: Hook) -> Class {
+    match hook {
+        Hook::Init => Class::Invalid,
+        _ => Class::Forbidden,
     }
 }
 
-fn asked(
-    state: &State,
+fn refusal(
     plugin: &proto::KeptPlugin,
-    question: &[u8],
-    workers: usize,
-) -> Result<Ran<Placed>, Broken> {
-    let seen = Seen {
-        settings: &plugin.settings,
-    };
-    compiled(state, plugin)?.place(question, workers, &seen)
+    class: Class,
+    reason: String,
+    why: String,
+    failed: bool,
+) -> Refusal {
+    Refusal {
+        code: class.code() as i32,
+        reason,
+        detail_type: String::from(proto::PluginRefused::NAME),
+        detail: proto::PluginRefused {
+            plugin: plugin.name.clone(),
+            why,
+            failed,
+        }
+        .encode_to_vec(),
+    }
+}
+
+/// Writes what a call of `plugin` wrote to its own rows.
+fn keep(state: &mut State, plugin: &String, wrote: Wrote) {
+    if wrote.rows.is_empty() {
+        return;
+    }
+    for (key, value) in wrote.rows {
+        match value {
+            Some(value) => {
+                let Ok(_) = state.put::<PluginRows>(proto::PluginRow {
+                    plugin: plugin.clone(),
+                    key,
+                    value,
+                });
+            }
+            None => {
+                state.delete::<PluginRows>(&(plugin.clone(), key));
+            }
+        }
+    }
+    state.update::<Plugins, ()>(plugin, |plugin| {
+        plugin.rows = wrote.held.rows;
+        plugin.row_bytes = wrote.held.bytes;
+    });
 }
 
 /// The module of a plugin that is installed, compiled anew by a process that
@@ -259,173 +496,36 @@ fn compiled(
     })
 }
 
-fn kept_as(failure: Failure) -> PluginFailure {
-    match failure {
-        Failure::Fuel => PluginFailure::Fuel,
-        Failure::Stopped => PluginFailure::Stopped,
-        Failure::Memory => PluginFailure::Memory,
-        Failure::Table => PluginFailure::Table,
-        Failure::DividedByZero => PluginFailure::DividedByZero,
-        Failure::Overflow => PluginFailure::Overflow,
-        Failure::TooDeep => PluginFailure::TooDeep,
-        Failure::NoRoom => PluginFailure::NoRoom,
-        Failure::Answer => PluginFailure::Answer,
-    }
-}
-
-/// Below the rules that have plugins a change to them is refused as every
-/// change is that the agreed rules do not have.
-fn agreed(state: &State) -> Result<(), Refusal> {
-    match crate::rules::plugins(state) {
-        true => Ok(()),
-        false => Err(malformed("the change is empty")),
-    }
-}
-
-/// Installs a plugin: every node checks and compiles its module itself.
-pub(super) fn install(state: &mut State, change: proto::InstallPlugin) -> Applied {
-    agreed(state)?;
-    let by = change.described.unwrap_or_default();
-    within_limits(&by)?;
-    fresh_id(state, &change.id)?;
-    if state.table::<Plugins>().len() >= limits::PLUGINS {
-        return Err(malformed(&format!(
-            "a cluster with fewer than {} plugins",
-            limits::PLUGINS
-        )));
-    }
-    let mode = mode_of(change.mode)?;
-    let settings = settings_of(change.settings)?;
-    let digest = lockstep_host::digest(&change.module);
-    let compiled = match lockstep_host::compiled(&digest, &change.module) {
-        Ok(compiled) => compiled,
-        Err(Unfit::Refused(why)) => {
-            return Err(malformed(&format!(
-                "a module that is a plugin of this cluster: {why}"
-            )));
+/// The failures, as the host tells them and as the state keeps them.
+macro_rules! failures {
+    ($($failure:ident),* $(,)?) => {
+        const fn kept_as(failure: Failure) -> PluginFailure {
+            match failure {
+                $(Failure::$failure => PluginFailure::$failure,)*
+            }
         }
-        Err(Unfit::Broken(broken)) => {
-            let refusal = unapplied(&broken);
-            ASKING.with_borrow_mut(|asking| {
-                asking.get_or_insert_default().broken = Some(broken);
-            });
-            return Err(refusal);
+
+        /// What a failure the state keeps was, in the host's words: none when
+        /// a newer build kept one this one does not know.
+        pub const fn failure_of(kept: PluginFailure) -> Option<Failure> {
+            match kept {
+                PluginFailure::Unspecified => None,
+                $(PluginFailure::$failure => Some(Failure::$failure),)*
+            }
         }
     };
-    let manifest = manifest_of(compiled.manifest());
-    let mut plugin = proto::KeptPlugin {
-        id: change.id,
-        name: manifest.name.clone(),
-        module: digest.to_vec(),
-        manifest: Some(manifest),
-        settings,
-        mode: mode.into(),
-        order: state
-            .table::<Plugins>()
-            .in_order()
-            .map(|plugin| plugin.order)
-            .max()
-            .map_or(1, |last| last.saturating_add(1)),
-        ..Default::default()
-    };
-    described(&mut plugin, by);
-    given(&plugin.name, "a name for the plugin")?;
-    let taken = state
-        .table::<Plugins>()
-        .in_order()
-        .any(|other| other.name == plugin.name);
-    if taken {
-        return Err(malformed("a name no other plugin has"));
-    }
-    if state.table::<PluginModules>().get(&plugin.module).is_none() {
-        let Ok(_) = state.put::<PluginModules>(proto::KeptModule {
-            digest: plugin.module.clone(),
-            module: change.module,
-        });
-    }
-    let Ok(_) = state.put::<Plugins>(plugin.clone());
-    Ok(Answer::of(&plugin))
 }
 
-/// Turns a plugin on or off. One turned on starts with no failure counted, so
-/// that a hook that was set aside is asked again.
-pub(super) fn set_mode(state: &mut State, change: &proto::SetPluginMode) -> Applied {
-    agreed(state)?;
-    let mode = mode_of(change.mode)?;
-    let answer = state.update::<Plugins, _>(&change.plugin, |plugin| {
-        plugin.set_mode(mode);
-        if mode == PluginMode::On {
-            plugin.health.clear();
-        }
-        Answer::of(&*plugin)
-    });
-    match answer {
-        Some(Ok(answer)) => Ok(answer),
-        None => Err(malformed("the id of a plugin that is installed")),
-    }
-}
-
-/// Removes a plugin, and its module when no other plugin has the same.
-pub(super) fn remove(state: &mut State, change: proto::RemovePlugin) -> Applied {
-    agreed(state)?;
-    let Some(plugin) = state.delete::<Plugins>(&change.plugin) else {
-        return Err(malformed("the id of a plugin that is installed"));
-    };
-    let shared = state
-        .table::<Plugins>()
-        .in_order()
-        .any(|other| other.module == plugin.module);
-    if !shared {
-        state.delete::<PluginModules>(&plugin.module);
-    }
-    Ok(removed(plugin.id))
-}
-
-fn mode_of(mode: i32) -> Result<PluginMode, Refusal> {
-    PluginMode::try_from(mode).map_err(|_| malformed("a mode a plugin has: on or off"))
-}
-
-/// The settings as they are kept: by key, each key once.
-fn settings_of(
-    mut settings: Vec<proto::PluginSetting>,
-) -> Result<Vec<proto::PluginSetting>, Refusal> {
-    for setting in &settings {
-        lockstep_host::setting_fits(&setting.key, &setting.value)
-            .map_err(|why| malformed(&format!("settings a plugin can be given: {why}")))?;
-    }
-    settings.sort_by(|one, other| one.key.cmp(&other.key));
-    match settings.windows(2).find(|two| two[0].key == two[1].key) {
-        Some(twice) => Err(malformed(&format!(
-            "each setting once: {} is there twice",
-            twice[0].key
-        ))),
-        None => Ok(settings),
-    }
-}
-
-fn manifest_of(manifest: &lockstep_host::Manifest) -> proto::PluginManifest {
-    proto::PluginManifest {
-        abi: manifest.abi,
-        name: manifest.name.clone(),
-        version: manifest.version.clone(),
-        about: manifest.about.clone(),
-        hooks: manifest
-            .hooks
-            .iter()
-            .filter_map(|hook| match hook {
-                Hook::Place => Some(PluginHook::Place.into()),
-                // No module that has one of these passes yet
-                // ([`Hook::ASKED`]).
-                Hook::Init | Hook::Admit | Hook::Event | Hook::Call => None,
-            })
-            .collect(),
-        settings: manifest
-            .settings
-            .iter()
-            .map(|setting| proto::plugin_manifest::Setting {
-                key: setting.key.clone(),
-                about: setting.about.clone(),
-            })
-            .collect(),
-    }
+failures! {
+    Fuel,
+    Stopped,
+    Memory,
+    Table,
+    DividedByZero,
+    Overflow,
+    TooDeep,
+    NoRoom,
+    Answer,
+    TooLong,
+    Misused,
 }

@@ -24,6 +24,11 @@ enum PluginHook {
   PLUGIN_HOOK_UNSPECIFIED = 0;
   // A worker is chosen for a machine.
   PLUGIN_HOOK_PLACE = 1;
+  // The plugin is installed, upgraded or configured: it may refuse.
+  PLUGIN_HOOK_INIT = 2;
+  // A change somebody asked for is made and does not count yet: the plugin
+  // may refuse it.
+  PLUGIN_HOOK_ADMIT = 3;
 }
 
 // Why a plugin gave no usable answer. Its module and what it was asked alone
@@ -39,6 +44,10 @@ enum PluginFailure {
   PLUGIN_FAILURE_TOO_DEEP = 7;
   PLUGIN_FAILURE_NO_ROOM = 8;
   PLUGIN_FAILURE_ANSWER = 9;
+  // It handed over more than there is room for.
+  PLUGIN_FAILURE_TOO_LONG = 10;
+  // It called what its hook may not call, or called it wrongly.
+  PLUGIN_FAILURE_MISUSED = 11;
 }
 
 message PluginSetting {
@@ -91,6 +100,18 @@ message KeptPlugin {
   uint64 order = 9;
   // By hook, those that failed when they were last asked.
   repeated HookHealth health = 11;
+  // How many rows it keeps (plugin_rows), and the bytes of their keys and
+  // values together.
+  uint32 rows = 12;
+  uint64 row_bytes = 13;
+}
+
+// A row a plugin keeps, which it alone reads and writes: gone with it.
+message PluginRow {
+  // Its id.
+  string plugin = 1;
+  bytes key = 2;
+  bytes value = 3;
 }
 
 // The module of one plugin or of several.
@@ -111,6 +132,31 @@ message InstallPlugin {
   PluginMode mode = 5;
 }
 
+// Puts another module in the place of a plugin's own, whose name in its
+// manifest is the same. The plugin keeps its id, its settings, its rows and
+// its place in the order; the new module is told which version it follows,
+// and nothing is changed when it refuses.
+message UpgradePlugin {
+  string plugin = 1;
+  bytes module = 2;
+}
+
+// Gives a plugin another name, other labels or other tags.
+message UpdatePlugin {
+  string plugin = 1;
+  virtax.machine.Described described = 2;
+}
+
+// Sets some of a plugin's settings and takes others away. The rest stay as
+// they are, so two operators who each set one do not undo each other. Nothing
+// is changed when the plugin refuses the settings it would have.
+message ConfigurePlugin {
+  string plugin = 1;
+  repeated PluginSetting set = 2;
+  // By key: one that is not set is no error.
+  repeated string unset = 3;
+}
+
 // Turns a plugin on or off. Turning it on forgets how often its hooks failed,
 // so that one that was set aside is asked again.
 message SetPluginMode {
@@ -118,7 +164,30 @@ message SetPluginMode {
   PluginMode mode = 2;
 }
 
-// Removes a plugin, and its module unless another plugin has the same.
+// Removes a plugin with its rows, and its module unless another plugin has the
+// same.
 message RemovePlugin {
   string plugin = 1;
+}
+
+// No plugin that is installed has this id.
+message NoSuchPlugin {
+  string plugin = 1;
+}
+
+// The cluster does not take a module, settings or a name for a plugin: nothing
+// was changed.
+message PluginNotTaken {
+  string why = 1;
+}
+
+// A plugin does not let a change stand, or cannot go by what it was given:
+// nothing of the change was done.
+message PluginRefused {
+  // Its name.
+  string plugin = 1;
+  // In the plugin's own words, or how it failed when it did.
+  string why = 2;
+  // It gave no answer, and what is not allowed is refused then.
+  bool failed = 3;
 }

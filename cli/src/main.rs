@@ -18,6 +18,7 @@ mod machine;
 mod making;
 mod names;
 mod out;
+mod plugin;
 mod ports;
 mod registries;
 mod secrets;
@@ -120,6 +121,11 @@ pub enum Command {
     HostService(services::HostService),
     #[command(about = "The guest services a machine can be given", subcommand)]
     GuestService(services::GuestService),
+    #[command(
+        about = "Plugins of the control plane: where machines go, and what may be done",
+        subcommand
+    )]
+    Plugin(plugin::Plugin),
     #[command(about = "The cluster's license", subcommand)]
     License(license::License),
     #[command(about = "Show the usage report this cluster sends boxd, and whether it is sent")]
@@ -152,6 +158,7 @@ impl Command {
             Self::RegistryCredential(command) => command.run(cx).await,
             Self::HostService(command) => command.run(cx).await,
             Self::GuestService(command) => command.run(cx).await,
+            Self::Plugin(command) => command.run(cx).await,
             Self::License(command) => command.run(cx).await,
             Self::UsageReports(command) => command.run(cx).await,
         }

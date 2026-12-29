@@ -7,6 +7,8 @@
 
 use rpds::RedBlackTreeMapSync;
 
+use virtax_machine::proto::Phase;
+
 use crate::proto;
 
 /// How many rows stand for each value: a count kept as rows are put and
@@ -409,6 +411,66 @@ impl<V: Ord + Clone + std::fmt::Debug> std::fmt::Debug for Summed<V> {
     }
 }
 
+/// The machines that have each label and are wanted running or paused, with
+/// their processors and memory, by the label's key and value: what a plugin
+/// that limits a team, or anything else a label stands for, is told without a
+/// walk of the machines.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Labelled {
+    /// How many rows add to a sum is how many machines there are.
+    memory: Summed<(String, String)>,
+    cpus: Summed<(String, String)>,
+}
+
+impl Labelled {
+    /// A machine's row `before` is replaced by `after`. Most writes of a
+    /// machine leave alone what is counted here, and those cost a compare.
+    pub(super) fn moved(&mut self, before: Option<&proto::Placed>, after: Option<&proto::Placed>) {
+        let counted = |machine: &proto::Placed| {
+            let shape = machine.shape.as_ref();
+            matches!(machine.wanted(), Phase::Running | Phase::Paused).then(|| {
+                (
+                    shape.map_or(0, |shape| shape.cpus),
+                    shape.map_or(0, |shape| shape.memory),
+                )
+            })
+        };
+        let was = before.and_then(|machine| Some((counted(machine)?, &machine.labels)));
+        let is = after.and_then(|machine| Some((counted(machine)?, &machine.labels)));
+        if was == is {
+            return;
+        }
+        if let Some(((cpus, memory), labels)) = is {
+            for (key, value) in labels {
+                let label = (key.clone(), value.clone());
+                self.cpus.add(label.clone(), u64::from(cpus));
+                self.memory.add(label, memory);
+            }
+        }
+        if let Some(((cpus, memory), labels)) = was {
+            for (key, value) in labels {
+                let label = (key.clone(), value.clone());
+                self.cpus.take(&label, u64::from(cpus));
+                self.memory.take(&label, memory);
+            }
+        }
+    }
+
+    fn gathering() -> Self {
+        Self {
+            memory: Summed::gathering(),
+            cpus: Summed::gathering(),
+        }
+    }
+
+    fn gathered(self) -> Self {
+        Self {
+            memory: self.memory.gathered(),
+            cpus: self.cpus.gathered(),
+        }
+    }
+}
+
 /// A stored layer as the rows that refer to it name it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LayerRef {
@@ -460,6 +522,9 @@ pub struct Derived {
     /// on from and the worker. Fed by the machines table; what a plugin that
     /// chooses a worker is told of the memory a machine shares.
     pub(super) carried_on: Counted<(String, String)>,
+    /// What the machines wanted running or paused come to by each of their
+    /// labels. Fed by the machines table.
+    pub(super) labelled: Labelled,
     /// Accounts by directory, fed by the accounts table: the hook's own
     /// proof until a real feeder is converted.
     #[cfg(test)]
@@ -526,6 +591,7 @@ impl Derived {
             unpointed: Unpointed::gathering(),
             given: Summed::gathering(),
             carried_on: Counted::gathering(),
+            labelled: Labelled::gathering(),
             #[cfg(test)]
             directories: Counted::gathering(),
             pool_volumes: Counted::gathering(),
@@ -554,6 +620,7 @@ impl Derived {
             unpointed: self.unpointed.gathered(),
             given: self.given.gathered(),
             carried_on: self.carried_on.gathered(),
+            labelled: self.labelled.gathered(),
             #[cfg(test)]
             directories: self.directories.gathered(),
             pool_volumes: self.pool_volumes.gathered(),
@@ -613,6 +680,14 @@ impl Derived {
     pub fn carries_on(&self, point: &str, worker: &str) -> bool {
         self.carried_on
             .holds(&(point.to_owned(), worker.to_owned()))
+    }
+
+    /// How many machines have the label `key` with `value` and are wanted
+    /// running or paused, and the processors and the memory of all of them.
+    pub fn labelled(&self, key: &str, value: &str) -> (u64, u64, u64) {
+        let label = (key.to_owned(), value.to_owned());
+        let Labelled { memory, cpus } = &self.labelled;
+        (memory.rows(&label), cpus.sum(&label), memory.sum(&label))
     }
 
     /// What was taken of points that have no row of their own.

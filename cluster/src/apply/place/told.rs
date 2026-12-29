@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use lockstep_types::place as layout;
-use lockstep_types::{Label, Machine, place::Why};
+use lockstep_types::place::Why;
 use prost::Message;
 
 use super::{Need, Under, given_to, puts_away, under_machine, under_point};
+use crate::apply::plugin::seen_machine;
 use crate::apply::{member_name, proto, segment_of};
 use crate::state::places::LayerKey as PlaceKey;
 use crate::state::{LayerKey, Layers, Machines, Pools, State};
@@ -79,7 +80,7 @@ pub(super) fn question(
             }
         })
         .collect();
-    let view = seen(machine).encode_to_vec();
+    let view = seen_machine(machine).encode_to_vec();
     let placing = layout::Placing {
         why,
         cpus: need.cpus,
@@ -89,45 +90,6 @@ pub(super) fn question(
     // Too long for its own positions, it would be gigabytes: no plugin has
     // room for that, and none is asked.
     layout::write(&placing, &workers).ok()
-}
-
-/// `machine` as a plugin sees it.
-fn seen(machine: &proto::Placed) -> Machine {
-    let mut labels: Vec<Label> = machine
-        .labels
-        .iter()
-        .map(|(key, value)| Label {
-            key: key.clone(),
-            value: value.clone(),
-        })
-        .collect();
-    if sorted() {
-        labels.sort_unstable_by(|one, other| one.key.cmp(&other.key));
-    }
-    let size = machine.shape.as_ref();
-    Machine {
-        id: machine.id.clone(),
-        name: machine.name.clone(),
-        labels,
-        tags: machine.tags.clone(),
-        cpus: size.map_or(0, |size| size.cpus),
-        memory: size.map_or(0, |size| size.memory),
-        from: machine.from.clone(),
-        on: machine.on.clone(),
-    }
-}
-
-/// Always: labels are kept in a map, and a map gives them in an order of its
-/// own on every node.
-#[cfg(not(feature = "planted-faults"))]
-const fn sorted() -> bool {
-    true
-}
-
-/// But where a test lets that order through, to see it noticed.
-#[cfg(feature = "planted-faults")]
-fn sorted() -> bool {
-    !lockstep_host::planted::is(lockstep_host::planted::Fault::Unsorted)
 }
 
 /// The memory a machine shares with others, by the workers it is on: the

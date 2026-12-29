@@ -134,6 +134,7 @@ pub enum Kind {
     Nonce,
     Pairing,
     Credential,
+    Plugin,
 }
 
 impl Kind {
@@ -156,6 +157,7 @@ impl Kind {
             Self::Attempt => "att",
             Self::Nonce => "non",
             Self::Pairing => "par",
+            Self::Plugin => "plg",
         }
     }
 }

@@ -209,6 +209,11 @@ const COVERED: &[Holds] = &[
         refuses_what_it_did_not_write::<(String, String)>,
     ),
     (
+        TypeId::of::<(String, Vec<u8>)>,
+        holds_the_format::<(String, Vec<u8>)>,
+        refuses_what_it_did_not_write::<(String, Vec<u8>)>,
+    ),
+    (
         TypeId::of::<(u64, String)>,
         holds_the_format::<(u64, String)>,
         refuses_what_it_did_not_write::<(u64, String)>,

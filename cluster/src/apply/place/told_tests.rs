@@ -237,6 +237,9 @@ fn a_plugin_sees_the_machine_with_its_labels_by_key() {
         }),
         on: Some(String::from("w2")),
         from: Some(String::from("pnt-p")),
+        moving: Some(String::from("w3")),
+        phase: model::Phase::Paused.into(),
+        wanted: model::Phase::Running.into(),
         ..Default::default()
     };
     let seen = Machine {
@@ -253,6 +256,9 @@ fn a_plugin_sees_the_machine_with_its_labels_by_key() {
         memory: GIB,
         on: Some(String::from("w2")),
         from: Some(String::from("pnt-p")),
+        phase: lockstep_types::Phase::Paused.into(),
+        wanted: lockstep_types::Phase::Running.into(),
+        moving_to: Some(String::from("w3")),
     };
     let Ok(_) = state.put::<Machines>(kept.clone());
     let question = asked(&state, "mch-new");

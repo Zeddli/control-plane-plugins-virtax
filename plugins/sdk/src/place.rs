@@ -1,8 +1,7 @@
 //! The `place` hook: which worker a machine goes on.
 
-use lockstep_types::Machine;
 use lockstep_types::place::Input;
-use prost::Message;
+use lockstep_types::{Machine, Read};
 
 /// One worker the machine fits on.
 pub use lockstep_types::place::Candidate as Worker;
@@ -44,11 +43,14 @@ impl<'a> Place<'a> {
         self.input.memory()
     }
 
-    /// The machine: its name, its labels and the rest. It is decoded anew by
+    /// The machine: its name, its labels and the rest. It is read anew by
     /// every call of this, and most choices need none of it.
     #[must_use]
     pub fn machine(&self) -> Machine {
-        Machine::decode(self.input.view()).unwrap_or_default()
+        // SAFETY: a `Place` is only made of an input that virtax wrote, or a
+        // trial as virtax does: the machine in it is a message as `prost`
+        // encodes it, whose texts are strings of Rust.
+        unsafe { Machine::read(self.input.view()) }.unwrap_or_default()
     }
 
     /// The workers it fits on, in the order virtax lists them. There is at

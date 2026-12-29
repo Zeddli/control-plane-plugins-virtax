@@ -42,6 +42,7 @@ mod no_room;
 mod operator;
 mod own;
 mod pinned;
+mod plugin;
 mod point;
 mod port;
 mod range;
@@ -70,6 +71,7 @@ use virtax_control_api::issuer::issuer_server::IssuerServer;
 use virtax_control_api::license::license_server::LicenseServer;
 use virtax_control_api::machine::machine_server::MachineServer;
 use virtax_control_api::network::network_server::NetworkServer;
+use virtax_control_api::plugin::plugin_server::PluginServer;
 use virtax_control_api::point::point_server::PointServer;
 use virtax_control_api::port::port_server::PortServer;
 use virtax_control_api::range::range_server::RangeServer;
@@ -328,6 +330,7 @@ async fn run(Configuration { common, own }: Configuration) -> anyhow::Result<()>
             )
             .add_service(gate.layer(api_layer.layer(CutIsFailure(InsideServer::new(api.clone())))))
             .add_service(gate.layer(api_layer.layer(LicenseServer::new(api.clone()))))
+            .add_service(gate.layer(api_layer.layer(PluginServer::new(api.clone()))))
             .add_service(gate.layer(api_layer.layer(UsageReportsServer::new(api.clone()))))
             .add_service(gate.layer(api_layer.layer(CutIsFailure(FsServer::new(api.clone())))))
     };

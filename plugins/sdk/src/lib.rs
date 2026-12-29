@@ -11,15 +11,26 @@
 //! use lockstep_plugin::prelude::*;
 //!
 //! plugin! {
-//!     name: "first",
-//!     about: "Puts every machine on the first worker that fits",
-//!     hooks: { place },
+//!     name: "small",
+//!     about: "Allows machines of up to eight processors",
+//!     hooks: { admit },
 //! }
 //!
-//! fn place<'a>(asked: &Place<'a>, _: &Cluster) -> Option<Worker<'a>> {
-//!     asked.workers().next()
+//! fn admit(change: &Admit, _: &Cluster) -> Verdict {
+//!     for machine in change.machines_that_grew("team") {
+//!         if machine.cpus > 8 {
+//!             return refuse!("{} would have {} processors", machine.name, machine.cpus);
+//!         }
+//!     }
+//!     Verdict::Allow
 //! }
 //! ```
+//!
+//! | Hook | When it is asked | What it answers |
+//! | --- | --- | --- |
+//! | `place(&Place, &Cluster) -> Option<Worker>` | A worker is chosen for a machine | The worker, or none to leave it to the next plugin and to virtax |
+//! | `admit(&Admit, &Cluster) -> Verdict` | Somebody asked for a change of a machine, a disk or a point, and it is made but does not count yet | Whether it may stand |
+//! | `init(&Init, &Cluster) -> Verdict` | The plugin is installed, upgraded or configured | Whether it can go by its settings |
 //!
 //! Build it with `cargo build --release --target wasm32v1-none`, as a
 //! `cdylib` whose memory has one size: a `build.rs` links it with
@@ -36,21 +47,36 @@ mod place;
 mod says;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod trial;
+mod verdict;
 
-pub use cluster::{Cluster, Setting};
-pub use lockstep_types::{Label, Machine};
+pub use cluster::{Cluster, NotKept, Setting, Size, Things};
+pub use lockstep_types::{
+    Action, Admit, Disk, DiskAltered, Grew, Init, Label, Level, Machine, MachineAltered, Network,
+    Phase, Point, PointAltered, Row, Step, Total, WorkerNode,
+};
 pub use place::{Place, Why, Worker};
+pub use verdict::Verdict;
 
 /// What a plugin's source begins with.
 pub mod prelude {
-    pub use crate::{Cluster, Label, Machine, Place, Setting, Why, Worker, plugin};
+    pub use alloc::borrow::ToOwned;
+    pub use alloc::format;
+    pub use alloc::string::{String, ToString};
+    pub use alloc::vec::Vec;
+
+    pub use crate::{
+        Action, Admit, Cluster, Init, Label, Level, Machine, Phase, Place, Setting, Size, Step,
+        Total, Verdict, Why, Worker, plugin, refuse,
+    };
 }
 
 /// What [`plugin!`] writes into a plugin: nothing an author calls.
 #[doc(hidden)]
 pub mod made {
+    pub use alloc::format;
+
     #[cfg(target_arch = "wasm32")]
-    pub use crate::module::{alloc, place};
+    pub use crate::module::{admit, alloc, init, place};
     pub use crate::says::{bytes, plain};
     pub use lockstep_types::names::ABI;
 }

@@ -25,6 +25,9 @@ pub mod metrics {
     pub fn copy_brought_up() {}
 
     pub fn copy_copied() {}
+
+    pub fn plugin_asked(_: &str, _: &'static str, _: &'static str, _: u64, _: std::time::Duration) {
+    }
 }
 mod network;
 #[cfg(test)]

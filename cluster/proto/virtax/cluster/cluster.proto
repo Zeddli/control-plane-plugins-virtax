@@ -223,6 +223,9 @@ message Change {
     PinnedSaid pinned_said = 123;
     // From rules 1013: what is done with the plugins (plugins.proto).
     InstallPlugin install_plugin = 1002;
+    UpgradePlugin upgrade_plugin = 1003;
+    UpdatePlugin update_plugin = 1004;
+    ConfigurePlugin configure_plugin = 1005;
     SetPluginMode set_plugin_mode = 1006;
     RemovePlugin remove_plugin = 1007;
   }
@@ -417,9 +420,11 @@ message State {
   // From rules 9: what each worker last said it has of what is pinned to
   // it, by worker, in the order they first said it.
   repeated PinnedSaid pins_held = 68;
-  // From rules 1013: the plugins (plugins.proto), and their modules, each once.
+  // From rules 1013: the plugins (plugins.proto), their modules, each once,
+  // and the rows they keep.
   repeated KeptPlugin plugins = 1001;
   repeated KeptModule plugin_modules = 1002;
+  repeated PluginRow plugin_rows = 1003;
 }
 
 // A thing of an ordered kind and the number it was taken in under, counted

@@ -36,6 +36,7 @@ virtax.cluster.CertificateOrdered
 virtax.cluster.CertifyHost
 virtax.cluster.ChainLayer
 virtax.cluster.Change
+virtax.cluster.ConfigurePlugin
 virtax.cluster.CopyDisk
 virtax.cluster.Counter
 virtax.cluster.CreateCredential
@@ -134,6 +135,7 @@ virtax.cluster.Places
 virtax.cluster.PlugDevice
 virtax.cluster.PluginManifest
 virtax.cluster.PluginManifest.Setting
+virtax.cluster.PluginRow
 virtax.cluster.PluginSetting
 virtax.cluster.PointGateway
 virtax.cluster.PointHost
@@ -251,10 +253,12 @@ virtax.cluster.UpdateHost
 virtax.cluster.UpdateKey
 virtax.cluster.UpdateMachine
 virtax.cluster.UpdateNetwork
+virtax.cluster.UpdatePlugin
 virtax.cluster.UpdatePoint
 virtax.cluster.UpdatePort
 virtax.cluster.UpdateStore
 virtax.cluster.UpdateZone
+virtax.cluster.UpgradePlugin
 virtax.cluster.Volume
 virtax.cluster.WaitingPairing
 virtax.cluster.WakeForHost

@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openraft::ServerState;
 use openraft::async_runtime::watch::WatchReceiver;
-use opentelemetry::metrics::{Counter, ObservableGauge};
+use opentelemetry::metrics::{Counter, Histogram, ObservableGauge};
 use opentelemetry::{KeyValue, global};
 use virtax_machine::proto::Phase;
-use virtax_program::telemetry::metrics::{cluster as cluster_names, raft as metric_names};
+use virtax_program::telemetry::metrics::{
+    cluster as cluster_names, plugin as plugin_names, raft as metric_names,
+};
 
 use super::{Raft, id};
 use crate::apply::{Block, memory_given, pool_of};
@@ -75,6 +77,54 @@ static COPY_COPIED: LazyLock<Counter<u64>> = LazyLock::new(|| {
 /// The state was copied whole, as no copy could be brought up to date.
 pub fn copy_copied() {
     COPY_COPIED.add(1, &[]);
+}
+
+struct Plugins {
+    calls: Counter<u64>,
+    fuel: Counter<u64>,
+    time: Histogram<f64>,
+}
+
+static PLUGINS: LazyLock<Plugins> = LazyLock::new(|| {
+    let meter = global::meter("virtax-cluster");
+    Plugins {
+        calls: meter
+            .u64_counter(plugin_names::CALLS)
+            .with_unit("{call}")
+            .build(),
+        fuel: meter
+            .u64_counter(plugin_names::FUEL)
+            .with_unit("{fuel}")
+            .build(),
+        // From a question that takes nothing to one that uses all its fuel.
+        time: meter
+            .f64_histogram(plugin_names::TIME)
+            .with_unit("s")
+            .with_boundaries(vec![
+                0.000_01, 0.000_025, 0.000_05, 0.000_1, 0.000_25, 0.000_5, 0.001, 0.002_5, 0.005,
+                0.01, 0.025, 0.05, 0.1,
+            ])
+            .build(),
+    }
+});
+
+/// A plugin was asked at one of its hooks, which came to `outcome`.
+pub fn plugin_asked(
+    plugin: &str,
+    hook: &'static str,
+    outcome: &'static str,
+    fuel: u64,
+    took: Duration,
+) {
+    let of = [
+        KeyValue::new("virtax.plugin.name", plugin.to_owned()),
+        KeyValue::new("virtax.plugin.hook", hook),
+    ];
+    PLUGINS.fuel.add(fuel, &of);
+    PLUGINS.time.record(took.as_secs_f64(), &of);
+    let [name, hook] = of;
+    let outcome = KeyValue::new("virtax.outcome", outcome);
+    PLUGINS.calls.add(1, &[name, hook, outcome]);
 }
 
 pub struct MetricsGuard {

@@ -296,6 +296,10 @@ fn with_every_field_filled_each_is_written_once_in_number_order() {
             vec![proto::KeptModule::default().encode_to_vec()],
         ),
         (
+            "plugin_rows",
+            vec![proto::PluginRow::default().encode_to_vec()],
+        ),
+        (
             "regions",
             vec![proto::MachineRegion::default().encode_to_vec()],
         ),

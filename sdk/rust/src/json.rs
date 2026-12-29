@@ -516,6 +516,12 @@ impl Serialize for Error {
                 out.maybe("vni", vni.as_ref())?;
                 out.field("targets", targets)?
             }
+            Self::Forbidden(Forbidden::PluginRefused {
+                plugin,
+                why,
+                failed,
+                ..
+            }) => plugin_refused(plugin, why, *failed, &mut out)?,
             Self::Exhausted(
                 Exhausted::PoolFull | Exhausted::TooManyWaiting | Exhausted::Other { .. },
             )
@@ -566,6 +572,14 @@ fn invalid<M: SerializeMap>(failure: &Invalid, out: &mut Object<M>) -> Result<()
         Invalid::NotSmaller { size } => out.field("size", size),
         Invalid::NotASignal { signal } => out.field("signal", signal),
         Invalid::NotTaken { why } => out.field("why", why),
+        Invalid::PluginNotTaken { why, .. } => out.field("why", why),
+        Invalid::PluginRefused {
+            plugin,
+            why,
+            failed,
+            ..
+        } => plugin_refused(plugin, why, *failed, out),
+        Invalid::NoSuchLayer { layer } => out.field("layer", layer),
         Invalid::OverLimit { what, .. } => out.field("what", what),
         Invalid::NotGiven { field } => out.field("field", field),
         Invalid::RuleNotRead { rule, what } => {
@@ -664,6 +678,17 @@ fn invalid<M: SerializeMap>(failure: &Invalid, out: &mut Object<M>) -> Result<()
     }
 }
 
+fn plugin_refused<M: SerializeMap>(
+    plugin: &str,
+    why: &str,
+    failed: bool,
+    out: &mut Object<M>,
+) -> Result<(), M::Error> {
+    out.field("plugin", plugin)?;
+    out.field("why", why)?;
+    out.maybe("failed", failed.then_some(true))
+}
+
 fn missing<M: SerializeMap>(failure: &Missing, out: &mut Object<M>) -> Result<(), M::Error> {
     match failure {
         Missing::NoSuchMachine { machine } => out.field("machine", machine),
@@ -688,6 +713,7 @@ fn missing<M: SerializeMap>(failure: &Missing, out: &mut Object<M>) -> Result<()
         Missing::NoSuchIssuer { issuer } => out.field("issuer", issuer),
         Missing::NoSuchCertificate { certificate } => out.field("certificate", certificate),
         Missing::NothingListens | Missing::NoLicense => Ok(()),
+        Missing::NoSuchPlugin { plugin } => out.field("plugin", plugin),
         Missing::NoSuchExec { exec } => out.field("exec", exec),
         Missing::NoSuchGuestService { service }
         | Missing::NoSuchHostService { service }
@@ -1133,6 +1159,39 @@ impl Serialize for RegistryCredential {
         out.field("username", &self.username)?;
         out.maybe("secret", self.secret.as_ref())?;
         described_fields!(out, self);
+        out.end()
+    }
+}
+
+impl Serialize for crate::Plugin {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = object(serializer)?;
+        out.field("id", &self.id)?;
+        out.field("layer", &self.layer)?;
+        out.field("enabled", &self.enabled)?;
+        out.field("name", &self.name)?;
+        out.field("version", &self.version)?;
+        out.field("about", &self.about)?;
+        out.field("digest", &self.digest)?;
+        out.field("hooks", &self.hooks)?;
+        out.field("config", &self.config)?;
+        out.field("health", &self.health)?;
+        out.field("rows", &self.rows)?;
+        out.field("rowBytes", &self.row_bytes)?;
+        out.field("labels", &self.labels)?;
+        out.field("tags", &self.tags)?;
+        out.maybe("installed", self.installed.map(Time))?;
+        out.end()
+    }
+}
+
+impl Serialize for crate::HookHealth {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = object(serializer)?;
+        out.field("hook", &self.hook)?;
+        out.field("failures", &self.failures)?;
+        out.field("setAside", &self.set_aside)?;
+        out.field("last", &self.last)?;
         out.end()
     }
 }

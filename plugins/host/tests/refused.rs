@@ -21,16 +21,13 @@ fn the_plain_module_is_a_plugin() {
 
 #[test]
 fn what_is_no_module_is_refused() {
-    for bytes in [
-        &b""[..],
-        b"\0",
-        b"\0asm",
-        b"\0asm\x02\0\0\0",
-        b"(module)",
-        b"\x7fELF and so on",
-    ] {
+    for bytes in [&b""[..], b"\0", b"(module)", b"\x7fELF and so on"] {
+        assert_eq!(refused(bytes), "it is no WebAssembly module");
+    }
+    let component = b"\0asm\x0d\0\x01\0";
+    for bytes in [&b"\0asm"[..], b"\0asm\x02\0\0\0", component] {
         let why = refused(bytes);
-        assert!(why.contains("no module this cluster can run"), "{why}");
+        assert!(why.contains("the target wasm32v1-none"), "{why}");
     }
     let whole = Written::default().module();
     for length in 0..whole.len() {
@@ -224,11 +221,35 @@ fn a_module_exports_the_hooks_it_names_and_no_other() {
         &forgot,
         "exports vx_admit, and its manifest names no such hook",
     );
-    let named = Written {
-        manifest: manifest(r#"\"admit\""#),
+    let named = |hooks: &str| Written {
+        manifest: manifest(hooks),
         ..Written::default()
     };
-    says(&named, "admit, at which this build asks no plugin yet");
+    says(
+        &named(r#"\"event\""#),
+        "event, at which this build asks no plugin yet",
+    );
+    for hook in ["init", "admit"] {
+        let hooks = format!(r#"\"place\",\"{hook}\""#);
+        says(&named(&hooks), &format!("does not export vx_{hook}"));
+        let answers_short = Written {
+            more: format!(
+                r#"(func (export "vx_{hook}") (param i32 i32) (result i32) i32.const 0)"#
+            ),
+            ..named(&hooks)
+        };
+        says(
+            &answers_short,
+            &format!("exports vx_{hook} as something else than it is"),
+        );
+        let whole = Written {
+            more: format!(
+                r#"(func (export "vx_{hook}") (param i32 i32) (result i64) i64.const 0)"#
+            ),
+            ..named(&hooks)
+        };
+        let _ = whole.plugin();
+    }
     let no_place = text(&format!(
         r#"(module (memory (export "memory") 1 1)
             (func (export "vx_alloc") (param i32) (result i32) i32.const 8) {})"#,

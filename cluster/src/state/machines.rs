@@ -54,9 +54,9 @@ pub(super) fn carried_on(machine: &proto::Placed) -> impl Iterator<Item = (Strin
 crate::ordered!(Machines => "machines_taken"; feeds itself);
 
 /// A machine names no layer (its regions are a kind of their own); it
-/// feeds the memory given to each worker and the points its machines carry
-/// on from, and from the fifth rules is numbered beside it in the order it
-/// was made.
+/// feeds the memory given to each worker, the points its machines carry on
+/// from and what each label's machines come to, and from the fifth rules is
+/// numbered beside it in the order it was made.
 impl Feeds for Machines {
     fn feed(derived: &mut Derived, before: Option<&Self::Row>, after: Option<&Self::Row>) {
         derived.given.moved(
@@ -67,6 +67,7 @@ impl Feeds for Machines {
             before.into_iter().flat_map(carried_on),
             after.into_iter().flat_map(carried_on),
         );
+        derived.labelled.moved(before, after);
     }
 
     fn taken(state: &mut super::State, key: &String, taking: super::Taking) {

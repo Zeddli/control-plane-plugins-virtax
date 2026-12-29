@@ -24,6 +24,7 @@
 //! The limits and prices ([`limits`]) decide outcomes too, so they are part of
 //! the rules a cluster agrees on: to change one is a new plugin line.
 
+mod ask;
 mod cache;
 mod call;
 mod engine;
@@ -33,9 +34,11 @@ mod manifest;
 mod module;
 #[cfg(feature = "planted")]
 pub mod planted;
+mod rows;
 
 pub use cache::{compiled, forget};
 pub use call::{Cluster, Placed, Ran};
 pub use failure::{Broken, Failure};
 pub use manifest::{Call, CallKind, Hook, Manifest, Setting, setting_fits};
 pub use module::{Digest, Plugin, Unfit, digest};
+pub use rows::{Held, Wrote};

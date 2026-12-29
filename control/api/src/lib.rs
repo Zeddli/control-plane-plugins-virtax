@@ -26,6 +26,7 @@ services! {
     inside => "virtax.control.inside",
     fs => "virtax.control.fs",
     license => "virtax.control.license",
+    plugin => "virtax.control.plugin",
     usage_reports => "virtax.control.usage_reports",
 }
 

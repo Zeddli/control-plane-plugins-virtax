@@ -334,7 +334,12 @@ pub fn problem(failure: &Failure, stream: Stream) -> String {
         inert(&failure.reason, Kept::Line)
     );
     for (name, value) in &failure.details {
-        if let Some(value) = detail(name, value).filter(|shown| *shown != failure.reason) {
+        let said = |value: &String| match name.as_str() {
+            // A sentence that ends in why something failed has said it.
+            "why" => failure.reason.ends_with(value.as_str()),
+            _ => *value == failure.reason,
+        };
+        if let Some(value) = detail(name, value).filter(|value| !said(value)) {
             text.push_str(&format!("  {name}: {}\n", inert(&value, Kept::Line)));
         }
     }

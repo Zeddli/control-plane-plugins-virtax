@@ -1,5 +1,5 @@
-//! The plugins of the cluster's control plane and their modules, from rules
-//! 1013 (`apply::plugin`).
+//! The plugins of the cluster's control plane, their modules and the rows they
+//! keep, from rules 1013 (`apply::plugin`).
 
 use super::kinds::Feeds;
 use super::table::{Field, Kind, NoIndexes};
@@ -45,3 +45,25 @@ impl Kind for PluginModules {
 }
 
 impl Feeds for PluginModules {}
+
+/// The rows the plugins keep, each by the plugin's id and its own key: those
+/// of one plugin stand together, in the order of their keys, which is the
+/// order it reads them in. How many a plugin has is kept beside it
+/// (`KeptPlugin::rows`), for its limits (`lockstep_host::limits::ROWS`).
+pub struct PluginRows;
+
+impl Field for PluginRows {
+    const FIELD: &'static str = "plugin_rows";
+    type Key = (String, Vec<u8>);
+    type Row = proto::PluginRow;
+}
+
+impl Kind for PluginRows {
+    type Indexes = NoIndexes;
+
+    fn key(row: &proto::PluginRow) -> (String, Vec<u8>) {
+        (row.plugin.clone(), row.key.clone())
+    }
+}
+
+impl Feeds for PluginRows {}

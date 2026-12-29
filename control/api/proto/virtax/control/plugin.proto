@@ -1,0 +1,132 @@
+syntax = "proto3";
+
+// The plugins of the cluster's control plane (plugins/). A plugin is named by
+// its id or by its name, which no two of them share.
+//
+// Until every node of the cluster runs a build that has plugins, each call but
+// Get and List, which find none, is answered
+// virtax.control.machine.RulesNotAgreed.
+package virtax.control.plugin;
+
+import "google/protobuf/timestamp.proto";
+import "virtax/machine/model.proto";
+
+service Plugin {
+  rpc Install(InstallRequest) returns (PluginSeen);
+  rpc Get(GetRequest) returns (PluginSeen);
+  rpc List(ListRequest) returns (ListAnswer);
+  rpc Update(UpdateRequest) returns (PluginSeen);
+  rpc Upgrade(UpgradeRequest) returns (PluginSeen);
+  rpc Configure(ConfigureRequest) returns (PluginSeen);
+  rpc Enable(EnableRequest) returns (PluginSeen);
+  rpc Disable(DisableRequest) returns (PluginSeen);
+  rpc Remove(RemoveRequest) returns (RemoveAnswer);
+}
+
+enum Mode {
+  MODE_ON = 0;
+  // One that is asked and whose answers do not count.
+  reserved 1;
+  reserved "MODE_SHADOW";
+  MODE_OFF = 2;
+}
+
+message InstallRequest {
+  // Where it runs: "control", the control plane, is the only layer there is.
+  string layer = 1;
+  // The WebAssembly module.
+  bytes module = 2;
+  map<string, string> config = 3;
+  // Its name is the one the module gives itself, unless given.
+  virtax.machine.Described described = 4;
+  Mode mode = 5;
+}
+
+// How a hook of a plugin does that failed when it was last asked.
+message HookSeen {
+  // init, place or admit.
+  string hook = 1;
+  // How many times in a row it failed.
+  uint32 failures = 2;
+  // It failed so often that it is asked no more until the plugin is enabled
+  // again.
+  bool set_aside = 3;
+  // Why it failed last.
+  string last = 4;
+}
+
+message PluginSeen {
+  string id = 1;
+  string layer = 2;
+  bool enabled = 3;
+  map<string, string> config = 4;
+  virtax.machine.Described described = 5;
+  // Of the module, as it says itself.
+  string version = 6;
+  // The SHA-256 of the module, in hex.
+  string digest = 7;
+  // Where the plugin is asked: init, place, admit.
+  repeated string hooks = 8;
+  repeated HookSeen health = 9;
+  // When it was installed, where the cluster knows.
+  google.protobuf.Timestamp installed = 10;
+  // What it is for, as the module says itself.
+  string about = 11;
+  // How many rows it keeps, and their bytes.
+  uint32 rows = 12;
+  uint64 row_bytes = 13;
+}
+
+message GetRequest {
+  string plugin = 1;
+}
+
+message ListRequest {
+  virtax.machine.Matching matching = 1;
+}
+
+message ListAnswer {
+  // In the order they are asked in.
+  repeated PluginSeen plugins = 1;
+}
+
+message UpdateRequest {
+  string plugin = 1;
+  virtax.machine.Described described = 2;
+}
+
+message UpgradeRequest {
+  string plugin = 1;
+  // Of the same plugin: the name the module gives itself is that of the one it
+  // follows. Settings and rows stay.
+  bytes module = 2;
+}
+
+message ConfigureRequest {
+  string plugin = 1;
+  // Settings to set. Those the request does not name stay as they are.
+  map<string, string> config = 2;
+  // Keys of settings to take away.
+  repeated string unset = 3;
+}
+
+message EnableRequest {
+  string plugin = 1;
+}
+
+message DisableRequest {
+  string plugin = 1;
+}
+
+message RemoveRequest {
+  string plugin = 1;
+}
+
+message RemoveAnswer {
+  string removed = 1;
+}
+
+// Plugins do not run in this layer.
+message NoSuchLayer {
+  string layer = 1;
+}

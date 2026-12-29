@@ -68,7 +68,7 @@ fn below_the_sixth_rules_the_same_change_applies_as_it_always_did() {
     let mut state = at(5);
     let noted = apply_noting(&mut state, too_long());
     let mut by_rules_5 = at(5);
-    let outcome = applied_noting(&mut by_rules_5, too_long()).outcome;
+    let outcome = applied_noting(&mut by_rules_5, too_long(), Asks::Place).outcome;
     assert!(
         matches!(noted.outcome, Outcome::Done(_)),
         "{:?}",
@@ -96,7 +96,10 @@ fn from_the_sixth_rules_a_long_change_whose_keys_fit_is_applied_as_it_always_was
     assert!(keys_looked_at(&state, &long));
     let mut unlooked = state.clone();
     let noted = apply_noting(&mut state, long.clone());
-    assert_eq!(noted.outcome, applied_noting(&mut unlooked, long).outcome);
+    assert_eq!(
+        noted.outcome,
+        applied_noting(&mut unlooked, long, Asks::Place).outcome
+    );
     assert!(
         state == unlooked,
         "as it is applied when no key is looked at"

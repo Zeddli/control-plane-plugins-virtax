@@ -95,11 +95,39 @@ macro_rules! hook {
             let _ = HOOK;
         };
     };
+    (init) => {
+        const _: () = {
+            const HOOK: fn(&$crate::Init, &$crate::Cluster) -> $crate::Verdict = init;
+
+            #[cfg(target_arch = "wasm32")]
+            #[unsafe(no_mangle)]
+            extern "C" fn vx_init(at: usize, length: usize) -> i64 {
+                $crate::made::init(at, length, HOOK)
+            }
+
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = HOOK;
+        };
+    };
+    (admit) => {
+        const _: () = {
+            const HOOK: fn(&$crate::Admit, &$crate::Cluster) -> $crate::Verdict = admit;
+
+            #[cfg(target_arch = "wasm32")]
+            #[unsafe(no_mangle)]
+            extern "C" fn vx_admit(at: usize, length: usize) -> i64 {
+                $crate::made::admit(at, length, HOOK)
+            }
+
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = HOOK;
+        };
+    };
     ($other:ident) => {
         compile_error!(concat!(
             "virtax asks no plugin at ",
             stringify!($other),
-            " yet: the hooks are place"
+            " yet: the hooks are init, place and admit"
         ));
     };
 }

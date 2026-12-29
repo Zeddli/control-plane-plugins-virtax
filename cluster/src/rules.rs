@@ -39,6 +39,9 @@ pub fn founding(state: &crate::state::State) -> bool {
 /// they are told.
 pub const PLUGIN_LINE: u32 = 1000;
 
+/// The number of the first rules that have plugins.
+pub const PLUGINS: u32 = PLUGIN_LINE + THIRTEENTH;
+
 /// The number of virtax's own rules in `rules`, which is what everything
 /// that is not of the plugins asks.
 pub fn base(rules: u32) -> u32 {

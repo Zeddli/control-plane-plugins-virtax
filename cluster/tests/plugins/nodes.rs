@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Server;
+use virtax_cluster::apply::Outcome;
 use virtax_cluster::proto::nodes_client::NodesClient;
 use virtax_cluster::proto::{Change, CompactRequest};
 use virtax_cluster::state::State;
@@ -130,11 +131,23 @@ async fn listening(at: SocketAddr) {
 /// Has `change` agreed through one of `nodes`, whichever takes it, and says
 /// where in the log it is.
 pub async fn agreed(nodes: &[Up], first: usize, change: &Change) -> Position {
+    proposed(nodes, first, change).await.0
+}
+
+/// As [`agreed`], with what the change came to.
+pub async fn answered(nodes: &[Up], first: usize, change: &Change) -> (Position, Outcome) {
+    let (at, outcome) = proposed(nodes, first, change).await;
+    (at, outcome.expect("the node that took it has applied it"))
+}
+
+/// Where in the log `change` is, and what it came to where it was proposed:
+/// nothing when the node there could not apply it.
+async fn proposed(nodes: &[Up], first: usize, change: &Change) -> (Position, Option<Outcome>) {
     tokio::time::timeout(PATIENCE, async {
         for turn in first.. {
             let node = &nodes[turn % nodes.len()];
             match node.cluster.proposer().propose(change.clone()).await {
-                Ok((at, _)) => return at,
+                Ok(agreed) => return agreed,
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }

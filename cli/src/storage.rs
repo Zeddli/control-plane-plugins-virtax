@@ -316,7 +316,7 @@ fn point_table(points: &[virtax::Point]) -> View {
     })
 }
 
-fn removed(id: &str) -> Json {
+pub fn removed(id: &str) -> Json {
     Json::from(json!({ "removed": id }))
 }
 

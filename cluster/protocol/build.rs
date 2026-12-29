@@ -101,6 +101,7 @@ const HELD: &[&str] = &[
     "pins_held",
     "plugins",
     "plugin_modules",
+    "plugin_rows",
 ];
 
 /// Writes `HELD` out for the crate to name, after checking each is a field

@@ -6,7 +6,7 @@ use prost::Message;
 use tonic::service::interceptor::InterceptedService;
 use tonic::{Request, Response, Status};
 
-use crate::apply::Outcome;
+use crate::apply::{Asks, Outcome};
 use crate::configuration::Common;
 use crate::node::NodeName;
 use crate::proof::{Carry, NodeProof};
@@ -82,7 +82,7 @@ pub(crate) fn keys_fit(state: &crate::state::State, change: &Change) -> Result<(
         return Ok(());
     }
     let mut after = state.clone();
-    let noted = crate::apply::applied_noting(&mut after, change.clone());
+    let noted = crate::apply::applied_noting(&mut after, change.clone(), Asks::Place);
     match crate::state::unkeepable_key(&after, &noted.touched) {
         None => Ok(()),
         Some(crate::state::Unkeepable::LongKey { kind, length }) => Err(NotProposed::KeyTooLong {

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use virtax_cluster::proto::{ApiKey, Certificate, Gateway, Host, Placed, PublicPort, Zone};
+use virtax_cluster::proto::{
+    ApiKey, Certificate, Gateway, Host, KeptPlugin, Placed, PublicPort, Zone,
+};
 use virtax_machine::proto::{Disk, Matching, Network, Point, RegistryCredential, SecretStore};
 
 pub trait Described {
@@ -39,7 +41,8 @@ described!(
     Host,
     Zone,
     Certificate,
-    RegistryCredential
+    RegistryCredential,
+    KeptPlugin
 );
 
 pub fn matches(thing: &impl Described, by: Option<&Matching>) -> bool {

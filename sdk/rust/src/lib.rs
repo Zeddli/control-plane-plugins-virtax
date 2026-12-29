@@ -22,6 +22,7 @@ mod moving;
 mod network;
 mod nodes;
 mod pieces;
+mod plugin;
 mod point;
 mod ports;
 mod registry;
@@ -65,8 +66,8 @@ pub use hosts::{
 };
 pub use ids::{
     AttemptId, CertificateId, ClusterId, CredentialId, DiskId, GatewayId, HostId, IssuerName,
-    KeyId, LicenseId, MachineId, NetworkId, NodeName, PairingId, PersonId, PointId, PortId,
-    RangeName, SshKeyId, StoreId, ZoneId,
+    KeyId, LicenseId, MachineId, NetworkId, NodeName, PairingId, PersonId, PluginId, PointId,
+    PortId, RangeName, SshKeyId, StoreId, ZoneId,
 };
 pub use inside::{Exec, KeptInput, Line, LineStream, Signal, Terminal, TunnelTo, Typed, Written};
 pub use license::{Feature, License, LicenseSeen, Licensed, Licenses, Rejection, Standing, Terms};
@@ -88,6 +89,10 @@ pub use network::{
 pub use nodes::{
     Control, Drain, EndpointSeen, Health, Ingress, Learner, LinkSeen, Member, Membership, Node,
     NodeHandle, Nodes, Overcommit, Placement, Worker,
+};
+pub use plugin::{
+    ConfigurePlugin, HookHealth, InstallPlugin, ListPlugins, Plugin, PluginHandle, Plugins,
+    UpdatePlugin,
 };
 pub use point::{
     ListPoints, PinPoint, Point, PointDisk, PointHandle, PointState, Points, ReadyPoint,

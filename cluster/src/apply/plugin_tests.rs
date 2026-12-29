@@ -15,14 +15,14 @@ use crate::state::{PluginModules, Plugins};
 
 const GIB: u64 = 1 << 30;
 
-fn change(change: Change) -> proto::Change {
+pub(super) fn change(change: Change) -> proto::Change {
     proto::Change {
         change: Some(change),
     }
 }
 
 #[track_caller]
-fn done<M: Message + Default>(outcome: Outcome) -> M {
+pub(super) fn done<M: Message + Default>(outcome: Outcome) -> M {
     match outcome {
         Outcome::Done(answer) => answer.decode().expect("the answer reads"),
         Outcome::Refused(refusal) => panic!("refused: {refusal:?}"),
@@ -41,6 +41,23 @@ fn lacked(outcome: &Outcome) -> String {
         }
         Outcome::Done(answer) => panic!("done: {answer:?}"),
     }
+}
+
+/// What the cluster says of a module, settings or a name it does not take.
+#[track_caller]
+pub(super) fn not_taken(outcome: &Outcome) -> &str {
+    let Outcome::Refused(refusal) = outcome else {
+        panic!("done: {outcome:?}");
+    };
+    assert_eq!(refusal.detail_type, "virtax.cluster.PluginNotTaken");
+    assert_eq!(refusal.code, Class::Invalid.code() as i32);
+    let detail = proto::PluginNotTaken::decode(refusal.detail.as_slice());
+    let why = detail.expect("the detail reads").why;
+    assert!(refusal.reason.ends_with(&format!(": {why}")));
+    refusal
+        .reason
+        .strip_prefix("the cluster does not take ")
+        .expect("it says so")
 }
 
 /// A plugin `name` whose `place` does `body`: its input is at local 0, and
@@ -62,7 +79,7 @@ const FIRST: &str = "(i32.const 0)";
 const NO_OPINION: &str = "(i32.const -1)";
 const STOPS: &str = "unreachable";
 
-fn installed_by(id: &str, module: Vec<u8>) -> proto::InstallPlugin {
+pub(super) fn installed_by(id: &str, module: Vec<u8>) -> proto::InstallPlugin {
     proto::InstallPlugin {
         id: String::from(id),
         module,
@@ -71,11 +88,11 @@ fn installed_by(id: &str, module: Vec<u8>) -> proto::InstallPlugin {
     }
 }
 
-fn install(state: &mut State, install: proto::InstallPlugin) -> Outcome {
+pub(super) fn install(state: &mut State, install: proto::InstallPlugin) -> Outcome {
     apply_to(state, change(Change::InstallPlugin(install)))
 }
 
-fn set_mode(state: &mut State, plugin: &str, mode: PluginMode) -> Outcome {
+pub(super) fn set_mode(state: &mut State, plugin: &str, mode: PluginMode) -> Outcome {
     apply_to(
         state,
         change(Change::SetPluginMode(proto::SetPluginMode {
@@ -85,7 +102,7 @@ fn set_mode(state: &mut State, plugin: &str, mode: PluginMode) -> Outcome {
     )
 }
 
-fn remove(state: &mut State, plugin: &str) -> Outcome {
+pub(super) fn remove(state: &mut State, plugin: &str) -> Outcome {
     apply_to(
         state,
         change(Change::RemovePlugin(proto::RemovePlugin {
@@ -94,7 +111,7 @@ fn remove(state: &mut State, plugin: &str) -> Outcome {
     )
 }
 
-fn plugin_at<'a>(state: &'a State, id: &str) -> &'a proto::KeptPlugin {
+pub(super) fn plugin_at<'a>(state: &'a State, id: &str) -> &'a proto::KeptPlugin {
     state
         .table::<Plugins>()
         .get(&String::from(id))
@@ -118,7 +135,7 @@ fn at(rules: u32) -> State {
     })
 }
 
-fn worker(state: &mut State, name: &str, memory_total: u64) {
+pub(super) fn worker(state: &mut State, name: &str, memory_total: u64) {
     done::<proto::Member>(apply_to(
         state,
         change(Change::Join(proto::JoinNode {
@@ -145,7 +162,7 @@ fn worker(state: &mut State, name: &str, memory_total: u64) {
 
 /// Three workers. virtax's own ranking always takes the first, which is by
 /// far the largest and is given next to nothing for its size.
-fn cluster() -> State {
+pub(super) fn cluster() -> State {
     cluster_at(1013)
 }
 
@@ -161,12 +178,12 @@ fn cluster_at(rules: u32) -> State {
     state
 }
 
-fn create(state: &mut State, id: &str) -> Outcome {
+pub(super) fn create(state: &mut State, id: &str) -> Outcome {
     create_on(state, id, "")
 }
 
 /// A machine of its own disk, on `on` when it names a worker.
-fn create_on(state: &mut State, id: &str, on: &str) -> Outcome {
+pub(super) fn create_on(state: &mut State, id: &str, on: &str) -> Outcome {
     let disk = format!("{id}-disk");
     done::<model::Disk>(apply_to(
         state,
@@ -210,7 +227,7 @@ fn goes_on(state: &mut State, id: &str) -> String {
 
 /// `count` machines that wait for a worker, which the next change that is
 /// done puts somewhere.
-fn waiting(state: &mut State, count: usize) {
+pub(super) fn waiting(state: &mut State, count: usize) {
     for at in 0..count {
         let mut machine = proto::Placed {
             id: format!("waits-{at:03}"),
@@ -239,7 +256,7 @@ fn went_on(state: &State, worker: &str) -> usize {
 }
 
 /// A change that has nothing to do with plugins or machines.
-fn some_network(state: &mut State) {
+pub(super) fn some_network(state: &mut State) {
     done::<model::Network>(apply_to(
         state,
         change(Change::CreateNetwork(proto::CreateNetwork {
@@ -343,56 +360,63 @@ fn what_cannot_be_installed_is_refused_and_leaves_nothing() {
     };
     let other = || written("other", FIRST);
     let before = state.clone();
+    for plugin in ["plg-1", "there-before-last"] {
+        let there = install(&mut state, installed_by(plugin, other()));
+        assert_eq!(lacked(&there), "a new id that nothing has");
+        assert!(state == before);
+    }
+    let shadow = proto::InstallPlugin {
+        // What a plugin that is asked in the shadow will have.
+        mode: 1,
+        ..installed_by("plg-2", other())
+    };
+    assert_eq!(
+        lacked(&install(&mut state, shadow)),
+        "a mode a plugin has: on or off"
+    );
+    assert!(state == before);
     for (plugin, why) in [
-        (installed_by("plg-1", other()), "a new id that nothing has"),
-        (
-            installed_by("there-before-last", other()),
-            "a new id that nothing has",
-        ),
         (
             installed_by("plg-2", NEAR.to_vec()),
-            "a name no other plugin has",
+            "this name: another plugin is called near",
         ),
         (
-            installed_by("plg-2", b"\0asm".to_vec()),
-            "a module that is a plugin of this cluster: ",
+            installed_by("plg-2", b"GIF89a".to_vec()),
+            "this plugin: it is no WebAssembly module",
         ),
         (
             installed_by("plg-2", vec![0; limits::MODULE + 1]),
-            "a module that is a plugin of this cluster: ",
-        ),
-        (
-            proto::InstallPlugin {
-                // What a plugin that is asked in the shadow will have.
-                mode: 1,
-                ..installed_by("plg-2", other())
-            },
-            "a mode a plugin has: on or off",
+            "this plugin: it is 1048577 bytes long, and a module may have 1048576",
         ),
         (
             proto::InstallPlugin {
                 settings: vec![setting("twice"), setting("once"), setting("twice")],
                 ..installed_by("plg-2", other())
             },
-            "each setting once: twice is there twice",
+            "these settings: twice is there twice",
         ),
         (
             proto::InstallPlugin {
                 settings: vec![setting("")],
                 ..installed_by("plg-2", other())
             },
-            "settings a plugin can be given: ",
+            "these settings: a setting's key has 1 to ",
         ),
     ] {
-        let lacked = lacked(&install(&mut state, plugin));
-        assert!(lacked.starts_with(why), "{lacked}, not {why}");
+        let outcome = install(&mut state, plugin);
+        let said = not_taken(&outcome);
+        assert!(said.starts_with(why), "{said}, not {why}");
         assert!(state == before, "{why}: something stayed");
     }
     for outcome in [
         set_mode(&mut state, "plg-2", PluginMode::On),
         remove(&mut state, "plg-2"),
     ] {
-        assert_eq!(lacked(&outcome), "the id of a plugin that is installed");
+        let Outcome::Refused(refusal) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(refusal.detail_type, "virtax.cluster.NoSuchPlugin");
+        assert_eq!(refusal.reason, "no such plugin");
     }
     assert!(state == before);
 }
@@ -408,7 +432,10 @@ fn a_cluster_has_sixteen_plugins_and_no_more() {
         ));
     }
     let more = install(&mut state, installed_by("more", written("more", FIRST)));
-    assert_eq!(lacked(&more), "a cluster with fewer than 16 plugins");
+    assert_eq!(
+        not_taken(&more),
+        "this plugin: the cluster has 16 already, and may have no more"
+    );
     done::<proto::Removed>(remove(&mut state, "plugin-3"));
     done::<proto::KeptPlugin>(install(
         &mut state,
@@ -710,10 +737,12 @@ fn the_plugins_one_change_asks_share_its_fuel() {
         .place(&[0; 64], 3, &NoSettings)
         .expect("this node runs it");
     done::<proto::KeptPlugin>(install(&mut state, installed_by("plg-1", module)));
-    // Asked while what is left would pay for a call that uses all it may.
-    let asked = 1 + (limits::fuel::CHANGE - limits::fuel::PLACE) / ran.fuel;
+    // Asked while what is left would pay for a call that uses all it may, and
+    // for the plugins that may refuse the change.
+    let most = limits::fuel::CHANGE - limits::fuel::NOT_FOR_PLACE;
+    let asked = 1 + (most - limits::fuel::PLACE) / ran.fuel;
     let asked = usize::try_from(asked).expect("a number of calls");
-    assert!((25..64).contains(&asked), "{asked} calls of {}", ran.fuel);
+    assert!((20..64).contains(&asked), "{asked} calls of {}", ran.fuel);
     waiting(&mut state, 64);
     some_network(&mut state);
     assert_eq!(went_on(&state, "last"), asked);
