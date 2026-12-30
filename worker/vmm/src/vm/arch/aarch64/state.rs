@@ -180,6 +180,16 @@ fn events_of(bytes: &[u8]) -> anyhow::Result<Option<kvm_vcpu_events>> {
     Ok(Some(events))
 }
 
+/// [`save_processor`]: an arm64 processor holds no hypervisor of its own,
+/// in system management mode or out of it.
+pub fn save_processor_as(
+    vcpu: &VcpuFd,
+    host: &Host,
+    _in_smm: crate::vm::InSmm,
+) -> anyhow::Result<saved::Processor> {
+    save_processor(vcpu, host)
+}
+
 pub fn save_processor(vcpu: &VcpuFd, _host: &Host) -> anyhow::Result<saved::Processor> {
     let registers = register_list(vcpu)?
         .into_iter()

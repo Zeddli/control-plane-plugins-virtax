@@ -93,6 +93,9 @@ static REFUSED_SINCE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::ne
 
 /// When worker-1 first said it cannot run each machine.
 static CANNOT_RUN_SINCE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// Each save asked of a machine in system management mode, and whether it
+/// was asked without its hypervisor.
+pub(super) static SAVED_IN_SMM: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 /// The still copies the fake worker-1 was told are gone, as forgets.
 static FORGOTTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -1851,7 +1854,7 @@ impl Vmm for FakeVmm {
         }))
     }
 
-    async fn save(&self, _: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
+    async fn save(&self, asked: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
         let holding = self
             .0
             .lock()
@@ -1859,6 +1862,21 @@ impl Vmm for FakeVmm {
             .holding
             .as_ref()
             .map(|(machine, _)| machine.id.clone());
+        // A machine whose processors stay in system management mode with a
+        // hypervisor of its own on: its vmm refuses each save but one asked
+        // without that hypervisor, as the vmm does.
+        if let Some(id) = holding.as_ref().filter(|id| id.contains("-in-smm")) {
+            let without = asked.get_ref().without_hypervisor;
+            SAVED_IN_SMM.lock().unwrap().push((id.clone(), without));
+            if !without {
+                return Err(virtax_program::failure(
+                    tonic::Code::FailedPrecondition,
+                    "the machine's state cannot be saved: its processors are in system management mode while it runs a hypervisor of its own, which KVM cannot be given back whole: it cannot be saved with that hypervisor; stop it, which boots it from its disks",
+                    "virtax.vmm.HeldInSmm",
+                    &vmm::HeldInSmm {},
+                ));
+            }
+        }
         if let Some(hook) = holding.and_then(|id| ON_SAVE.lock().unwrap().remove(&id)) {
             hook();
         }

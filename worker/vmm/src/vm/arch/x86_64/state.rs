@@ -269,6 +269,16 @@ fn read_msrs(vcpu: &VcpuFd, indices: &[u32]) -> anyhow::Result<Vec<kvm_msr_entry
 }
 
 pub fn save_processor(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<saved::Processor> {
+    save_processor_as(vcpu, host, crate::vm::InSmm::Refused)
+}
+
+/// [`save_processor`], doing with a processor in system management mode
+/// that holds a hypervisor its machine runs itself as `in_smm` says.
+pub fn save_processor_as(
+    vcpu: &VcpuFd,
+    host: &Host,
+    in_smm: crate::vm::InSmm,
+) -> anyhow::Result<saved::Processor> {
     let mut last = std::time::Instant::now();
     let mut took = Vec::with_capacity(11);
     let mut step = |name: &'static str| {
@@ -298,18 +308,27 @@ pub fn save_processor(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<saved::Proce
     let mut events = vcpu.get_vcpu_events()?;
     nmi_cut_short(&mut events);
     step("events");
-    let nested = nested_state(vcpu, host)?;
+    let mut nested = nested_state(vcpu, host)?;
     step("nested");
     // KVM leaves a processor's nested state whenever SMM is set back
     // otherwise than it is (arch/x86/kvm/x86.c,
     // kvm_vcpu_ioctl_x86_set_vcpu_events), and takes a nested state that
     // says SMM only from a processor already in it (vmx_set_nested_state,
     // svm_set_nested_state): no order of the restore has both back whole, so
-    // such a processor is not saved, and what was asked of it is called off.
+    // such a processor is not saved whole. A save refuses it (the worker
+    // tries again, and says so), or, where asked, takes it without that
+    // hypervisor's state, as a vmm before kept every processor: the
+    // machine's own handler runs on, and finds VMX or SVM off at its RSM.
     if !nested.is_empty() && events.smi.smm != 0 {
-        anyhow::bail!(
-            "the processor is in system management mode while it holds a hypervisor its machine runs itself: KVM cannot be given both back, so its state is not saved"
-        );
+        match in_smm {
+            crate::vm::InSmm::Refused => return Err(crate::vm::HeldInSmm.into()),
+            crate::vm::InSmm::LetGo => {
+                tracing::warn!(
+                    "a processor in system management mode is saved without the hypervisor its machine runs itself, as asked"
+                );
+                nested = Vec::new();
+            }
+        }
     }
     tracing::debug!(
         steps_us = took.join(" "),
@@ -1411,8 +1430,9 @@ mod tests {
 
     /// On KVM, on AMD: a processor in system management mode that holds
     /// something of a hypervisor of its own (here its global interrupt flag
-    /// clear, with SVM on) is not saved, in words: KVM could not be given
-    /// both back.
+    /// clear, with SVM on) is not saved, in the operator's words: KVM could
+    /// not be given both back. Asked without that hypervisor, it is saved
+    /// in system management mode with nothing of it.
     #[test]
     #[ignore = "needs /dev/kvm"]
     fn on_kvm_a_processor_in_smm_holding_a_hypervisor_is_not_saved() {
@@ -1444,9 +1464,21 @@ mod tests {
             .expect("its global interrupt flag clear");
         let refused = save_processor(&vcpu, &host).expect_err("not saved");
         assert!(
-            format!("{refused:#}").contains("system management mode"),
+            refused.downcast_ref::<crate::vm::HeldInSmm>().is_some(),
             "{refused:#}"
         );
+        assert!(
+            format!("{refused:#}").contains("stop it, which boots it from its disks"),
+            "the operator's words: {refused:#}"
+        );
+        let without = save_processor_as(&vcpu, &host, crate::vm::InSmm::LetGo)
+            .expect("saved without its hypervisor, as asked");
+        assert!(
+            without.nested.is_empty(),
+            "nothing of the hypervisor is kept"
+        );
+        let events: kvm_vcpu_events = read(&without.events, "pending events").expect("its events");
+        assert_eq!(events.smi.smm, 1, "it stays in system management mode");
     }
 
     /// On KVM: the VMX capabilities this host gives are taken by it, and

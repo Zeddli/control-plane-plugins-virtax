@@ -104,6 +104,43 @@ async fn a_machine_whose_state_of_version_two_a_worker_before_refuses_is_asked_b
     );
 }
 
+/// A machine whose processors stay in system management mode with a
+/// hypervisor of its own on cannot keep itself on its worker: the first
+/// move's save is refused, the move ends and the machine runs on here,
+/// saying why in the vmm's words; asked again past the patience, as a drain
+/// asks, it is saved without that hypervisor, said so, and moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_held_in_smm_with_a_hypervisor_is_moved_without_it_once_the_patience_is_past() {
+    let name = "prepared-in-smm";
+    let handed = hand_over_ending(name, Some(built()), "worker-1").await;
+    let asked: Vec<bool> = super::SAVED_IN_SMM
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, without)| *without)
+        .collect();
+    assert_eq!(
+        asked,
+        vec![false, true],
+        "refused once, then asked without its hypervisor"
+    );
+    let [why] = handed.stayed.as_slice() else {
+        panic!(
+            "the first move ends once, and says why: {:?}",
+            handed.stayed
+        );
+    };
+    for named in [
+        "system management mode",
+        "stop it, which boots it from its disks",
+    ] {
+        assert!(why.contains(named), "it names {named}: {why}");
+    }
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+}
+
 /// A machine wanted hibernated by the time it is brought back is hibernated
 /// from the copy this worker holds, not let run.
 #[tokio::test(flavor = "multi_thread")]

@@ -1709,6 +1709,23 @@ pub struct Prepared(Built);
 #[error("this host does not take the machine's {0}")]
 pub struct NotTaken(pub String);
 
+/// What a save does with a processor caught in system management mode while
+/// it holds a hypervisor its machine runs itself, which KVM cannot be given
+/// back whole (`save_processor_as`): refuse the save, or take the processor
+/// without that hypervisor's state, as a vmm before kept every processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InSmm {
+    Refused,
+    LetGo,
+}
+
+/// A save refused as [`InSmm::Refused`] says: the words are the operator's.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "its processors are in system management mode while it runs a hypervisor of its own, which KVM cannot be given back whole: it cannot be saved with that hypervisor; stop it, which boots it from its disks"
+)]
+pub struct HeldInSmm;
+
 /// Why a prepared machine was not restored.
 pub enum NotRestored {
     /// The state is of a machine built otherwise than the one prepared.
@@ -2117,13 +2134,13 @@ impl Vm {
     }
 
     pub fn save(&self) -> anyhow::Result<saved::State> {
-        self.save_timed().map(|(state, _)| state)
+        self.save_timed(InSmm::Refused).map(|(state, _)| state)
     }
 
     /// Takes the machine's state as [`Vm::save`] does, and says what each
     /// step took: the pause before it, each device, each processor, the
     /// interrupt controllers.
-    pub fn save_timed(&self) -> anyhow::Result<(saved::State, Taken)> {
+    pub fn save_timed(&self, in_smm: InSmm) -> anyhow::Result<(saved::State, Taken)> {
         let mut steps: Taken = vec![(
             String::from("pause"),
             u128::from(self.paused_us.load(std::sync::atomic::Ordering::Relaxed)),
@@ -2191,7 +2208,7 @@ impl Vm {
         {
             let reading = std::time::Instant::now();
             processors.push(
-                arch::save_processor(&lock(vcpu), &self.host)
+                arch::save_processor_as(&lock(vcpu), &self.host, in_smm)
                     .with_context(|| format!("cannot save processor {id}"))?,
             );
             steps.push((format!("cpu{id}"), reading.elapsed().as_micros()));

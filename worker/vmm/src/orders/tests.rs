@@ -585,7 +585,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
         paused.message()
     );
     let saved = orders
-        .save(Request::new(crate::proto::SaveRequest {}))
+        .save(Request::new(crate::proto::SaveRequest::default()))
         .await
         .expect_err("a machine that is ending is not saved");
     assert!(saved.message().contains("is ending"), "{}", saved.message());
@@ -967,6 +967,32 @@ fn a_machine_is_said_to_be_saved_in_the_version_with_its_hypervisor_once_one_was
         "shown VMX, never seen"
     );
     assert_eq!(saved_in("", true), 0, "built without processors yet");
+}
+
+/// A save refused for a processor in system management mode with a
+/// hypervisor on says so in its detail, under the processor's own words, so
+/// that the worker can tell it from any other save that failed.
+#[test]
+fn a_save_refused_in_smm_says_so_in_its_detail() {
+    let refused =
+        not_saved(&anyhow::Error::from(crate::vm::HeldInSmm).context("cannot save processor 1"));
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        virtax_program::failure_detail::<proto::HeldInSmm>(&refused, "virtax.vmm.HeldInSmm")
+            .is_some()
+    );
+    assert!(
+        refused
+            .message()
+            .contains("stop it, which boots it from its disks"),
+        "{}",
+        refused.message()
+    );
+    let other = not_saved(&anyhow::anyhow!("cannot save processor 1"));
+    assert!(
+        virtax_program::failure_detail::<proto::HeldInSmm>(&other, "virtax.vmm.HeldInSmm")
+            .is_none()
+    );
 }
 
 /// How a stream this vmm answers (Console, Changes) ends when the vmm stops:

@@ -213,7 +213,13 @@ message PauseRequest {}
 
 message ResumeRequest {}
 
-message SaveRequest {}
+message SaveRequest {
+  // A processor caught in system management mode while it holds a
+  // hypervisor the machine runs itself, which KVM cannot be given back
+  // whole, is saved without that hypervisor's state: where false (as from a
+  // worker that does not say), such a save is refused (HeldInSmm).
+  bool without_hypervisor = 1;
+}
 
 message Saved {
   bytes bytes = 1;
@@ -305,6 +311,11 @@ message CannotShow {
 message NotTaken {
   string register = 1;
 }
+
+// A save refused because a processor of the machine is in system
+// management mode while it holds a hypervisor the machine runs itself: it
+// may be asked again, or asked without that hypervisor.
+message HeldInSmm {}
 
 message OtherAssets {
   string taken = 1;

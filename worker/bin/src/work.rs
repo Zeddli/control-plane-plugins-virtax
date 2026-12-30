@@ -827,6 +827,12 @@ struct Running {
     /// opened). Forgotten with the run: at the machine's next start, and at
     /// this worker's own.
     never_runs_on: BTreeMap<NodeName, String>,
+    /// When a save of the machine was first refused in this run because its
+    /// processors were in system management mode with a hypervisor of its
+    /// own on (HeldInSmm): a move asked [`IN_SMM_PATIENCE`] after it saves it
+    /// without that hypervisor, saying so, so that nothing the machine does
+    /// inside keeps it on this worker. Forgotten once a save goes through.
+    in_smm_since: Option<Instant>,
     /// Whether the vmm may hold a run of the machine that the cluster no
     /// longer has: found at this worker's start, or resumed here since it
     /// was made. A start or a wake whose resume has not gone through holds
@@ -936,6 +942,53 @@ async fn moment_told(machine: &MachineId, after: &After, orders: &Orders) {
 }
 
 impl Running {
+    /// The save to ask of the machine's vmm: for a move, once a save of it
+    /// was refused for its processors in system management mode with a
+    /// hypervisor of its own on, [`IN_SMM_PATIENCE`] ago or more, one that
+    /// takes it without that hypervisor, said on the machine first; any
+    /// other is refused again in that case.
+    fn save_asked(&self, id: &MachineId, for_a_move: bool) -> vmm::SaveRequest {
+        let without_hypervisor = for_a_move
+            && self
+                .in_smm_since
+                .is_some_and(|since| since.elapsed() >= IN_SMM_PATIENCE);
+        if without_hypervisor {
+            let why = format!(
+                "its processors stayed in system management mode with a hypervisor of its own on for {} s or more: it is moved without that hypervisor, which KVM cannot be given back whole there, and the machine's own handler finds it off",
+                IN_SMM_PATIENCE.as_secs()
+            );
+            tracing::warn!(%id, "{why}");
+            waiting::says(id, waiting::Source::InSmm, why);
+        }
+        vmm::SaveRequest { without_hypervisor }
+    }
+
+    /// What a save the machine's vmm refused comes to, in the vmm's words:
+    /// one refused for its processors in system management mode with a
+    /// hypervisor of its own on is kept, from its first, and said on the
+    /// machine, with what a move asked again does.
+    fn save_refused(&mut self, id: &MachineId, status: tonic::Status) -> anyhow::Error {
+        if held_in_smm(&status) {
+            let since = *self.in_smm_since.get_or_insert_with(Instant::now);
+            let why = format!(
+                "{}; a move asked {} s or more after the first refusal takes it without that hypervisor",
+                status.message(),
+                IN_SMM_PATIENCE.as_secs()
+            );
+            tracing::warn!(%id, refused_for_s = since.elapsed().as_secs(), "the machine's state is not taken: {why}");
+            waiting::says(id, waiting::Source::InSmm, why);
+        }
+        refused("save")(status)
+    }
+
+    /// Forgets a refusal of a save in system management mode: the machine's
+    /// state was taken.
+    fn saved_whole(&mut self, id: &MachineId) {
+        if self.in_smm_since.take().is_some() {
+            waiting::over(id, waiting::Source::InSmm);
+        }
+    }
+
     fn reached(&self, wanted: &Machine) -> bool {
         wanted.begin.is_none()
             || (!crate::services::library::checking(&self.socket)
@@ -2658,6 +2711,7 @@ fn found_running(
         told_begin: Arc::default(),
         replaced: Arc::default(),
         never_runs_on: BTreeMap::new(),
+        in_smm_since: None,
     }
 }
 
@@ -4198,6 +4252,21 @@ struct WaitsForRoom(String);
 /// still is written there, room or not, and answered.
 fn waits_for_room(id: &MachineId) -> Option<String> {
     waiting::reason(id, waiting::Source::PoolRoom)
+}
+
+/// How long after a save of a machine was first refused for its processors
+/// in system management mode with a hypervisor of its own on a move saves it
+/// without that hypervisor: a handler of the machine's own that is not
+/// stuck there is out of it within milliseconds.
+#[cfg(not(test))]
+pub(super) const IN_SMM_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+pub(super) const IN_SMM_PATIENCE: Duration = Duration::from_millis(400);
+
+/// Whether the vmm refused a save as its machine's processors are in system
+/// management mode with a hypervisor of its own on.
+fn held_in_smm(status: &tonic::Status) -> bool {
+    virtax_program::failure_detail::<vmm::HeldInSmm>(status, "virtax.vmm.HeldInSmm").is_some()
 }
 
 fn refused(what: &'static str) -> impl FnOnce(tonic::Status) -> anyhow::Error {
@@ -9757,6 +9826,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     running.given = Given::default();
                     running.altered = alter::Altered::default();
                     running.never_runs_on.clear();
+                    running.in_smm_since = None;
                 }
             }
             Ok(_) => {
@@ -12435,6 +12505,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             told_begin: Arc::default(),
             replaced: Arc::default(),
             never_runs_on: BTreeMap::new(),
+            in_smm_since: None,
         })
     }
 
@@ -12575,6 +12646,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 told_begin: Arc::default(),
                 replaced: Arc::default(),
                 never_runs_on: BTreeMap::new(),
+                in_smm_since: None,
             }),
             // A refusal for holding a machine already is that machine's
             // vmm: a start that failed ends no vmm but the one made for it.
@@ -12834,12 +12906,19 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .await?;
         }
         let memory = self.shared.parts.memory.clone();
+        let asked = running.save_asked(id, matches!(held_for, HeldFor::Move(..)));
+        let mut refused_in_smm = None;
         let still = async {
             let saved = running
                 .orders
-                .save(vmm::SaveRequest {})
+                .save(asked)
                 .await
-                .map_err(refused("save"))?
+                .map_err(|status| {
+                    if held_in_smm(&status) {
+                        refused_in_smm = Some(status.clone());
+                    }
+                    refused("save")(status)
+                })?
                 .into_inner();
             let seen = seen_now(Some(&*running)).await?;
             // Every region frozen in one call off the runtime: a task aborted
@@ -12866,8 +12945,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         .await;
         let resume = |kept: &Kept| was == Phase::Running && *kept == Kept::ForCallers;
         let (saved, frozen, seen) = match still {
-            Ok(still) => still,
+            Ok(still) => {
+                running.saved_whole(id);
+                still
+            }
             Err(error) => {
+                if let Some(status) = refused_in_smm {
+                    let _ = running.save_refused(id, status);
+                }
                 if was == Phase::Running {
                     let resumed = running
                         .orders
@@ -13555,7 +13640,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         loop {
             let left = STATE_AGAIN.saturating_sub(since.elapsed());
             let why =
-                match tokio::time::timeout(left, running.orders.save(vmm::SaveRequest {})).await {
+                match tokio::time::timeout(left, running.orders.save(vmm::SaveRequest::default()))
+                    .await
+                {
                     Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
                         return Ok(Saved(saved.into_inner().bytes));
                     }

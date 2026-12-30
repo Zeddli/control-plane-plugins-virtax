@@ -715,8 +715,30 @@ pub(super) async fn hand_over_shaped(
             .unwrap();
     }
     let mut brought_mid = false;
+    let mut asked_again = false;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            // A machine whose move was called off (its processors in system
+            // management mode) is asked to move again once a while has
+            // passed, as a drain asks again.
+            if name.contains("-in-smm") && !asked_again {
+                let called_off = {
+                    let state = local.state();
+                    let machine = &state.machines[&MachineId::from(name)];
+                    machine.moving.is_none() && machine.on == Some("worker-0".into())
+                };
+                if called_off {
+                    asked_again = true;
+                    tokio::time::sleep(crate::work::IN_SMM_PATIENCE).await;
+                    local
+                        .change(|state| {
+                            if let Some(m) = state.machines.get_mut(&MachineId::from(name)) {
+                                m.moving = Some("worker-1".into());
+                            }
+                        })
+                        .unwrap();
+                }
+            }
             if name.contains("back-mid") && !brought_mid {
                 let sent = super::LASTS
                     .lock()

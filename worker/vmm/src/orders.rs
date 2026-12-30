@@ -353,6 +353,22 @@ fn blocks_lost(lost: &[String]) -> Status {
     ))
 }
 
+/// A save that failed: one refused for a processor in system management mode
+/// with a hypervisor of its machine's own on says so (HeldInSmm), so that
+/// the worker may ask again, or without that hypervisor; any other cannot
+/// save, in the error's words.
+fn not_saved(error: &anyhow::Error) -> Status {
+    match error.downcast_ref::<crate::vm::HeldInSmm>() {
+        Some(_) => failure(
+            Code::FailedPrecondition,
+            format!("{error:#}"),
+            "virtax.vmm.HeldInSmm",
+            &proto::HeldInSmm {},
+        ),
+        None => cannot_save(format!("{error:#}")),
+    }
+}
+
 /// A start or a restore that failed: one for a register this host does not
 /// take says so (NotTaken), as no state of the machine runs here; any other
 /// cannot start, in the error's words.
@@ -1642,9 +1658,13 @@ impl vmm_server::Vmm for Orders {
 
     async fn save(
         &self,
-        _request: Request<proto::SaveRequest>,
+        request: Request<proto::SaveRequest>,
     ) -> Result<Response<proto::Saved>, Status> {
-        self.blocking(|shared| {
+        let in_smm = match request.into_inner().without_hypervisor {
+            true => crate::vm::InSmm::LetGo,
+            false => crate::vm::InSmm::Refused,
+        };
+        self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
@@ -1656,9 +1676,8 @@ impl vmm_server::Vmm for Orders {
                 return Err(wrong_phase(held.phase));
             };
             let started = std::time::Instant::now();
-            let (mut state, mut steps) = vm
-                .save_timed()
-                .map_err(|error| cannot_save(format!("{error:#}")))?;
+            let (mut state, mut steps) =
+                vm.save_timed(in_smm).map_err(|error| not_saved(&error))?;
             let mut last = std::time::Instant::now();
             if let Some(shown) = held.shown(&shared.assets).map_err(unshown)? {
                 let (name, _) = shown.seen(&shared.assets).map_err(unseen)?;
