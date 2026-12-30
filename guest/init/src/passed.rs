@@ -218,6 +218,36 @@ fn caller_cancelled() -> Status {
     status
 }
 
+/// How long the rest of a request body its call let go is still read: what
+/// its caller sent before it learned that the call is over.
+const READ_TO_THE_END: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A request body its call lets go before its end is still read to it, and
+/// what it carries let go, for [`READ_TO_THE_END`] at most: HTTP/2 charges
+/// a frame of a stream nobody reads to the connection that all the calls
+/// after it share, and ends that connection once enough of them are left
+/// unread (public 3096).
+impl Drop for Uncancelled {
+    fn drop(&mut self) {
+        if http_body::Body::is_end_stream(&self.0) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut rest = std::mem::replace(&mut self.0, tonic::body::Body::empty());
+        runtime.spawn(async move {
+            let _ = tokio::time::timeout(READ_TO_THE_END, async {
+                while let Some(Ok(_)) =
+                    std::future::poll_fn(|cx| http_body::Body::poll_frame(Pin::new(&mut rest), cx))
+                        .await
+                {}
+            })
+            .await;
+        });
+    }
+}
+
 impl http_body::Body for Uncancelled {
     type Data = Bytes;
     type Error = Status;

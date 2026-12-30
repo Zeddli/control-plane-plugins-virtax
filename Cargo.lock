@@ -5899,6 +5899,8 @@ name = "virtax-init"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "h2",
+ "http",
  "http-body",
  "hyper-util",
  "libc",
