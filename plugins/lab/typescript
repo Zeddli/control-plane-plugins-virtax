@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""typescript: the plugin `quota` through virtax's TypeScript SDK. The program
+sdk/typescript/try/plugins.ts installs it with a limit, asks for more machines
+at once than that, reads what the plugin says of the team, changes the limit,
+turns the plugin off and on, and removes it.
+
+usage: LAB=... plugins/lab/typescript [COMMAND...]
+  COMMAND  what runs the program, such as `bun sdk/typescript/try/plugins.ts`:
+           the one compiled into MODULES, unless given
+"""
+
+import subprocess
+import sys
+
+from lab import CONTROLS, MODULES, clear, ends, image, plugins, say, surroundings, vx
+
+clear()
+if "quota" in plugins():
+    vx("plugin", "remove", "quota")
+
+call = [*(sys.argv[1:] or [MODULES / "try-plugins"]), MODULES / "quota.wasm", image()]
+said = []
+with subprocess.Popen(
+    call, env=surroundings(CONTROLS[0]), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+) as running:
+    for line in running.stdout:
+        said.append(line.rstrip())
+        say(said[-1])
+held = sum(line.startswith("ok") for line in said)
+wrong = [line for line in said if line.startswith("fail")]
+clear()
+ends(
+    "typescript",
+    running.returncode == 0 and held and not wrong,
+    f"{held} of {held + len(wrong)} things a program does with a plugin through the TypeScript SDK went as they should",
+    "\n".join(["```", *said, "```"]),
+)
