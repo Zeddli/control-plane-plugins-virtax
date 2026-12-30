@@ -158,19 +158,10 @@ pub const LARGEST_CALL_INPUT: usize = LARGEST_CALL_MESSAGE - 64;
 pub const STREAM_WINDOW: u32 = 8 << 20;
 pub const CONNECTION_WINDOW: u32 = 16 << 20;
 
-/// The most calls one connection to a server holds open at once. One
-/// connection can carry every open exec, tunnel, listen and console of all
-/// the callers that pass one ingress node or one control node, so it is far
-/// above what they hold; a call whose input is still read once it is over
-/// counts against it for a few seconds at most (passed). A caller past it
-/// waits for one of its calls to end before the next is opened.
-pub const STREAMS_AT_MOST: u32 = 16_384;
-
 pub fn server() -> Server {
     Server::builder()
         .initial_stream_window_size(Some(STREAM_WINDOW))
         .initial_connection_window_size(Some(CONNECTION_WINDOW))
-        .max_concurrent_streams(Some(STREAMS_AT_MOST))
 }
 
 pub fn wide(endpoint: Endpoint) -> Endpoint {
