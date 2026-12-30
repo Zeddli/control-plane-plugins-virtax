@@ -41,7 +41,16 @@ pub struct Disk;
 
 impl Steps for Disk {
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        std::fs::write(path, bytes)
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Its owner's alone: what the worker keeps is of its machines.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(bytes)
     }
 
     fn sync(&self, path: &Path) -> std::io::Result<()> {
@@ -910,6 +919,21 @@ mod tests {
 
     use super::recording::{Recording, Step};
     use super::*;
+
+    /// A file kept on disk is read and written by its owner alone, the
+    /// worker's, whatever mode the file it replaces had.
+    #[test]
+    fn a_file_kept_on_disk_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("held.json");
+        std::fs::write(&path, b"[]").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        replace(&Disk, &path, b"{}", Keeping::Synced).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    }
 
     #[test]
     fn a_synced_file_reaches_the_disk_before_its_rename_and_the_rename_after() {

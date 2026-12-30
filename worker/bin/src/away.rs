@@ -149,6 +149,7 @@ fn refuse_in_memory(file: &Path) -> anyhow::Result<()> {
 /// away a lot.
 pub fn prepared(file: &Path, size: u64) -> anyhow::Result<Prepared> {
     refuse_in_memory(file)?;
+    refuse_a_link(file)?;
     let why = match std::fs::metadata(file) {
         Err(_) => Remade::Missing,
         Ok(found) if !found.is_file() || found.len() != size => Remade::OtherSize,
@@ -257,14 +258,21 @@ fn all_written(file: &Path, size: u64) -> Option<bool> {
 }
 
 fn made(file: &Path, size: u64) -> anyhow::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    // A directory made for it is its owner's alone; one there is left.
     if let Some(directory) = file.parent() {
-        std::fs::create_dir_all(directory)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)?;
     }
     let made = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(file)
         .with_context(|| format!("the file to put memory away in, {}", file.display()))?;
     let length = i64::try_from(size).context("the file to put memory away in is too large")?;
@@ -334,6 +342,81 @@ fn written(file: &Path, size: u64) -> anyhow::Result<()> {
     writing
         .sync_data()
         .with_context(|| format!("{} cannot be synced", file.display()))?;
+    Ok(())
+}
+
+/// Refuses a file to put memory away in that is a link: the worker makes
+/// the file it names its owner's alone, and the module opens it by its name,
+/// so it is the file itself, never a link to one.
+fn refuse_a_link(file: &Path) -> anyhow::Result<()> {
+    let Ok(found) = std::fs::symlink_metadata(file) else {
+        return Ok(());
+    };
+    if found.file_type().is_symlink() {
+        bail!("{}", a_link(file));
+    }
+    Ok(())
+}
+
+fn a_link(file: &Path) -> String {
+    format!(
+        "the file to put memory away in, {}, is a link: it must be the file itself, which the worker makes readable and writable by root alone; name the file it points to; the worker does not start",
+        file.display()
+    )
+}
+
+/// Makes the file to put memory away in its owner's alone, the worker's
+/// (root, on a host), and readable and writable by it alone (0600): set
+/// through one descriptor of it, opened without following a link, so that
+/// what is set is what was opened. A file that is a link, or not a plain
+/// file, or that cannot be made so, is refused, and the worker does not
+/// start.
+pub fn made_the_workers_alone(file: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(file);
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => bail!("{}", a_link(file)),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "the file to put memory away in, {}, does not open to be made root's alone; the worker does not start",
+                    file.display()
+                )
+            });
+        }
+    };
+    let found = opened.metadata()?;
+    if !found.file_type().is_file() {
+        bail!(
+            "the file to put memory away in, {}, is not a plain file; the worker does not start",
+            file.display()
+        );
+    }
+    let cannot = |what: &str| {
+        let error = std::io::Error::last_os_error();
+        anyhow::anyhow!(
+            "the file to put memory away in, {}, cannot be made {what}: {error}; the worker does not start",
+            file.display()
+        )
+    };
+    // SAFETY: geteuid and getegid take nothing and cannot fail.
+    let (owner, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    if (found.uid(), found.gid()) != (owner, group) {
+        // SAFETY: fchown takes an open descriptor and ids, and touches nothing else.
+        if unsafe { libc::fchown(opened.as_raw_fd(), owner, group) } != 0 {
+            return Err(cannot("the worker's own"));
+        }
+    }
+    if found.mode() & 0o7777 != 0o600 {
+        // SAFETY: fchmod takes an open descriptor and a mode, and touches nothing else.
+        if unsafe { libc::fchmod(opened.as_raw_fd(), 0o600) } != 0 {
+            return Err(cannot("readable and writable by its owner alone"));
+        }
+    }
     Ok(())
 }
 
@@ -437,6 +520,8 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
             "the host module puts memory away already; its file is left as it is"
         ),
     }
+    // Whoever made it, before anything is put away into it.
+    made_the_workers_alone(&put_away.file)?;
     let keep = keep(put_away, memory);
     let keeping = control
         .put_away(
@@ -816,6 +901,89 @@ mod abi_tests {
             anew.iter().all(|byte| *byte == 0),
             "a file of another size is made anew"
         );
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path)
+            .expect("there")
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    /// The file to put memory away in that the worker makes is read and
+    /// written by its owner alone, and so is a directory the worker makes
+    /// for it; a directory that was there is left as it was.
+    #[test]
+    fn the_put_away_file_the_worker_makes_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = directory.path().join("away/deeper/memory");
+        prepared(&file, 1 << 20).expect("made");
+        assert_eq!(mode_of(&file), 0o600, "the file");
+        assert_eq!(mode_of(&directory.path().join("away/deeper")), 0o700);
+        assert_eq!(mode_of(&directory.path().join("away")), 0o700);
+        let there = directory.path().join("there");
+        std::fs::create_dir(&there).expect("a directory there");
+        std::fs::set_permissions(&there, std::fs::Permissions::from_mode(0o755)).expect("0755");
+        prepared(&there.join("memory"), 1 << 20).expect("made");
+        assert_eq!(mode_of(&there.join("memory")), 0o600);
+        assert_eq!(mode_of(&there), 0o755, "a directory that was there is left");
+    }
+
+    /// A file of its size, written already, of mode 0644, is
+    /// kept, and at the start made its owner's alone, the worker's, before
+    /// the module is told of it.
+    #[test]
+    fn a_kept_put_away_file_of_mode_0644_is_made_0600_at_the_start() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = directory.path().join("memory");
+        let size = 1 << 20;
+        std::fs::write(&file, vec![0; size as usize]).expect("a file written as dd writes it");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("0644");
+        if all_written(&file, size) == Some(true) {
+            assert!(matches!(
+                prepared(&file, size).expect("kept"),
+                Prepared::Kept
+            ));
+        }
+        made_the_workers_alone(&file).expect("made its owner's alone");
+        assert_eq!(mode_of(&file), 0o600);
+        let found = std::fs::metadata(&file).expect("there");
+        // SAFETY: geteuid takes nothing and cannot fail.
+        assert_eq!(found.uid(), unsafe { libc::geteuid() }, "the worker's own");
+    }
+
+    /// A file to put memory away in that is a link is refused, with words,
+    /// before anything is made or changed through it.
+    #[test]
+    fn a_put_away_file_that_is_a_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let target = directory.path().join("target");
+        std::fs::write(&target, b"").expect("a file");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("0644");
+        let link = directory.path().join("memory");
+        std::os::unix::fs::symlink(&target, &link).expect("a link");
+        let words = format!(
+            "the file to put memory away in, {}, is a link",
+            link.display()
+        );
+        let refused = prepared(&link, 1 << 20).expect_err("a link is refused");
+        assert!(refused.to_string().contains(&words), "{refused:#}");
+        let refused = made_the_workers_alone(&link).expect_err("a link is refused");
+        assert!(refused.to_string().contains(&words), "{refused:#}");
+        assert_eq!(
+            std::fs::metadata(&target).expect("there").len(),
+            0,
+            "nothing written"
+        );
+        assert_eq!(mode_of(&target), 0o644, "nothing changed through it");
     }
 
     /// Punches a hole of `length` bytes at `at` into `file`, its size kept;
