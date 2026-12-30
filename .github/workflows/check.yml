@@ -133,6 +133,66 @@ jobs:
           wrong=$(grep '^error' "$said" | sort -u | head -n 10 || true)
           echo "::${how[0]} title=${how[1]}::$(printf '%s\n' "$failed" "$wrong" "$why" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
 
+  # Some of virtax's own tests of the worker fail now and then on GitHub's
+  # computers. Do they in virtax 0.1.25 as it is, too? Both builds run all of
+  # these tests a few times, and then those that failed many times alone.
+  again:
+    name: The worker's tests again and again, ${{ matrix.of }} (${{ matrix.try }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        of: [virtax 0.1.25, Lockstep]
+        try: [1, 2, 3, 4]
+    env:
+      OF: ${{ matrix.of }}
+      TOGETHER: 3
+      ALONE: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.of == 'Lockstep' && github.sha || 'refs/tags/v0.1.25' }}
+
+      - name: Set up what virtax is built with
+        run: ./setup --release
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --locked --package virtax-worker --bin virtax-worker --no-run
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          together=$RUNNER_TEMP/together alone=$RUNNER_TEMP/alone
+          worker() { cargo test --locked --package virtax-worker --bin virtax-worker -- "$@" 2>&1 </dev/null || true; }
+          for _ in $(seq "$TOGETHER"); do worker; done | tee "$together"
+          mapfile -t which < <({
+            # The ones that failed so far.
+            echo work::tests::hibernation::store::a_disk_plugged_while_known_store_is_on_its_way_is_not_refused
+            echo work::tests::last::a_machine_whose_last_came_before_this_worker_started_again_is_never_started_from_its_disks
+            sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$together"
+          } | sort -u)
+          for one in "${which[@]}"; do
+            for _ in $(seq "$ALONE"); do worker --exact "$one"; done
+          done | tee "$alone"
+          failed() { grep -cxF "test $1 ... FAILED" "$2" || true; }
+          said=$(
+            lscpu | sed -n 's/^Model name: *//p'
+            grep '^test result' "$together"
+            for one in "${which[@]}"; do
+              echo "failed $(failed "$one" "$together") of $TOGETHER together, $(failed "$one" "$alone") of $ALONE alone: $one"
+            done
+            awk '/ panicked at / { said = 2 } said > 0 { sub(/ \([0-9]+\) panicked/, " panicked"); print substr($0, 1, 300); said-- }' "$alone" | sort | uniq -c | sort -rn | head -n 12
+          )
+          echo "::notice title=$OF::$(sed 's/%/%25/g' <<<"$said" | sed -z 's/\n/%0A/g')"
+
   lint:
     name: Format and lint
     runs-on: ubuntu-24.04
