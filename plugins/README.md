@@ -72,6 +72,45 @@ green  0.003      0.003
 
 `vx plugin get` lists what a plugin can be called for. A query is answered by the node that is asked, from what it has agreed. A command is a change in the log, like any other.
 
+### Trying one
+
+A plugin in shadow is asked as one that is on, and its answers do not count. What they would have made different is noted:
+
+```
+$ vx plugin install --file quota.wasm --set team.blue.machines=10 --shadow
+$ vx plugin get quota
+…
+In shadow: since 2026-12-30 14:20:11Z
+           it would have refused 3 changes, the last with: the plugin quota refused it: team blue would have 13 machines, and may have 10
+$ vx plugin enable quota
+```
+
+- `vx plugin shadow` puts one in shadow that is there already. The count starts anew then, and whenever its settings or its module change.
+- It keeps its own rows and can be called, so the books of `meter` can be read before anybody goes by them.
+- It is told of the cluster as it is. A machine it would have refused is there, and it counts when the next one is asked for.
+- It takes nothing from those that are on: what it uses of the limits below is counted apart.
+
+### From a program
+
+The TypeScript SDK in this repository has plugins as `client.plugin`, and the Rust crate as `client.plugins()`:
+
+```ts
+const client = await connect();
+await client.plugin.install({ module: await readFile("quota.wasm"), config: { "team.blue.machines": "10" } });
+
+const image = await client.image.oci("docker.io/library/alpine:3.22");
+try {
+  await client.machine.create({ from: image, labels: { team: "blue" } });
+} catch (error) {
+  if (!failed(error, "forbidden") || error.failure.code !== "plugin-refused") throw error;
+  console.log(error.failure.why); // team blue would have 11 machines, and may have 10
+}
+
+console.table(await client.plugin.call("quota", "usage"));
+```
+
+[`examples/plugins.ts`](../sdk/typescript/examples/plugins.ts) has all of it. The packages on npm and crates.io are virtax's own, and know no plugins.
+
 ## Time
 
 A plugin's time is written in the log: the leader's clock when it put the change in. It is the same for every node, however late it applies the change, and it never goes back: where the next leader's clock is behind, it stands still until that clock gets there.
@@ -90,6 +129,7 @@ A plugin that traps, uses up its fuel or answers nonsense fails in the same way 
 - After 16 failures in a row the plugin is no longer asked at `place` or told at `event`, until `vx plugin enable`. `admit` is never set aside: a limit has to hold even when its plugin is broken.
 - `vx plugin get` says how often in a row it failed and why, how many changes it missed and since when.
 - `vx plugin disable` turns a plugin off, and it keeps its settings and rows.
+- In shadow it fails in the same way, and what its failure would have refused is made and noted.
 
 A failure of the node itself, such as no memory for the plugin to run in, is something else. That node must not guess what the others came to: it keeps its state as it was, stops applying, says why, and goes on once it is started again.
 
@@ -107,7 +147,7 @@ A million units of fuel are about a millisecond.
 | Rows of a plugin | 20,000, or 8 MiB |
 | Fuel for one `place` | 2 million |
 | Fuel for one `admit`, one `event` | 5 million each |
-| Fuel for all plugins at one change, and for `init` | 50 million |
+| Fuel for all plugins at one change, and for `init` | 50 million, and as much again for those in shadow |
 | Fuel for a command, a query | 20 million, 200 million |
 
 All of them are in [`limits.rs`](host/src/limits.rs), with the reasons. They are frozen: a node with another value would come to another state, so changing one takes a new number for the cluster's rules. [`frozen.rs`](host/tests/frozen.rs) fails when one changes.
@@ -127,6 +167,7 @@ The claim is one sentence: the same log gives the same state on every node, what
 | --- | --- | --- |
 | Every way to a state leads to the same one | Four logs of thousands of changes, in which plugins are installed, changed, fail and are removed: applied once, repeated on a spare copy, and by a node that starts again every few changes. The states are compared after every change | [`plugins.rs`](../cluster/tests/plugins.rs) |
 | So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 53,375 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
+| A plugin that is only tried changes nothing | Each of the four logs with all of its plugins in shadow, beside the same log with all of them off: what differs is what the cluster keeps of the plugins themselves | [`plugins.rs`](../cluster/tests/plugins.rs) |
 | Nodes that agree over the network come to the same | Three control nodes, of which a follower and then the leader is stopped and started again, and a worker that joins late and is sent the whole state | [`plugins_nodes.rs`](../cluster/tests/plugins_nodes.rs) |
 | These tests would notice | What keeps nodes the same is taken away, one thing at a time, and each time they fail | [`plugins_planted.rs`](../cluster/tests/plugins_planted.rs) |
 | A node that cannot run a plugin does not guess | It stops and says so, the others go on, and it catches up | the same |
