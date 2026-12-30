@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""slow: what the nodes of a lab wrote while a start of the demo `near` took
+long, around the longest time that none of them wrote anything.
+
+usage: plugins/lab/slow OUT
+  OUT   the folder plugins/lab/logs keeps what they say in
+"""
+
+import json
+import pathlib
+import re
+import sys
+from datetime import datetime
+
+# As many starts as one annotation of a GitHub run has room for, and as many
+# lines of each before the silence and after it.
+STARTS = 2
+LINES = 5
+WIDE = 230
+
+out = pathlib.Path(sys.argv[1])
+noted = out / "near.slow.json"
+starts = json.loads(noted.read_text()) if noted.exists() else []
+print(f"{len(starts)} starts took over 2 s")
+lines = []
+for journal in sorted(out.glob("*.journal")) if starts else []:
+    for line in journal.read_text(errors="replace").splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        # What virtax writes has its own time, to the microsecond.
+        said = re.search(r"\s(\S+)\[\d+\]: (\d{4}-\d\d-\d\dT[\d:.]+)Z\s+(.*)", line)
+        if said:
+            at = datetime.fromisoformat(f"{said[2]}+00:00").timestamp()
+            lines.append((at, journal.stem, said[1].removeprefix("virtax-"), said[3]))
+lines.sort()
+for start in starts[:STARTS]:
+    began, ended = start["began"], start["began"] + start["took"]
+    during = [line for line in lines if began - 0.05 <= line[0] <= ended + 0.05]
+    print(f"\n{start['machine']} on {start['on']}, {start['took']:.2f} s, {len(during)} lines:")
+    times = [began, *(at for at, *_ in during), ended]
+    silence = max(range(len(times) - 1), key=lambda at: times[at + 1] - times[at])
+    for at in range(max(0, silence - LINES), min(len(during), silence + LINES)):
+        if at == silence:
+            print(f"  … {times[silence + 1] - times[silence]:.2f} s")
+        when, node, program, said = during[at]
+        print(f"  {when - began:.3f} {node} {program}: {said[:WIDE]}")

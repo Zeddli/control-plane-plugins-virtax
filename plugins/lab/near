@@ -11,11 +11,12 @@ memory no worker holds when the round begins.
 usage: LAB=... plugins/lab/near
 """
 
+import json
 import re
 import struct
 import time
 
-from lab import SMALL, WORKERS, clear, disks, ends, inside, install, plugins, point_of, say, ssh, table, until, vx
+from lab import LAB, SMALL, WORKERS, clear, disks, ends, inside, install, plugins, point_of, say, ssh, table, until, vx
 
 MACHINES = 10
 # What the machine a point is taken of has written to its memory, in MiB: bytes
@@ -31,6 +32,12 @@ held = bytearray(40)
 module = os.open("/dev/virtax-control", os.O_RDWR)
 fcntl.ioctl(module, (3 << 30) | (40 << 16) | (ord("x") << 8) | 12, held, True)
 print(held.hex())'"""
+
+
+# A start takes a few tenths of a second, and now and then 3 s more, with the
+# plugin or without. `plugins/lab/slow` shows what the nodes did meanwhile.
+SLOW = 2.0
+slow = []
 
 
 def held(worker):
@@ -69,9 +76,12 @@ def round_of():
     since = {worker: int(ssh(worker, "date +%s")) for worker in WORKERS}
     started = []
     for copy in copies:
-        began = time.monotonic()
+        at, began = time.time(), time.monotonic()
         machine = vx("machine", "create", copy, "--point", taken, "--wait")
-        started.append((machine["on"], time.monotonic() - began, machine["id"]))
+        took = time.monotonic() - began
+        started.append((machine["on"], took, machine["id"]))
+        if took > SLOW:
+            slow.append({"machine": machine["id"], "on": machine["on"], "began": at, "took": took})
     for *_, machine in started:
         until("the machine has what was written", lambda: inside(machine, "cat", "/written/all"))
     brought = {worker: loaded(worker, since[worker]) for worker in WORKERS}
@@ -103,6 +113,7 @@ clear()
 install("near")
 near = round_of()
 rows.append(told("with the plugin near", near))
+(LAB / "near.slow.json").write_text(json.dumps(slow) + "\n")
 page = table(["", "machines", "point loaded by", "memory held", "all ten starts"], *rows)
 clear()
 ends(
