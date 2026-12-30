@@ -1452,7 +1452,7 @@ fn check_one_namespace(workers: &[WorkerNode]) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "{}: the cluster holds one pool volume by each name, so a disk one worker wrote to its namespace would be looked for in another's; give the pool the same nguid on every worker, or give the other a name of its own",
+        "{}: the cluster holds one pool volume by each name, so a disk one worker wrote to its namespace would be looked for in another's; in a new cluster file give the pool the same nguid on every worker, or give the other a name of its own; in a cluster that already holds disks, a changed nguid or name moves where they are looked for, so stop its machines and copy their disks out before changing either",
         differs.join("; ")
     )
 }
@@ -1480,7 +1480,7 @@ fn check_one_worker_s_bytes(workers: &[WorkerNode]) -> Result<()> {
                         && !(stretched.contains(name) && stretched.contains(other)) =>
                     {
                         clashes.push(format!(
-                            "pool volumes '{name}' and '{other}' of worker '{}' are one NVMe namespace, nguid {nguid}, so they would write over each other: give each a namespace of its own, or each stretches of its own on it",
+                            "pool volumes '{name}' and '{other}' of worker '{}' are one NVMe namespace, nguid {nguid}, so they would write over each other: give each a namespace of its own",
                             node.name
                         ));
                     }

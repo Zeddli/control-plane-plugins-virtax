@@ -1562,7 +1562,7 @@ fn a_pool_name_is_one_namespace_on_every_worker_however_its_id_is_written() {
     .to_string();
     assert!(
         refused.starts_with(&format!(
-            "pool 'data' names nguid {AA} on worker 'worker-0' and nguid 00000000-0000-4000-8000-0000000000bb on worker 'worker-1'"
+            "pool 'data' names nguid {AA} on worker 'worker-0' and nguid 00000000-0000-4000-8000-0000000000bb on worker 'worker-1': the cluster holds one pool volume by each name, so a disk one worker wrote to its namespace would be looked for in another's; in a new cluster file give the pool the same nguid on every worker, or give the other a name of its own; in a cluster that already holds disks, a changed nguid or name moves where they are looked for, so stop its machines and copy their disks out before changing either"
         )),
         "{refused}"
     );
@@ -1592,7 +1592,7 @@ fn two_pools_of_one_worker_are_never_one_namespace_unless_each_has_stretches_of_
         .to_string();
     assert!(
         refused.starts_with(&format!(
-            "pool volumes 'fast' and 'large' of worker 'worker-0' are one NVMe namespace, nguid {AA}, so they would write over each other"
+            "pool volumes 'fast' and 'large' of worker 'worker-0' are one NVMe namespace, nguid {AA}, so they would write over each other: give each a namespace of its own"
         )),
         "{refused}"
     );
