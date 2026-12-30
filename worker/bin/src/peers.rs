@@ -153,6 +153,11 @@ pub struct Peers {
     /// coming machine's state carries are not compared, and its restore
     /// decides.
     msrs: Option<Arc<std::collections::BTreeSet<u32>>>,
+    /// The VMX capabilities this host gives a machine, by value; none where
+    /// it gives no VMX. A coming machine shown VMX whose own differ is
+    /// refused before it is held: the nested state its processors may hold
+    /// would not be taken here.
+    vmx: Option<Arc<std::collections::BTreeMap<u32, u64>>>,
 }
 
 pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {
@@ -163,6 +168,7 @@ pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {
             showing: Showing::default(),
             processors: None,
             msrs: None,
+            vmx: None,
         },
         asked,
     )
@@ -331,6 +337,50 @@ impl Peers {
         }
     }
 
+    /// These peers, who refuse a coming machine shown VMX whose VMX
+    /// capabilities are not `here`'s.
+    #[must_use]
+    pub fn vmx(self, here: impl IntoIterator<Item = (u32, u64)>) -> Self {
+        Self {
+            vmx: Some(Arc::new(here.into_iter().collect())),
+            ..self
+        }
+    }
+
+    /// Why a machine built as `built`, shown VMX where it runs, cannot be
+    /// had back here with a hypervisor it runs itself: its VMX capabilities
+    /// are not this host's, against which KVM checks the nested state its
+    /// processors may hold. None when they agree, when the machine is not
+    /// shown VMX, or when either side does not say.
+    fn vmx_differs(&self, built: &virtax_vmm::AsBuilt) -> Option<String> {
+        let here = self.vmx.as_ref()?;
+        if built.vmx.is_empty() {
+            return None;
+        }
+        if here.is_empty() {
+            return Some(String::from("this host gives its machines no VMX"));
+        }
+        let mut differing: Vec<String> = built
+            .vmx
+            .iter()
+            .filter(|msr| here.get(&msr.index) != Some(&msr.data))
+            .map(|msr| format!("{:#x}", msr.index))
+            .collect();
+        let carried: std::collections::BTreeSet<u32> =
+            built.vmx.iter().map(|msr| msr.index).collect();
+        differing.extend(
+            here.keys()
+                .filter(|index| !carried.contains(index))
+                .map(|index| format!("{index:#x}")),
+        );
+        (!differing.is_empty()).then(|| {
+            format!(
+                "the VMX capabilities it was given differ from this host's ({}), so a hypervisor it runs itself could not be had back here",
+                differing.join(", ")
+            )
+        })
+    }
+
     /// Refuses `machine` when this host cannot show it what `built` says it
     /// is shown where it runs: no state of it could ever run here. What it
     /// is shown, when this build cannot read it, is not compared, and its
@@ -345,6 +395,10 @@ impl Peers {
         // holds anything else. It decides; this is only said.
         if let Some(lacking) = self.lacks_msrs(built) {
             tracing::info!(%machine, lacking, "a coming machine's state may carry MSRs this host's KVM does not take: its restore here leaves out those at their reset value and refuses any other");
+        }
+        if let Some(why) = self.vmx_differs(built) {
+            tracing::warn!(%machine, "a coming machine is refused: {why}");
+            return Err(cannot_run_here(machine, why));
         }
         let Some(here) = &self.processors else {
             return Ok(());

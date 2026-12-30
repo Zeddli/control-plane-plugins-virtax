@@ -75,6 +75,84 @@ pub(super) fn msrs_for(machine: &str) -> Option<Vec<u32>> {
 /// The MSRs the moving machine's state carries where it runs.
 const CARRIED: [u32; 3] = [0x10, 0x1db, 0x1dc];
 
+/// The VMX capabilities worker-1 gives, for a machine named so: others than
+/// the moving machine was given, or the same. `None` for every other
+/// machine, whose VMX capabilities worker-1 does not compare.
+pub(super) fn vmx_for(machine: &str) -> Option<Vec<(u32, u64)>> {
+    if machine.contains("vmx-differing") {
+        Some(vec![(0x480, 0xda_0400_0000_0004), (0x48b, 0x7f_0000_0000)])
+    } else if machine.contains("vmx-alike") {
+        Some(GIVEN_VMX.to_vec())
+    } else {
+        None
+    }
+}
+
+/// The VMX capabilities the moving machine was given where it runs.
+const GIVEN_VMX: [(u32, u64); 2] = [(0x480, 0xda_0400_0000_0004), (0x48b, 0x1ff_0000_0000)];
+
+fn given_vmx() -> Vec<virtax_vmm::proto::saved::Msr> {
+    GIVEN_VMX
+        .iter()
+        .map(|&(index, data)| virtax_vmm::proto::saved::Msr { index, data })
+        .collect()
+}
+
+/// A machine shown VMX whose VMX capabilities worker-1 does not give alike
+/// is refused at once, naming those that differ: the nested state a
+/// hypervisor it runs itself may hold would not be taken there, and the move
+/// ends before the machine is held still.
+#[tokio::test]
+async fn a_worker_whose_vmx_capabilities_differ_refuses_the_machine_before_it_is_held_still() {
+    let Handed {
+        expected,
+        stayed,
+        pauses,
+        state,
+        ..
+    } = hand_over_ending(
+        "vmx-differing",
+        Some(vmm::AsBuilt {
+            vmx: given_vmx(),
+            ..built("")
+        }),
+        "worker-0",
+    )
+    .await;
+    assert!(
+        expected.is_empty(),
+        "worker-1 keeps nothing for the machine: {expected:?}"
+    );
+    assert_eq!(pauses, 0, "the machine is never held still");
+    let [why] = stayed.as_slice() else {
+        panic!("the move ends once, and says why: {stayed:?}");
+    };
+    for named in [
+        "worker-1 can never run the machine",
+        "VMX capabilities",
+        "0x48b",
+    ] {
+        assert!(why.contains(named), "it names {named}: {why}");
+    }
+    assert!(!why.contains("0x480"), "what agrees is not named: {why}");
+    let machine = &state.machines[&MachineId::from("vmx-differing")];
+    assert_eq!(machine.on, Some("worker-0".into()));
+}
+
+/// A machine whose VMX capabilities worker-1 gives alike is taken.
+#[tokio::test]
+async fn a_worker_whose_vmx_capabilities_agree_takes_the_machine() {
+    let Handed { expected, .. } = hand_over_named(
+        "vmx-alike",
+        Some(vmm::AsBuilt {
+            vmx: given_vmx(),
+            ..built("")
+        }),
+    )
+    .await;
+    assert_eq!(expected.len(), 1, "worker-1 expects it: {expected:?}");
+}
+
 fn built(shown: &str) -> vmm::AsBuilt {
     vmm::AsBuilt {
         memory: 64 * MIB,

@@ -433,6 +433,10 @@ pub(super) async fn hand_over_shaped(
         Some(here) => peers.msrs(here),
         None => peers,
     };
+    let peers = match super::shown::vmx_for(name) {
+        Some(here) => peers.vmx(here),
+        None => peers,
+    };
     let peer_serving = {
         let (at, stop, taken) = (peer_at.clone(), stop.clone(), Arc::clone(&taken));
         tokio::spawn(async move {
@@ -1097,6 +1101,7 @@ async fn the_worker_a_machine_moves_to_is_told_how_its_vmm_here_has_it_built() {
         assets: Some("the assets the machine sees".into()),
         shown: "leaf 0x7.0 Ebx 0x1".into(),
         msrs: vec![0x10, 0x1db],
+        vmx: Vec::new(),
     };
     let Handed {
         expected, shows, ..

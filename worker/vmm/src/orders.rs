@@ -139,13 +139,21 @@ async fn msrs_asked(asked: bool, read: impl FnOnce() -> Vec<u32> + Send + 'stati
     }
 }
 
-/// Says `msrs` with how a machine that runs is built; nothing else gains them.
+/// Says `msrs` with how a machine that runs is built, and, for one shown
+/// VMX, the VMX capabilities of this host by value; nothing else gains them.
 fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
     if let Some(proto::holding_answer::Holding::Busy(busy)) = &mut answered.holding
         && let Some(built) = busy.built.as_mut()
         && !built.shown.is_empty()
     {
         built.msrs = msrs;
+        if built
+            .shown
+            .parse::<crate::vm::arch::Shown>()
+            .is_ok_and(|shown| shown.shows_vmx())
+        {
+            built.vmx = crate::vm::arch::vmx_capabilities();
+        }
     }
 }
 
@@ -225,6 +233,7 @@ fn as_built(shape: &Shape) -> proto::AsBuilt {
         assets: None,
         shown: String::new(),
         msrs: Vec::new(),
+        vmx: Vec::new(),
     }
 }
 
@@ -1196,7 +1205,13 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::HoldingRequest>,
     ) -> Result<Response<proto::HoldingAnswer>, Status> {
-        let msrs = msrs_asked(request.into_inner().msrs, crate::vm::arch::msrs_carried).await;
+        let msrs = msrs_asked(request.into_inner().msrs, || {
+            // Read on the same blocking thread, once: a processor of a
+            // machine of its own.
+            let _ = crate::vm::arch::vmx_capabilities();
+            crate::vm::arch::msrs_carried()
+        })
+        .await;
         self.blocking(move |shared| {
             let mut answered = answer(&lock(&shared.holding));
             with_msrs(&mut answered, msrs);

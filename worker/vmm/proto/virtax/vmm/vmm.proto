@@ -104,6 +104,13 @@ message AsBuilt {
   // in the answer to a Holding that asks for them. Empty from a vmm that does
   // not say, and on arm64: then they are not compared before the restore.
   repeated uint32 msrs = 10;
+  // x86-64: the VMX capabilities (MSRs 0x480 to 0x493) of the host the
+  // machine runs on, by value, where the machine is shown VMX: what a
+  // hypervisor it runs itself was given, and what a worker it moves to must
+  // give alike for the nested state its processors may hold to be taken
+  // there. Said with `msrs`; empty where the machine is not shown VMX, from a
+  // vmm that does not say, and on arm64.
+  repeated virtax.vmm.saved.Msr vmx = 11;
 }
 
 message BlockQueues {

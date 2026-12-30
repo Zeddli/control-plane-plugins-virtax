@@ -45,6 +45,11 @@ message Processor {
   uint32 tsc_khz = 11;
   // arm64: every register KVM_GET_REG_LIST names, as KVM_GET_ONE_REG reads it.
   repeated Register registers = 12;
+  // x86-64: what the processor holds of a hypervisor the machine runs itself
+  // (VMX operation, or its own guest running on it), as KVM_GET_NESTED_STATE
+  // gives it; empty where it holds none, and always on arm64. A state with
+  // any is of version 2, which a vmm that knows no such state refuses.
+  bytes nested = 13;
 }
 
 message Register {

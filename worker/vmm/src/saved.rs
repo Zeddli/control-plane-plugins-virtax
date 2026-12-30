@@ -3,22 +3,49 @@ use prost::Message;
 use crate::proto::saved::State;
 
 const MAGIC: &[u8; 8] = b"virtax-s";
-pub const VERSION: u32 = 1;
+/// The newest version of the state this vmm reads and writes.
+pub const VERSION: u32 = 2;
+/// The version of a state none of whose processors holds anything of a
+/// hypervisor the machine runs itself: such a state is written so, and a vmm
+/// of a build before reads it as it always did.
+const WITHOUT_NESTED: u32 = 1;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Undecodable {
     #[error("it is not a state a vmm saved")]
     Foreign,
-    #[error("it was saved in version {0} of the state, and this vmm reads only version {VERSION}")]
+    #[error(
+        "it was saved in version {0} of the state, and this vmm reads only versions {WITHOUT_NESTED} to {VERSION}"
+    )]
     Version(u32),
     #[error("it is damaged: {0}")]
     Damaged(String),
 }
 
+/// The version a state is written in: [`VERSION`] where a processor holds
+/// something of a hypervisor the machine runs itself, which a vmm that knows
+/// no such state must refuse rather than restore without it; else
+/// [`WITHOUT_NESTED`], which every vmm reads.
+fn version_of(state: &State) -> u32 {
+    match state
+        .processors
+        .iter()
+        .any(|processor| !processor.nested.is_empty())
+    {
+        true => VERSION,
+        false => WITHOUT_NESTED,
+    }
+}
+
+/// Whether this vmm reads a state of `version`.
+pub fn reads(version: u32) -> bool {
+    (WITHOUT_NESTED..=VERSION).contains(&version)
+}
+
 pub fn encode(state: &State) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + state.encoded_len());
     bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&VERSION.to_le_bytes());
+    bytes.extend_from_slice(&version_of(state).to_le_bytes());
     state
         .encode(&mut bytes)
         .expect("a Vec grows to hold the state");
@@ -29,7 +56,7 @@ pub fn decode(bytes: &[u8]) -> Result<State, Undecodable> {
     let rest = bytes.strip_prefix(MAGIC).ok_or(Undecodable::Foreign)?;
     let (version, body) = rest.split_first_chunk::<4>().ok_or(Undecodable::Foreign)?;
     let version = u32::from_le_bytes(*version);
-    if version != VERSION {
+    if !reads(version) {
         return Err(Undecodable::Version(version));
     }
     State::decode(body).map_err(|error| Undecodable::Damaged(error.to_string()))
@@ -66,7 +93,7 @@ mod tests {
             devices: Vec::new(),
         };
         let mut old = MAGIC.to_vec();
-        old.extend_from_slice(&VERSION.to_le_bytes());
+        old.extend_from_slice(&WITHOUT_NESTED.to_le_bytes());
         old.extend_from_slice(&before.encode_to_vec());
         assert!(decode(&old).unwrap().owed.is_empty());
     }
@@ -103,7 +130,7 @@ mod tests {
             }),
         };
         let mut old = MAGIC.to_vec();
-        old.extend_from_slice(&VERSION.to_le_bytes());
+        old.extend_from_slice(&WITHOUT_NESTED.to_le_bytes());
         old.extend_from_slice(&before.encode_to_vec());
         let legacy = decode(&old).unwrap().legacy.unwrap();
         assert_eq!(
@@ -138,6 +165,61 @@ mod tests {
             ..State::default()
         };
         assert_eq!(decode(&encode(&state)), Ok(state));
+    }
+
+    /// What a vmm of the build before does with a state's head: it reads
+    /// version 1 only, and refuses any other in its own words.
+    fn read_by_a_build_before(bytes: &[u8]) -> Result<State, String> {
+        let version = u32::from_le_bytes(bytes[MAGIC.len()..MAGIC.len() + 4].try_into().unwrap());
+        if version != 1 {
+            return Err(format!(
+                "it was saved in version {version} of the state, and this vmm reads only version 1"
+            ));
+        }
+        State::decode(&bytes[MAGIC.len() + 4..]).map_err(|error| error.to_string())
+    }
+
+    /// A state none of whose processors holds anything of a hypervisor the
+    /// machine runs itself is written in version 1, which a vmm of the build
+    /// before reads as it always did: nothing to carry.
+    #[test]
+    fn a_state_with_no_hypervisor_of_its_own_is_read_by_a_build_before() {
+        let state = State {
+            cpus: 2,
+            processors: vec![crate::proto::saved::Processor::default(); 2],
+            ..State::default()
+        };
+        let bytes = encode(&state);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
+        assert_eq!(read_by_a_build_before(&bytes), Ok(state.clone()));
+        assert_eq!(decode(&bytes), Ok(state));
+    }
+
+    /// A state one of whose processors holds a hypervisor's state of its
+    /// own is written in version 2: a vmm of the build before refuses it in
+    /// words, and never restores the machine without it; this build reads it.
+    #[test]
+    fn a_state_with_a_hypervisor_of_its_own_is_refused_by_a_build_before() {
+        let state = State {
+            cpus: 2,
+            processors: vec![
+                crate::proto::saved::Processor::default(),
+                crate::proto::saved::Processor {
+                    nested: vec![1, 2, 3],
+                    ..Default::default()
+                },
+            ],
+            ..State::default()
+        };
+        let bytes = encode(&state);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 2u32.to_le_bytes());
+        assert_eq!(
+            read_by_a_build_before(&bytes),
+            Err(String::from(
+                "it was saved in version 2 of the state, and this vmm reads only version 1"
+            ))
+        );
+        assert_eq!(decode(&bytes), Ok(state));
     }
 
     #[test]

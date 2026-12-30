@@ -43,6 +43,11 @@ pub fn msrs_carried() -> Vec<u32> {
     Vec::new()
 }
 
+/// None on arm64: no VMX, and no nested state to check against them.
+pub fn vmx_capabilities() -> Vec<saved::Msr> {
+    Vec::new()
+}
+
 fn identity(register: Register) -> u64 {
     let (op0, op1, crn, crm, op2) = register.encoding();
     KVM_REG_ARM64
@@ -171,6 +176,11 @@ pub fn save_processor(vcpu: &VcpuFd, _host: &Host) -> anyhow::Result<saved::Proc
     let events = vcpu
         .get_vcpu_events()
         .context("cannot read a processor's pending exceptions")?;
+    // Nothing of a hypervisor the machine runs itself is carried, and none
+    // is held: KVM keeps no nested state on arm64 (KVM_GET_NESTED_STATE is
+    // x86's), and this vmm asks it for no EL2 for a machine's processors
+    // (KVM_ARM_VCPU_HAS_EL2), so a machine's own kernel runs at EL1 and has
+    // no guest of its own. `nested` stays empty.
     Ok(saved::Processor {
         mp_state: state.mp_state.to_le_bytes().to_vec(),
         registers,
