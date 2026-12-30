@@ -44,6 +44,7 @@ SPDX-License-Identifier = "Apache-2.0"
 # shows guest services, and is of the core.
 [[annotations]]
 path = [
+  "plugins/README.md",
   "plugins/types/**",
   "plugins/host/**",
   "plugins/sdk/**",

@@ -4,9 +4,11 @@
 
 A plugin is one small WebAssembly file that takes part in virtax's control plane. It runs inside the replicated state, on every node, and every node that applies the same log comes to the same state.
 
-- **Works now:** a plugin chooses the worker for a new machine, may refuse a change to a machine, a disk or a point, and keeps rows of its own. `vx plugin` installs, configures, upgrades and removes plugins while the cluster runs.
-- **Examples:** [`near`](plugins/examples/near/src/lib.rs) keeps the machines made from one point on one worker, where they share memory. [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have: 100 creates at once, sent to three control nodes for a team that may have 10 machines, leave exactly 10.
-- **Comes next:** metering, and all of it on a real cluster. So far the tests run real control nodes, but stand in for the workers.
+- **What a plugin does:** it chooses the worker for a machine, may refuse a change to a machine, a disk or a point, is told of every change that was made, and keeps rows of its own. Whoever may use the cluster can ask it things.
+- **[`near`](plugins/examples/near/src/lib.rs)** keeps the machines made from one point on one worker, where they share memory.
+- **[`quota`](plugins/examples/quota/src/lib.rs)** limits what each team may have. 100 creates at once, sent to three control nodes for a team that may have 10 machines, leave exactly 10.
+- **[`meter`](plugins/examples/meter/src/lib.rs)** adds up what each team uses. The leader can be killed meanwhile: every node has the same sums, and they are those counted from the log.
+- **Comes next:** the three on a real cluster, which [`plugins/lab`](plugins/lab) starts as five virtual machines. So far the tests run real control nodes, but stand in for the workers.
 - **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
 To build the examples and check one on your own computer, with no cluster:
@@ -20,12 +22,15 @@ On a cluster that runs this build on every node, with this build's `vx`:
 
 ```bash
 vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
+vx plugin install --file meter.wasm
 vx plugin set quota team.blue.machines=20
-vx plugin get quota
-vx plugin disable quota
+vx plugin call quota usage
+vx plugin call meter usage from=2026-12-30
 ```
 
 A machine then needs a label that says whose it is, such as `--label team=blue`: `quota` refuses one without.
+
+[plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
 
 To run the tests of the plugins:
 
