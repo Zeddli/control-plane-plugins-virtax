@@ -54,6 +54,13 @@ def vx(*words, at=CONTROLS[0], seconds=180):
     raise Refused(json.loads(last) if last.startswith("{") else {"reason": last})
 
 
+def inside(machine, *command):
+    """What a command prints that is run in a machine, or None when it fails."""
+    call = [LAB / "bin/vx", "machine", "exec", machine, "--no-terminal", "--", *command]
+    done = subprocess.run(call, env=surroundings(CONTROLS[0]), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
 def ssh(node, command, **more):
     call = [LAB / "bin/ssh", NODES[node], command]
     return subprocess.run(call, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=120, **more).stdout
