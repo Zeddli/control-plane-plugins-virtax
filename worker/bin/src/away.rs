@@ -149,7 +149,6 @@ fn refuse_in_memory(file: &Path) -> anyhow::Result<()> {
 /// away a lot.
 pub fn prepared(file: &Path, size: u64) -> anyhow::Result<Prepared> {
     refuse_in_memory(file)?;
-    refuse_a_link(file)?;
     let why = match std::fs::metadata(file) {
         Err(_) => Remade::Missing,
         Ok(found) if !found.is_file() || found.len() != size => Remade::OtherSize,
@@ -272,7 +271,6 @@ fn made(file: &Path, size: u64) -> anyhow::Result<()> {
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
         .open(file)
         .with_context(|| format!("the file to put memory away in, {}", file.display()))?;
     let length = i64::try_from(size).context("the file to put memory away in is too large")?;
@@ -345,79 +343,83 @@ fn written(file: &Path, size: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a file to put memory away in that is a link: the worker makes
-/// the file it names its owner's alone, and the module opens it by its name,
-/// so it is the file itself, never a link to one.
-fn refuse_a_link(file: &Path) -> anyhow::Result<()> {
-    let Ok(found) = std::fs::symlink_metadata(file) else {
-        return Ok(());
-    };
-    if found.file_type().is_symlink() {
-        bail!("{}", a_link(file));
-    }
-    Ok(())
-}
-
-fn a_link(file: &Path) -> String {
-    format!(
-        "the file to put memory away in, {}, is a link: it must be the file itself, which the worker makes readable and writable by root alone; name the file it points to; the worker does not start",
-        file.display()
-    )
+/// What came of making the file to put memory away in its owner's alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Private {
+    /// Its owner's alone, the worker's, and 0600 already.
+    Already,
+    /// Made so now: its mode and owner as they were.
+    Made { mode: u32, owner: u32 },
+    /// It could not be made so, for the reason said: it is used as before.
+    Not(String),
 }
 
 /// Makes the file to put memory away in its owner's alone, the worker's
-/// (root, on a host), and readable and writable by it alone (0600): set
-/// through one descriptor of it, opened without following a link, so that
-/// what is set is what was opened. A file that is a link, or not a plain
-/// file, or that cannot be made so, is refused, and the worker does not
-/// start.
-pub fn made_the_workers_alone(file: &Path) -> anyhow::Result<()> {
+/// (root, on a host), and readable and writable by it alone (0600). A link
+/// is resolved once, and what it names is opened without following a link:
+/// the mode and owner are read and set through that one descriptor, never
+/// by a path. What cannot be made so is answered, never refused: a worker
+/// that ran with it before starts with it as before.
+pub fn made_private(file: &Path) -> Private {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let opened = OpenOptions::new()
+    let not = |mode: Option<u32>, why: String| {
+        Private::Not(format!(
+            "the file to put memory away in, {}{}, can be read by other users of this host and could not be made private: {why}; it is used as before",
+            file.display(),
+            mode.map_or_else(String::new, |mode| format!(" (mode {mode:04o})"))
+        ))
+    };
+    let named = match std::fs::canonicalize(file) {
+        Ok(named) => named,
+        Err(error) => return not(None, format!("it does not resolve: {error}")),
+    };
+    let opened = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(file);
-    let opened = match opened {
+        .open(&named)
+    {
         Ok(opened) => opened,
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => bail!("{}", a_link(file)),
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!(
-                    "the file to put memory away in, {}, does not open to be made root's alone; the worker does not start",
-                    file.display()
-                )
-            });
-        }
+        Err(error) => return not(None, format!("{} does not open: {error}", named.display())),
     };
-    let found = opened.metadata()?;
+    let found = match opened.metadata() {
+        Ok(found) => found,
+        Err(error) => return not(None, format!("it cannot be looked at: {error}")),
+    };
+    let (mode, owner) = (found.mode() & 0o7777, found.uid());
     if !found.file_type().is_file() {
-        bail!(
-            "the file to put memory away in, {}, is not a plain file; the worker does not start",
-            file.display()
+        return not(
+            Some(mode),
+            format!("{} is not a plain file", named.display()),
         );
     }
-    let cannot = |what: &str| {
-        let error = std::io::Error::last_os_error();
-        anyhow::anyhow!(
-            "the file to put memory away in, {}, cannot be made {what}: {error}; the worker does not start",
-            file.display()
-        )
-    };
     // SAFETY: geteuid and getegid take nothing and cannot fail.
-    let (owner, group) = unsafe { (libc::geteuid(), libc::getegid()) };
-    if (found.uid(), found.gid()) != (owner, group) {
-        // SAFETY: fchown takes an open descriptor and ids, and touches nothing else.
-        if unsafe { libc::fchown(opened.as_raw_fd(), owner, group) } != 0 {
-            return Err(cannot("the worker's own"));
-        }
+    let (worker, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    if mode == 0o600 && owner == worker && found.gid() == group {
+        return Private::Already;
     }
-    if found.mode() & 0o7777 != 0o600 {
+    // The mode first: what others may do is taken from them before the
+    // owner changes.
+    if mode != 0o600 {
         // SAFETY: fchmod takes an open descriptor and a mode, and touches nothing else.
         if unsafe { libc::fchmod(opened.as_raw_fd(), 0o600) } != 0 {
-            return Err(cannot("readable and writable by its owner alone"));
+            let error = std::io::Error::last_os_error();
+            return not(
+                Some(mode),
+                format!("its mode cannot be set to 0600: {error}"),
+            );
         }
     }
-    Ok(())
+    if (owner, found.gid()) != (worker, group) {
+        // SAFETY: fchown takes an open descriptor and ids, and touches nothing else.
+        if unsafe { libc::fchown(opened.as_raw_fd(), worker, group) } != 0 {
+            let error = std::io::Error::last_os_error();
+            return not(
+                Some(mode),
+                format!("its owner cannot be set to the worker's: {error}"),
+            );
+        }
+    }
+    Private::Made { mode, owner }
 }
 
 /// The oldest ABI of the host module a worker that puts memory away runs
@@ -521,7 +523,16 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
         ),
     }
     // Whoever made it, before anything is put away into it.
-    made_the_workers_alone(&put_away.file)?;
+    match made_private(&put_away.file) {
+        Private::Already => {}
+        Private::Made { mode, owner } => tracing::info!(
+            file = %put_away.file.display(),
+            mode = format!("{mode:04o}"),
+            owner,
+            "the file to put memory away in is made readable and writable by the worker alone (0600)"
+        ),
+        Private::Not(why) => tracing::error!(file = %put_away.file.display(), "{why}"),
+    }
     let keep = keep(put_away, memory);
     let keeping = control
         .put_away(
@@ -933,9 +944,9 @@ mod abi_tests {
         assert_eq!(mode_of(&there), 0o755, "a directory that was there is left");
     }
 
-    /// A file of its size, written already, of mode 0644, is
-    /// kept, and at the start made its owner's alone, the worker's, before
-    /// the module is told of it.
+    /// A file of its size, written already, of mode 0644, is kept, and at
+    /// the start made its owner's alone, the worker's, before the module is
+    /// told of it; once so, nothing more is done or said of it.
     #[test]
     fn a_kept_put_away_file_of_mode_0644_is_made_0600_at_the_start() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -951,39 +962,74 @@ mod abi_tests {
                 Prepared::Kept
             ));
         }
-        made_the_workers_alone(&file).expect("made its owner's alone");
-        assert_eq!(mode_of(&file), 0o600);
-        let found = std::fs::metadata(&file).expect("there");
         // SAFETY: geteuid takes nothing and cannot fail.
-        assert_eq!(found.uid(), unsafe { libc::geteuid() }, "the worker's own");
+        let worker = unsafe { libc::geteuid() };
+        assert_eq!(
+            made_private(&file),
+            Private::Made {
+                mode: 0o644,
+                owner: worker
+            }
+        );
+        assert_eq!(mode_of(&file), 0o600);
+        assert_eq!(std::fs::metadata(&file).expect("there").uid(), worker);
+        assert_eq!(made_private(&file), Private::Already, "nothing said again");
     }
 
-    /// A file to put memory away in that is a link is refused, with words,
-    /// before anything is made or changed through it.
+    /// A put-away file named by a link, to a file on another disk as a
+    /// host may set it, is used through it: what it names is made 0600 and
+    /// the link stays a link.
     #[test]
-    fn a_put_away_file_that_is_a_link_is_refused() {
+    fn a_link_to_a_put_away_file_of_mode_0644_is_followed_and_what_it_names_made_0600() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
             .expect("a directory on the build's disk");
-        let target = directory.path().join("target");
-        std::fs::write(&target, b"").expect("a file");
+        let target = directory.path().join("on-another-disk");
+        let size = 1 << 20;
+        std::fs::write(&target, vec![0; size as usize]).expect("a file");
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("0644");
         let link = directory.path().join("memory");
         std::os::unix::fs::symlink(&target, &link).expect("a link");
-        let words = format!(
-            "the file to put memory away in, {}, is a link",
-            link.display()
+        prepared(&link, size).expect("prepared through the link");
+        assert!(matches!(
+            made_private(&link),
+            Private::Made { mode: 0o644, .. }
+        ));
+        assert_eq!(mode_of(&target), 0o600);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("there")
+                .file_type()
+                .is_symlink(),
+            "the link stays a link"
         );
-        let refused = prepared(&link, 1 << 20).expect_err("a link is refused");
-        assert!(refused.to_string().contains(&words), "{refused:#}");
-        let refused = made_the_workers_alone(&link).expect_err("a link is refused");
-        assert!(refused.to_string().contains(&words), "{refused:#}");
-        assert_eq!(
-            std::fs::metadata(&target).expect("there").len(),
-            0,
-            "nothing written"
-        );
-        assert_eq!(mode_of(&target), 0o644, "nothing changed through it");
+    }
+
+    /// A file whose mode the worker cannot set (one of another owner, here
+    /// root's, to a worker that is not root) is said, with the file, its
+    /// mode and why, and used as before: the start goes on.
+    #[test]
+    fn a_put_away_file_whose_mode_cannot_be_set_is_said_and_used_as_before() {
+        // SAFETY: geteuid takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            println!("run as root, every file's mode can be set: nothing to judge");
+            return;
+        }
+        let file = Path::new("/etc/passwd");
+        let before = mode_of(file);
+        let Private::Not(said) = made_private(file) else {
+            panic!("a file of root's is not made private by another user");
+        };
+        for words in [
+            "the file to put memory away in, /etc/passwd",
+            &format!("(mode {before:04o})"),
+            "can be read by other users of this host and could not be made private",
+            "its mode cannot be set to 0600",
+            "it is used as before",
+        ] {
+            assert!(said.contains(words), "it says {words:?}: {said}");
+        }
+        assert_eq!(mode_of(file), before);
     }
 
     /// Punches a hole of `length` bytes at `at` into `file`, its size kept;
