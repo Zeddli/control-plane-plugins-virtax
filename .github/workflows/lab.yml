@@ -1,0 +1,89 @@
+# Lockstep's lab: builds virtax's programs with plugins in them (plugins/).
+#
+# It runs when its branch is pushed to, and by hand. It holds to the rules
+# release.yml begins with: it reads the repository, publishes nothing and has
+# no secret, and every action is pinned by commit.
+name: Lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lockstep]
+    paths-ignore: ["**.md"]
+
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # The programs a cluster needs of this build. Everything else a node has, the
+  # guest and the host's module among it, is virtax's own release as it is.
+  programs:
+    name: Build ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # Two runners, since linking the worker alone takes over half the memory
+      # of one: virtax's release profile optimises each program whole.
+      matrix:
+        include:
+          - part: worker
+            packages: virtax-worker
+            programs: virtax-worker
+          - part: control
+            packages: virtax-control virtax-ingress virtax-cli
+            programs: virtax-control virtax-ingress vx
+    env:
+      PACKAGES: ${{ matrix.packages }}
+      PROGRAMS: ${{ matrix.programs }}
+      # What vx and the control program say they are.
+      VIRTAX_RELEASE: 0.1.25-lockstep
+      VIRTAX_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Say what the runner is
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\))'
+          free -h
+          df -h /
+
+      # What is compiled of other people's crates: the same until one of these
+      # files changes. This repository's own crates are always built anew.
+      - name: Keep the crates that were compiled before
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: lab-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'setup') }}
+
+      - name: Set up what virtax is built with
+        run: ./setup --release
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          packages=()
+          for package in $PACKAGES; do packages+=(--package "$package"); done
+          time cargo build --release --locked "${packages[@]}"
+          mkdir programs
+          for program in $PROGRAMS; do cp "target/release/$program" programs/; done
+          sha256sum programs/* | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /
+
+      - name: Hand the programs on
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.part }}
+          path: programs
+          retention-days: 7
+          if-no-files-found: error
