@@ -200,6 +200,8 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for sixteen computers and uses those that fit.
 
+It runs on a computer of your own as well. [`lab/release`](lab/release) puts a release together, [`lab/up`](lab/up) starts the five machines and says what it needs for that, and `LAB=… plugins/lab/near` is one of the demos. [`lab/down`](lab/down) takes all of it away again.
+
 ## What it costs
 
 Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. GitHub gave the two runs measured here different processors, an [AMD EPYC 9V74](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52755557636) and an [Intel Xeon 6975P-C](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630129), and plugins cost more on the second. All 1,000 machines are one team's, so `quota` and `meter` have the most to count.
@@ -234,7 +236,7 @@ What 16 clients see that make machines at once, through three control nodes on t
 
 ## Writing one
 
-This is a whole plugin, 27 KB once it is built:
+This is a whole plugin, 18 KB once it is built:
 
 ```rust
 #![no_std]
@@ -255,6 +257,8 @@ fn admit(change: &Admit, _: &Cluster) -> Verdict {
     Verdict::Allow
 }
 ```
+
+To build it, copy the folder [`examples/near`](examples/near) and put this in its `src/lib.rs`. Give it its name in its `Cargo.toml` and among the members in [`examples/Cargo.toml`](examples/Cargo.toml). Its `build.rs` says how much memory it has.
 
 `machines_that_grew` are those a change makes, starts or gives more to, so a rule that looks at them never stands in the way of a change that takes less. The crate [`lockstep-plugin`](sdk/src/lib.rs) has the rest: what a plugin can read of the cluster, its rows, its calls, and a cluster made up in memory to test it on. `quota` is 350 lines with its tests.
 
