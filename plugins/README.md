@@ -144,7 +144,29 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ## Writing one
 
-The crate [`lockstep-plugin`](sdk/src/lib.rs) has all that a plugin needs beside its own code, and a cluster made up in memory to test it on. `quota` is 350 lines with its tests.
+This is a whole plugin, 27 KB once it is built:
+
+```rust
+#![no_std]
+use lockstep_plugin::prelude::*;
+
+plugin! {
+    name: "small",
+    about: "Allows machines of up to eight processors",
+    hooks: { admit },
+}
+
+fn admit(change: &Admit, _: &Cluster) -> Verdict {
+    for machine in change.machines_that_grew("team") {
+        if machine.cpus > 8 {
+            return refuse!("{} would have {} processors", machine.name, machine.cpus);
+        }
+    }
+    Verdict::Allow
+}
+```
+
+`machines_that_grew` are those a change makes, starts or gives more to, so a rule that looks at them never stands in the way of a change that takes less. The crate [`lockstep-plugin`](sdk/src/lib.rs) has the rest: what a plugin can read of the cluster, its rows, its calls, and a cluster made up in memory to test it on. `quota` is 350 lines with its tests.
 
 ## What is here
 
