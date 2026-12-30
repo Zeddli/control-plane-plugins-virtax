@@ -32,11 +32,12 @@ A machine then needs a label that says whose it is, such as `--label team=blue`:
 
 [plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
 
-To run the tests of the plugins:
+To run the tests of the plugins, which [plugins/README.md](plugins/README.md#what-shows-that-it-holds) says more of:
 
 ```bash
+cargo test -p lockstep-host
 cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_planted
-cargo test -p virtax-control --test plugins
+cargo test -p virtax-control --test plugins --test plugins_crash
 ```
 
 The rest of this page is virtax's own README.

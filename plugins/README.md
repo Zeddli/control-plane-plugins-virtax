@@ -110,7 +110,37 @@ A million units of fuel are about a millisecond.
 | Fuel for all plugins at one change, and for `init` | 50 million |
 | Fuel for a command, a query | 20 million, 200 million |
 
-All of them are in [`limits.rs`](host/src/limits.rs), with the reasons.
+All of them are in [`limits.rs`](host/src/limits.rs), with the reasons. They are frozen: a node with another value would come to another state, so changing one takes a new number for the cluster's rules. [`frozen.rs`](host/tests/frozen.rs) fails when one changes.
+
+## Why every node comes to the same
+
+- **One engine, set up one way.** Every node has [wasmi](https://github.com/wasmi-labs/wasmi) 2.0.6. It goes from one instruction to the next by a loop, in every build: no compiler can make a build that runs out of stack where another does not.
+- **Fuel, and no clock.** A plugin is stopped after so many instructions, never after so many milliseconds.
+- **Little to differ in.** It is WebAssembly 1.0 without floating point numbers. A plugin's memory has one size and is new at every call, and all it is told has one form and one order.
+- **Nodes that differ are found out.** A node that cannot apply the cluster's rules is refused as it joins. One whose code for this is another is named in the logs and by `vx cluster version`.
+
+## What shows that it holds
+
+The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again. **Still open:** arm64, and all that needs real machines. [`agree.yml`](../.github/workflows/agree.yml) and [`lab.yml`](../.github/workflows/lab.yml) are there for that and have not run to their end yet.
+
+| What | How | Where |
+| --- | --- | --- |
+| Every way to a state leads to the same one | Four logs of thousands of changes, in which plugins are installed, changed, fail and are removed: applied once, repeated on a spare copy, and by a node that starts again every few changes. The states are compared after every change | [`plugins.rs`](../cluster/tests/plugins.rs) |
+| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
+| Nodes that talk over the network agree, and one that was away catches up | Three nodes and one that starts again | [`plugins_nodes.rs`](../cluster/tests/plugins_nodes.rs) |
+| These tests would notice | What keeps nodes the same is taken away, one thing at a time, and each time they fail | [`plugins_planted.rs`](../cluster/tests/plugins_planted.rs) |
+| A node that cannot run a plugin does not guess | It stops and says so, the others go on, and it catches up | the same |
+| A module cannot harm a node | Wrong modules are refused, and what misbehaves is stopped in the same way every time | [`host/tests`](host/tests) |
+| A limit holds however many ask at once | 100 creates through three control nodes for a team that may have 10 machines, 20 times: 10 machines each time | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
+| An install is on every node or on none | The leader is killed in the middle of 50 installs, each time at another moment | [`plugins_crash.rs`](../control/bin/tests/plugins_crash.rs) |
+| A node that knows nothing of plugins stays out | It is refused as it joins, and told why | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
+| Nor can it be put there by hand | A control node is given the program of virtax's own 0.1.25: it refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
+
+```bash
+cargo test -p lockstep-host
+cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_planted
+cargo test -p virtax-control --test plugins --test plugins_crash
+```
 
 ## Writing one
 
@@ -124,7 +154,7 @@ The crate [`lockstep-plugin`](sdk/src/lib.rs) has all that a plugin needs beside
 | [`host`](host) | What runs a module: the checks before it is installed, the fuel, the functions it may call |
 | [`sdk`](sdk) | `lockstep-plugin` |
 | [`examples`](examples), [`built`](built) | The four plugins, and their modules for the tests |
-| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, and three demos on them |
+| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a demo of each example on them, and what becomes of a node without plugins |
 | [`try`](try) | virtax's own, for guest services. It has nothing to do with these plugins |
 
 Where virtax asks them is in [`cluster/src/apply/plugin`](../cluster/src/apply/plugin).
