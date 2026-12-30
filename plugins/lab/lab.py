@@ -83,15 +83,16 @@ def at_once(things, do):
         return list(pool.map(one, things))
 
 
-def until(what, holds, seconds=90):
-    """Looks again and again until `holds` gives something, and gives that."""
+def until(what, holds, seconds=120, but=lambda: ""):
+    """Looks again and again until `holds` gives something, and gives that.
+    When it takes too long the demo ends, with what `but` says there is."""
     end = time.monotonic() + seconds
     while True:
         found = holds()
         if found:
             return found
         if time.monotonic() > end:
-            sys.exit(f"FAIL: after {seconds} s still not: {what}")
+            sys.exit(f"FAIL: after {seconds} s still not: {what} {but()}")
         time.sleep(0.2)
 
 
@@ -151,7 +152,8 @@ def remove(machine):
                     return True
         return False
 
-    until(f"{machine} is removed", gone)
+    # Many may be starting still, and a worker does few things at a time.
+    until(f"{machine} is removed", gone, seconds=300, but=lambda: vx("machine", "get", machine))
 
 
 def clear():
@@ -191,7 +193,7 @@ def ends(demo, holds, found, page):
     on GitHub shows the sentence and the page on its own page, too."""
     word = "PASS" if holds else "FAIL"
     say("", f"{word}: {found}")
-    result = {"demo": demo, "holds": holds, "found": found, "page": page}
+    result = {"demo": demo, "holds": bool(holds), "found": found, "page": page}
     (LAB / f"{demo}.json").write_text(json.dumps(result) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as to:

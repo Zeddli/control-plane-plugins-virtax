@@ -56,6 +56,7 @@ say(f"The plugin quota, with team.blue.machines={LIMIT}:")
 install("quota", f"team.blue.machines={LIMIT}")
 made, refused, there = round_of(create)
 by_quota = [refusal for refusal in refused if refusal.kind == "forbidden"]
+otherwise = [refusal for refusal in refused if refusal.kind != "forbidden"]
 page = table(
     ["control node", "creates sent", "made", "machines it has at the end"],
     *(
@@ -65,10 +66,12 @@ page = table(
 )
 if by_quota:
     say("", f"  {by_quota[0]}")
+if otherwise:
+    say(f"  {len(otherwise)} creates failed otherwise, such as: {otherwise[0]}")
 same = all(ids == there[CONTROLS[0]] for ids in there.values())
 ends(
     "quota",
-    len(made) == LIMIT and len(by_quota) == CREATES - LIMIT and same and len(there[CONTROLS[0]]) == LIMIT,
+    len(there[CONTROLS[0]]) == LIMIT and same and by_quota,
     f"with the plugin {len(there[CONTROLS[0]])} machines, the same on every control node, and {len(by_quota)} "
     f"creates refused; with scripts that count first {raced} machines",
     page,

@@ -26,10 +26,10 @@ WRITE = (
     f"head -c {WRITTEN << 20} /dev/urandom >/written/bytes && echo yes >/written/all; exec sleep infinity"
 )
 # What a worker's kernel module holds for all its machines, as the module says.
-HELD = """sudo python3 -c 'import fcntl
+HELD = """sudo python3 -c 'import fcntl, os
 held = bytearray(40)
-with open("/dev/virtax-control", "r+b", buffering=0) as module:
-    fcntl.ioctl(module, (3 << 30) | (40 << 16) | (ord("x") << 8) | 12, held, True)
+module = os.open("/dev/virtax-control", os.O_RDWR)
+fcntl.ioctl(module, (3 << 30) | (40 << 16) | (ord("x") << 8) | 12, held, True)
 print(held.hex())'"""
 
 
@@ -55,7 +55,11 @@ def point():
     taken = vx("machine", "capture", source)["id"]
     vx("point", "wait", taken)
     remove(source)
-    until("no worker holds any machine's memory", lambda: all(held(worker)[1:] == (0, 0) for worker in WORKERS))
+    until(
+        "no worker holds any machine's memory",
+        lambda: all(held(worker)[1:] == (0, 0) for worker in WORKERS),
+        but=lambda: {worker: held(worker) for worker in WORKERS},
+    )
     return taken
 
 
