@@ -65,7 +65,8 @@ export PATH="$lab/bin:$PATH"
 
 say "Ubuntu's image"
 curl -fsSL --retry 5 -o "$lab/$image" "$images/$image"
-curl -fsSL --retry 5 "$images/SHA256SUMS" | sed -n "s/ \*$image\$/  $image/p" >"$lab/$image.sum"
+curl -fsSL --retry 5 "$images/SHA256SUMS" |
+    awk -v file="$image" '$2 == file || $2 == "*" file { print $1 "  " file }' >"$lab/$image.sum"
 (cd "$lab" && sha256sum --check --quiet --strict "$image.sum")
 
 while read -r name number memory disk; do
@@ -74,6 +75,7 @@ while read -r name number memory disk; do
     cat >"$lab/$name.user" <<CLOUD
 #cloud-config
 hostname: $name
+manage_etc_hosts: true
 users:
   - name: lab
     shell: /bin/bash
@@ -120,7 +122,8 @@ nguid=$(cat /proc/sys/kernel/random/uuid)
 subsystem=nqn.2026-12.lab:pool
 ssh "$net.10" sudo bash -s <<POOL
 set -euo pipefail
-modprobe nvmet-tcp
+# Ubuntu may keep it in a package that its cloud image does not have.
+modprobe nvmet-tcp || { apt-get install -y -q "linux-modules-extra-\$(uname -r)" && modprobe nvmet-tcp; }
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 mkdir -p /var/lib/lab
 truncate -s 512G /var/lib/lab/pool.img
@@ -146,7 +149,6 @@ version = "$version"
 [cluster]
 # A lab has no time for the hour a cluster waits before it takes up new rules.
 raise_after = 0
-dead_after = 12
 
 [cluster.worker]
 outside = "net0"
