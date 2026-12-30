@@ -110,7 +110,7 @@ pub(crate) fn answers() -> bool {
 pub(crate) enum Unanswered {
     /// It refuses it as a kernel without ctnetlink (nf_conntrack_netlink)
     /// does, as nfnetlink refuses a subsystem it does not have.
-    Lacks(Lacking),
+    Refuses(Lacking),
     /// The read failed otherwise: the kernel may well have it.
     Failed(Error),
 }
@@ -177,7 +177,7 @@ pub(crate) fn unanswered() -> Option<Unanswered> {
     match read {
         Ok(_) => None,
         Err(Error::Netlink { source, .. }) if source.raw_os_error() == Some(libc::EINVAL) => {
-            Some(Unanswered::Lacks(lacking_at(&host_root())))
+            Some(Unanswered::Refuses(lacking_at(&host_root())))
         }
         Err(error) => Some(Unanswered::Failed(error)),
     }

@@ -443,9 +443,9 @@ impl Network {
             && let Some(unanswered) = crate::conntrack::unanswered()
         {
             match unanswered {
-                crate::conntrack::Unanswered::Lacks(lacking) => error!(
+                crate::conntrack::Unanswered::Refuses(lacking) => error!(
                     module = crate::conntrack::MODULE,
-                    "the host's kernel lacks connection tracking over netlink, by which an address that goes to another machine has the old machine's connections forgotten: such an address is cut off until it has it ({lacking})"
+                    "the host's kernel refuses connection tracking over netlink, by which an address that goes to another machine has the old machine's connections forgotten: such an address is cut off until it answers ({lacking})"
                 ),
                 crate::conntrack::Unanswered::Failed(failure) => {
                     let reason = std::error::Error::source(&failure).map_or_else(

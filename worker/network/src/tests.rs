@@ -6842,11 +6842,11 @@ fn said_at_the_start(errno: i32, files: &[(&str, &str)]) -> Vec<String> {
     told.lines(tracing::Level::ERROR)
 }
 
-/// A worker whose kernel lacks connection tracking over netlink says so at
+/// A worker whose kernel refuses connection tracking over netlink says so at
 /// its start, with which case it is and what would give it.
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
-fn a_worker_on_a_kernel_that_lacks_the_way_says_which_case_and_what_would_give_it() {
+fn a_worker_on_a_kernel_that_refuses_the_way_says_which_case_and_what_would_give_it() {
     let said = said_at_the_start(
         libc::EINVAL,
         &[
@@ -6857,7 +6857,7 @@ fn a_worker_on_a_kernel_that_lacks_the_way_says_which_case_and_what_would_give_i
     );
     assert!(
         said.iter().any(
-            |line| line.contains("lacks connection tracking over netlink")
+            |line| line.contains("refuses connection tracking over netlink")
                 && line.contains("has it as a module, which is not loaded")
                 && line.contains("modprobe nf_conntrack_netlink")
         ),
@@ -6878,8 +6878,9 @@ fn a_worker_whose_read_fails_otherwise_says_why_and_not_that_the_kernel_lacks_it
         "{said:?}"
     );
     assert!(
-        said.iter()
-            .all(|line| !line.contains("lacks") && !line.contains("needs")),
+        said.iter().all(|line| !line.contains("refuses")
+            && !line.contains("lacks")
+            && !line.contains("needs")),
         "{said:?}"
     );
 }
