@@ -30,8 +30,10 @@ pub enum Passed<M> {
 }
 
 /// Why a stream passed on failed, once it has; nothing when it ended where
-/// its sender ended it.
-pub struct Failed(oneshot::Receiver<Status>);
+/// its sender ended it. It also tells the passing on when the call it
+/// passes to has answered its end ([`failing`]): then nothing more of the
+/// stream is passed on.
+pub struct Failed(oneshot::Receiver<Status>, Option<oneshot::Sender<()>>);
 
 impl Failed {
     /// What the stream failed with, if it has failed by now: what a call
@@ -45,7 +47,10 @@ impl Failed {
 /// drop one), to `send`, the request of a call made with a FailingCodec.
 /// When `incoming` stops any other way than at its end, the call is sent
 /// Failed and what the stream failed with is in the returned `Failed`; the
-/// request is never ended.
+/// request is never ended. Once that call has answered its end (its answers
+/// read to their end through [`failing`]), its request is ended where it
+/// stands and nothing more of `incoming` is passed on: what a caller sends
+/// after its call is over never reaches the next call's connection.
 pub fn pass_on<T, U, S, F>(incoming: S, mut each: F, send: mpsc::Sender<Passed<U>>) -> Failed
 where
     S: Stream<Item = Result<T, Status>> + Send + 'static,
@@ -54,9 +59,28 @@ where
     U: Send + 'static,
 {
     let (fail, failed) = oneshot::channel();
+    let (over_told, mut over) = oneshot::channel::<()>();
     tokio::spawn(async move {
         let mut incoming = Box::pin(incoming);
-        while let Some(piece) = incoming.next().await {
+        // Listened to while the answers may still end: one dropped before
+        // their end (the caller gone) says nothing, and the stream goes on
+        // as before, to fail the next call where it fails.
+        let mut listening = true;
+        loop {
+            let piece = tokio::select! {
+                biased;
+                ended = &mut over, if listening => match ended {
+                    Ok(()) => return,
+                    Err(_) => {
+                        listening = false;
+                        continue;
+                    }
+                },
+                piece = incoming.next() => piece,
+            };
+            let Some(piece) = piece else {
+                return;
+            };
             match piece {
                 Ok(piece) => {
                     if let Some(passed) = each(piece)
@@ -74,7 +98,7 @@ where
             }
         }
     });
-    Failed(failed)
+    Failed(failed, Some(over_told))
 }
 
 /// What an operation whose stream failed answers: a caller that cancelled
@@ -97,6 +121,7 @@ where
     Failing {
         answers: Box::pin(answers),
         failed: Some(failed.0),
+        answered: failed.1,
         done: false,
     }
 }
@@ -104,6 +129,9 @@ where
 pub struct Failing<A> {
     answers: Pin<Box<dyn Stream<Item = Result<A, Status>> + Send>>,
     failed: Option<oneshot::Receiver<Status>>,
+    /// Told once the answers have ended: the passing on then ends the
+    /// request it passes to.
+    answered: Option<oneshot::Sender<()>>,
     done: bool,
 }
 
@@ -124,7 +152,13 @@ impl<A> Stream for Failing<A> {
                 Poll::Pending => {}
             }
         }
-        self.answers.as_mut().poll_next(cx)
+        let answer = self.answers.as_mut().poll_next(cx);
+        if let Poll::Ready(None) = answer
+            && let Some(answered) = self.answered.take()
+        {
+            let _ = answered.send(());
+        }
+        answer
     }
 }
 

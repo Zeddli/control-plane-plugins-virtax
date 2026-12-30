@@ -34,8 +34,10 @@ pub enum Passed<M> {
 }
 
 /// Why a stream passed on failed, once it has; nothing when it ended where
-/// its sender ended it.
-pub struct Failed(oneshot::Receiver<Status>);
+/// its sender ended it. It also tells the passing on when the call it
+/// passes to has answered its end ([`failing`]): then nothing more of the
+/// stream is passed on.
+pub struct Failed(oneshot::Receiver<Status>, Option<oneshot::Sender<()>>);
 
 impl Failed {
     /// What the stream failed with, if it has failed by now: what a call
@@ -49,7 +51,10 @@ impl Failed {
 /// drop one), to `send`, the request of a call made with a FailingCodec.
 /// When `incoming` stops any other way than at its end, the call is sent
 /// Failed and what the stream failed with is in the returned `Failed`; the
-/// request is never ended.
+/// request is never ended. Once that call has answered its end (its answers
+/// read to their end through [`failing`]), its request is ended where it
+/// stands and nothing more of `incoming` is passed on: what a caller sends
+/// after its call is over never reaches the next call's connection.
 pub fn pass_on<T, U, S, F>(incoming: S, mut each: F, send: mpsc::Sender<Passed<U>>) -> Failed
 where
     S: Stream<Item = Result<T, Status>> + Send + 'static,
@@ -58,9 +63,28 @@ where
     U: Send + 'static,
 {
     let (fail, failed) = oneshot::channel();
+    let (over_told, mut over) = oneshot::channel::<()>();
     tokio::spawn(async move {
         let mut incoming = Box::pin(incoming);
-        while let Some(piece) = incoming.next().await {
+        // Listened to while the answers may still end: one dropped before
+        // their end (the caller gone) says nothing, and the stream goes on
+        // as before, to fail the next call where it fails.
+        let mut listening = true;
+        loop {
+            let piece = tokio::select! {
+                biased;
+                ended = &mut over, if listening => match ended {
+                    Ok(()) => return,
+                    Err(_) => {
+                        listening = false;
+                        continue;
+                    }
+                },
+                piece = incoming.next() => piece,
+            };
+            let Some(piece) = piece else {
+                return;
+            };
             match piece {
                 Ok(piece) => {
                     if let Some(passed) = each(piece)
@@ -78,7 +102,7 @@ where
             }
         }
     });
-    Failed(failed)
+    Failed(failed, Some(over_told))
 }
 
 /// What an operation whose stream failed answers: a caller that cancelled
@@ -101,6 +125,7 @@ where
     Failing {
         answers: Box::pin(answers),
         failed: Some(failed.0),
+        answered: failed.1,
         done: false,
     }
 }
@@ -108,6 +133,9 @@ where
 pub struct Failing<A> {
     answers: Pin<Box<dyn Stream<Item = Result<A, Status>> + Send>>,
     failed: Option<oneshot::Receiver<Status>>,
+    /// Told once the answers have ended: the passing on then ends the
+    /// request it passes to.
+    answered: Option<oneshot::Sender<()>>,
     done: bool,
 }
 
@@ -128,7 +156,13 @@ impl<A> Stream for Failing<A> {
                 Poll::Pending => {}
             }
         }
-        self.answers.as_mut().poll_next(cx)
+        let answer = self.answers.as_mut().poll_next(cx);
+        if let Poll::Ready(None) = answer
+            && let Some(answered) = self.answered.take()
+        {
+            let _ = answered.send(());
+        }
+        answer
     }
 }
 
@@ -473,5 +507,59 @@ mod tests {
             Some(tonic::Code::OutOfRange),
             "what the stream failed with is kept for its caller"
         );
+    }
+
+    /// A caller's stream that never ends, and the next call's request it is
+    /// passed on to.
+    fn passing_on() -> (
+        mpsc::Sender<Result<u32, Status>>,
+        mpsc::Receiver<Passed<u32>>,
+        Failed,
+    ) {
+        let (caller, incoming) = mpsc::channel(16);
+        let (send, receive) = mpsc::channel(16);
+        let failed = pass_on(
+            tokio_stream::wrappers::ReceiverStream::new(incoming),
+            Some,
+            send,
+        );
+        (caller, receive, failed)
+    }
+
+    /// Once the call a stream is passed on to has answered its end, its
+    /// request is ended, and what the caller sends after that never reaches
+    /// it: the caller's late input stays off the next call's connection.
+    #[tokio::test]
+    async fn a_stream_passed_on_ends_once_the_call_it_goes_to_has_answered_its_end() {
+        let (caller, mut next, failed) = passing_on();
+        caller.send(Ok(1)).await.expect("sent");
+        assert!(matches!(next.recv().await, Some(Passed::Message(1))));
+        let answers: Vec<_> = failing(tokio_stream::iter([Ok::<_, Status>(())]), failed)
+            .collect()
+            .await;
+        assert_eq!(answers.len(), 1, "answered whole");
+        let _ = caller.send(Ok(2)).await;
+        let ended = tokio::time::timeout(Duration::from_secs(5), next.recv())
+            .await
+            .expect("the next call's request ends");
+        assert!(ended.is_none(), "nothing sent after the end is passed on");
+    }
+
+    /// Answers let go before their end (the caller gone) end nothing: the
+    /// stream is passed on as before, and its failure fails the next call.
+    #[tokio::test]
+    async fn answers_let_go_before_their_end_leave_the_stream_passed_on_as_before() {
+        let (caller, mut next, failed) = passing_on();
+        drop(failing(
+            tokio_stream::pending::<Result<(), Status>>(),
+            failed,
+        ));
+        caller.send(Ok(3)).await.expect("sent");
+        assert!(matches!(next.recv().await, Some(Passed::Message(3))));
+        caller
+            .send(Err(Status::aborted("the caller is gone")))
+            .await
+            .expect("sent");
+        assert!(matches!(next.recv().await, Some(Passed::Failed)));
     }
 }
