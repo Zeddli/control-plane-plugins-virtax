@@ -13,6 +13,7 @@ import type { Hosts, Ports, Ranges } from "./ingress.js";
 import type { Machines } from "./machine.js";
 import type { Networks } from "./network.js";
 import type { Cluster, Nodes } from "./node.js";
+import type { Plugins } from "./plugin.js";
 import type { Point, Points } from "./point.js";
 import type { RegistryCredentials } from "./registry.js";
 import type { Secrets } from "./secret.js";
@@ -39,6 +40,7 @@ export interface Client {
 
   readonly guestService: GuestServices;
   readonly hostService: HostServices;
+  readonly plugin: Plugins;
 
   readonly access: Access;
 

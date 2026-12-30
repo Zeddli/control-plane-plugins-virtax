@@ -123,6 +123,14 @@ export type Failure = { readonly message: string } & (
   | { class: "unavailable"; code: "no-leader" }
   | { class: "invalid"; code: "not-taken"; why: Rejection }
   | { class: "missing"; code: "no-license" }
+  | { class: "missing"; code: "no-such-plugin"; plugin: string }
+  | { class: "missing"; code: "no-such-plugin-call"; plugin: string; call: string; has: string[] }
+  | { class: "conflict"; code: "plugin-is-off"; plugin: string }
+  | { class: "invalid"; code: "plugin-not-taken"; why: string }
+  // A plugin that cannot go by what it was given itself, its settings or a call.
+  | { class: "invalid"; code: "plugin-refused"; plugin: string; why: string; failed: boolean }
+  // A plugin that does not let stand what was asked of the cluster. `failed`: it gave no answer, and what it does not allow is refused then.
+  | { class: "forbidden"; code: "plugin-refused"; plugin: string; why: string; failed: boolean }
   | { class: "unavailable"; code: "not-settled"; machine: MachineId; on: NodeName }
   | { class: "unavailable"; code: "disks-not-said"; machine: MachineId }
   | { class: "missing"; code: "not-found"; path: string }
