@@ -21,6 +21,14 @@ use netlink_sys::{Socket, SocketAddr};
 
 use crate::Error;
 
+#[cfg(test)]
+thread_local! {
+    /// The errno this thread's puts of noqueue at a device's root are refused
+    /// with, standing in for a kernel that refuses them; none for the kernel's
+    /// own answer.
+    pub(crate) static REFUSES_ROOT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 // The routing protocol number virtax's own routes carry, so that only they are read back and removed;
 // iproute2's rt_protos gives it no name.
 const OURS: u8 = 157;
@@ -405,6 +413,13 @@ impl Netlink {
     /// the kernel gave it: a frame for the device goes straight to its
     /// driver, and no queue discipline of the kernel's holds memory for it.
     pub(crate) fn no_queue(&mut self, index: u32) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Some(code) = REFUSES_ROOT.get() {
+            return Err(Error::Netlink {
+                action: format!("putting noqueue at the root of device {index}"),
+                source: io::Error::from_raw_os_error(code),
+            });
+        }
         let mut root = TcMessage::with_index(i32::try_from(index).unwrap_or(i32::MAX));
         root.header.parent = TcHandle::ROOT;
         root.attributes

@@ -230,6 +230,9 @@ pub struct Network {
     /// The addresses whose host's connection tracking is still to be
     /// forgotten: their nets are not written until it is.
     tracking_to_forget: BTreeSet<Ipv4Addr>,
+    /// The taps whose root the kernel would not make noqueue, said once each
+    /// until the tap is taken away.
+    root_refused: BTreeSet<TapName>,
     /// Whether the host's tracking of the machines this program does not
     /// name has been swept once, as the maps' own connections are.
     tracking_swept: bool,
@@ -568,6 +571,7 @@ impl Network {
             owners: HashMap::new(),
             last_owners,
             tracking_to_forget: BTreeSet::new(),
+            root_refused: BTreeSet::new(),
             tracking_swept: false,
             to_forget: Arc::default(),
             swept: false,
@@ -1270,8 +1274,19 @@ impl Network {
         // which never holds a frame: tun never stops a queue, it drops what
         // its own ring of the queue cannot hold, and that ring follows the
         // tap's queue length whatever the root. Before the up, so that none
-        // is ever made; on a tap already up, in place of what it has.
-        self.netlink.no_queue(index)?;
+        // is ever made; on a tap already up, in place of what it has. It
+        // saves memory and changes nothing a machine sends or receives, so a
+        // refusal is said, once a tap, and the tap goes on with what the
+        // kernel gives it.
+        if let Err(error) = self.netlink.no_queue(index)
+            && self.root_refused.insert(name.clone())
+        {
+            let why = match &error {
+                Error::Netlink { source, .. } => source.to_string(),
+                other => other.to_string(),
+            };
+            warn!(tap = %name, index, %why, "the tap's root cannot be made noqueue: it keeps the queue disciplines the kernel gives it, one for each of its queues, which hold the host's memory and change nothing the machine sends or receives");
+        }
         self.netlink.set(index, Change::Up)?;
         self.look_soon(name.as_str(), index);
         let set = started.elapsed();
@@ -1565,6 +1580,7 @@ impl Network {
     }
 
     pub fn untap(&mut self, name: &TapName) -> Result<(), Error> {
+        self.root_refused.remove(name);
         if let Some(Tapped {
             scope: Scope::Evpn(vni),
             address,

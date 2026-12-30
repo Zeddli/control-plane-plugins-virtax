@@ -3567,6 +3567,44 @@ fn a_taps_queue_holds_as_many_frames_as_its_length_says() {
     });
 }
 
+/// A tap whose root the kernel will not make noqueue still comes up, with
+/// what the kernel gave it, and carries frames as ever: the refusal is said,
+/// with the tap and why, once however often the tap is set up.
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn a_tap_whose_root_is_refused_comes_up_all_the_same_and_says_so_once() {
+    let told = Told::default();
+    isolated("refused-root", |settings| {
+        let dispatch = tracing::Dispatch::new(told.clone());
+        tracing::dispatcher::with_default(&dispatch, || {
+            crate::netlink::REFUSES_ROOT.set(Some(libc::EOPNOTSUPP));
+            let mut network = Network::open(settings).expect("the network opens");
+            let name = tap("vx-refused");
+            let index = network
+                .tap(&name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 3))
+                .expect("the tap comes up all the same");
+            assert_eq!(root_queue(&name), "mq", "what the kernel gives it");
+            let machine = system::queue(&name).expect("a queue of the tap, as a vmm opens it");
+            send_out_of(index, 1_500);
+            assert_eq!(waiting(&machine), 1_000, "it carries as ever");
+            network
+                .tap(&name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 4))
+                .expect("set up again");
+            crate::netlink::REFUSES_ROOT.set(None);
+        });
+    });
+    let said: Vec<String> = told
+        .lines(tracing::Level::WARN)
+        .into_iter()
+        .filter(|line| line.contains("cannot be made noqueue"))
+        .collect();
+    assert_eq!(said.len(), 1, "once: {said:?}");
+    assert!(
+        said[0].contains("vx-refused") && said[0].contains("not supported"),
+        "the tap and why: {said:?}"
+    );
+}
+
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_machine_reaches_a_host_service_at_its_address_and_is_known_by_its_own() {
