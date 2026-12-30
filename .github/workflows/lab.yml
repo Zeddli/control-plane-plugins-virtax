@@ -56,15 +56,16 @@ jobs:
 
       # The programs stay as they are while only the lab, a page or a test
       # changes. The tools are made of an example and of what tests share, too,
-      # and the id by which nodes know each other's build counts every file of
-      # the folders cluster/build_id.rs names.
+      # and with them come the example plugins, of which no node's program has
+      # anything. The id by which nodes know each other's build counts every
+      # file of the folders cluster/build_id.rs names.
       - name: Tell these sources from others
         id: sources
         run: |
           set -euo pipefail
           not=(':!plugins/lab' ':!.github' ':!*.md')
           if [ "$MATRIX_PART" != tools ]; then
-            not+=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/examples/**')
+            not+=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/examples/**' ':!plugins/sdk' ':!plugins/built')
           fi
           { git ls-files -s -- "${not[@]}"; git ls-files -s -- {cluster,machine,plugins/host,plugins/types}/src; } |
             sha256sum | sed 's/ .*//; s/^/are=/' >>"$GITHUB_OUTPUT"

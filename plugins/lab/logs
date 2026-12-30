@@ -1,7 +1,8 @@
 #!/bin/bash
 # Keeps what the nodes of a lab say of themselves in a folder, for a look at
-# it once the machines are gone. With FAILED set it also says the ends of it
-# as annotations of a GitHub run, which can be read without the run's logs.
+# it once the machines are gone. It says how long they took to start, and with
+# FAILED set the ends of all it has, as annotations of a GitHub run, which can
+# be read without the run's logs.
 #
 # usage: LAB=... plugins/lab/logs OUT
 set -uo pipefail
@@ -9,7 +10,7 @@ out=${1:?usage: LAB=... plugins/lab/logs OUT}
 mkdir -p "$out"
 
 plain() { sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$1"; }
-annotate() { printf '::error title=%s::' "$1"; tail -c 3500 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }'; echo; }
+annotate() { printf '::%s title=%s::' "${2:-error}" "$1"; tail -c 3500 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }'; echo; }
 
 cp "$LAB"/*.json "$LAB/cluster.toml" "$out/" 2>/dev/null
 [ ! -f "$LAB/nodes" ] || while read -r name address; do
@@ -17,6 +18,11 @@ cp "$LAB"/*.json "$LAB/cluster.toml" "$out/" 2>/dev/null
     "$LAB/bin/ssh" -n -o ConnectTimeout=5 "$address" 'uname -a; uptime; free -m; df -h /' >"$out/$name.host"
     cp "$LAB/$name.console" "$out/"
 done <"$LAB/nodes"
+
+# How long it all took to start, which the demos do not say.
+if grep -q 'the cluster is up$' "$out/up" 2>/dev/null; then
+    plain "$out/up" | grep -E '^ *[0-9]+s  ' | annotate up notice
+fi
 
 [ -n "${FAILED:-}" ] || exit 0
 for step in up meter near quota stock; do
