@@ -19,7 +19,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-wasmi.workspace = true
+# "portable-dispatch": the engine goes from one instruction to the next in a
+# loop. Its other way takes half the time, and counts on the compiler to turn
+# a call that comes last into a jump, which Rust does not promise. Where it is
+# not done, every instruction leaves something on the stack, and a plugin that
+# runs for long ends the whole program: on all nodes, at the same change.
+wasmi = { workspace = true, features = ["std", "validate", "portable-dispatch"] }
 
 [dev-dependencies]
 wat.workspace = true

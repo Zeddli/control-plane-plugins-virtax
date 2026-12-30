@@ -104,6 +104,35 @@ fn a_loop_without_end_uses_all_its_fuel_and_no_more() {
     assert_eq!(ran.fuel, fuel::PLACE);
 }
 
+/// A thread that comes to the end of its stack takes the whole program with
+/// it, here and on every other node, so how long a plugin runs must not show
+/// on the stack. Whether it does is up to how the engine is built (see this
+/// crate's manifest): these tests run in an optimised build as well.
+#[test]
+fn a_plugin_takes_no_more_of_the_stack_the_longer_it_runs() {
+    let runs = || {
+        let written = Written {
+            place: String::from(
+                "(loop $again
+                    (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
+                    (if (i32.and (call $next (local.get 0)) (i32.const 1))
+                        (then (local.set 0 (i32.const 2)))
+                        (else (local.set 1 (i32.div_u (local.get 1) (i32.const 3)))))
+                    (br $again))
+                 unreachable",
+            ),
+            more: String::from(
+                "(func $next (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))",
+            ),
+            ..Written::default()
+        };
+        asked(&written.plugin())
+    };
+    let small = std::thread::Builder::new().stack_size(512 << 10);
+    let ran = small.spawn(runs).expect("a thread").join();
+    assert_eq!(ran.expect("it ends").answer, Err(Failure::Fuel));
+}
+
 /// How deep calls go is bounded twice, by their count and by the stack their
 /// frames take, and each bound stops a plugin at one and the same call.
 #[test]
