@@ -173,5 +173,6 @@ CLUSTER
 say "virtax $version is installed"
 python3 -m http.server 8000 --bind "$net.1" --directory "$release" >"$lab/served" 2>&1 &
 echo $! >"$lab/served.pid"
+curl -fsS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null "http://$net.1:8000/releases/$version/manifest.json"
 virtax-install up "$lab/cluster.toml"
 say "the cluster is up"
