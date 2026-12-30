@@ -11,7 +11,8 @@
 //!
 //! cargo test --release -p virtax-control --test plugins_cost -- --ignored --nocapture
 //!
-//! The file that PLUGINS_COST names, when it does, gets how long each took.
+//! The file that PLUGINS_COST names, when it does, gets how long each took, and
+//! PLUGINS_COST_ROUNDS says how many rounds there are in place of five.
 
 mod common;
 #[macro_use]
@@ -29,7 +30,6 @@ use tokio::task::JoinSet;
 
 use nodes::Cluster;
 
-const ROUNDS: usize = 5;
 const CREATES: usize = 1_000;
 /// So many clients ask at once, each for one machine after the other and
 /// through one of the control nodes.
@@ -54,9 +54,11 @@ struct Took {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "it takes minutes, and says something only in a build that is optimised"]
 async fn what_plugins_cost() {
+    let most = std::env::var("PLUGINS_COST_ROUNDS");
+    let most: usize = most.map_or(5, |most| most.parse().expect("a number of rounds"));
     let mut rounds: Vec<Vec<(f64, Vec<Took>)>> = vec![Vec::new(); KINDS.len()];
     let mut raw = String::from("round,plugins,asked_us,took_us\n");
-    for round in 0..ROUNDS {
+    for round in 0..most {
         for turn in 0..KINDS.len() {
             let which = (round + turn) % KINDS.len();
             let (kind, plugins) = KINDS[which];
@@ -68,7 +70,7 @@ async fn what_plugins_cost() {
             rounds[which].push((CREATES as f64 / whole.as_secs_f64(), all));
         }
     }
-    println!("| | creates a second, of {ROUNDS} rounds | half take | the slowest 1 % from |");
+    println!("| | creates a second, of {most} rounds | half take | the slowest 1 % from |");
     println!("| --- | --- | --- | --- |");
     for ((kind, _), rounds) in KINDS.iter().zip(rounds) {
         let mut speeds: Vec<f64> = rounds.iter().map(|(speed, _)| *speed).collect();

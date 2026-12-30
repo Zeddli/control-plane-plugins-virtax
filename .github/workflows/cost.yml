@@ -54,6 +54,7 @@ jobs:
           grep '^|' cost/said >cost/cluster.md
         env:
           PLUGINS_COST: ${{ github.workspace }}/cost/creates.csv
+          PLUGINS_COST_ROUNDS: 15
 
       - name: Show it
         run: |
