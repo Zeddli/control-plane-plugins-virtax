@@ -176,16 +176,25 @@ pub fn say(said: &mut BTreeMap<String, Instant>, found: &[Borrowed], now: Instan
     }
 }
 
-/// A machine that runs, or is paused, on memory a region of which lies over
-/// another machine's: what a host restart under an older build could leave,
-/// read from the machine's current regions, whatever its points say.
+/// What a machine that runs, or is paused, is to another machine's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// It runs on memory of the other machine: it is to be stopped.
+    RunsOnOthers,
+    /// The other machine holds a copy of its memory; it runs on its own.
+    Copied,
+}
+
+/// A machine that runs, or is paused, and whose memory and another's are
+/// mixed, read from the machines' current regions and their points: what a
+/// host restart under an older build could leave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
     pub machine: String,
-    /// The other machine: the one that runs on the layer, or as a layer
-    /// names it.
+    /// The other machine: whose memory it runs on, or which holds a copy of
+    /// its own.
     pub other: String,
-    pub sure: Sure,
+    pub role: Role,
 }
 
 /// The machine other than `machine` an own layer named `layer` was made
@@ -194,24 +203,53 @@ fn other_than<'a>(layer: &'a str, machine: &str) -> Option<&'a str> {
     made_for(layer).filter(|other| *other != machine)
 }
 
-/// Every machine whose current regions show another machine's memory where
-/// no sound machine's do, by machine. Its regions, each oldest layer first:
-/// - certain: the newest layer is made for another machine, which no sound
-///   machine's ever is (its own live layer is its newest from its start);
-/// - certain: a layer under its own is another machine's newest now, a
-///   layer that other machine runs on: a copy lies only on the frozen
-///   layers of a point. Found by the layer's name, whatever the name;
-/// - may be: another machine's layer lies above one of its own.
+/// Every machine that runs, or is paused, and whose memory is mixed with
+/// another's, by machine. Read over every chain of layers, oldest first, of
+/// the machines' current regions and of their points:
+/// - a layer made for one machine above one of another's own, in a chain of
+///   that other's: the first froze into the other's memory, and runs, and
+///   anything made from its points since runs, on it. No sound chain is so:
+///   a copy's own layers lie above its source's, never under them;
+/// - a layer under a machine's newest that another machine's newest is now,
+///   a layer that other runs on: a copy lies only on a point's frozen
+///   layers. Found by the layer's name, whatever the name.
+///
+/// A machine that runs on another's memory is said so; one only another
+/// runs on is said to run on its own.
 pub fn running_over(state: &State) -> Vec<Running> {
-    let mut chains: BTreeMap<&str, Vec<&[String]>> = BTreeMap::new();
+    let mut chains: Vec<(&str, &[String])> = Vec::new();
+    let mut current: BTreeMap<&str, Vec<&[String]>> = BTreeMap::new();
     for row in state.table::<Regions>().in_order() {
-        chains
-            .entry(row.region.machine.as_str())
-            .or_default()
-            .push(&row.region.layers);
+        let machine = row.region.machine.as_str();
+        chains.push((machine, &row.region.layers));
+        current.entry(machine).or_default().push(&row.region.layers);
     }
-    // Each machine's newest layers: what it runs on now.
-    let runs_on: BTreeMap<&str, &str> = chains
+    let owners: Vec<(String, &PointTaken)> = state
+        .table::<Taken>()
+        .in_order()
+        .filter_map(|taken| machine_of(state, taken).map(|machine| (machine, taken)))
+        .collect();
+    for (machine, taken) in &owners {
+        for region in taken.taken.iter().flat_map(|of| &of.memory) {
+            chains.push((machine.as_str(), &region.layers));
+        }
+    }
+    // Who runs on whose memory: (the one on it, the one whose it is).
+    let mut on: BTreeSet<(String, String)> = BTreeSet::new();
+    for (owner, layers) in &chains {
+        let Some(lowest_own) = layers
+            .iter()
+            .position(|layer| made_for(layer) == Some(*owner))
+        else {
+            continue;
+        };
+        for layer in &layers[lowest_own..] {
+            if let Some(other) = other_than(layer, owner) {
+                on.insert((other.to_owned(), (*owner).to_owned()));
+            }
+        }
+    }
+    let runs_on: BTreeMap<&str, &str> = current
         .iter()
         .flat_map(|(machine, layers)| {
             layers
@@ -220,41 +258,32 @@ pub fn running_over(state: &State) -> Vec<Running> {
                 .map(|newest| (newest.as_str(), *machine))
         })
         .collect();
+    for (machine, regions) in &current {
+        for layers in regions {
+            let under = layers.split_last().map_or(&[][..], |(_, under)| under);
+            for layer in under {
+                if let Some(runner) = runs_on
+                    .get(layer.as_str())
+                    .filter(|runner| *runner != machine)
+                {
+                    on.insert(((*machine).to_owned(), (*runner).to_owned()));
+                }
+            }
+        }
+    }
     let mut found = Vec::new();
-    for (machine, regions) in &chains {
-        let newest = regions
-            .iter()
-            .filter_map(|layers| layers.last())
-            .find_map(|newest| other_than(newest, machine));
-        let under_a_live = regions.iter().find_map(|layers| {
-            layers
-                .split_last()
-                .map_or(&[][..], |(_, under)| under)
-                .iter()
-                .find_map(|layer| {
-                    runs_on
-                        .get(layer.as_str())
-                        .filter(|runner| *runner != machine)
-                        .copied()
-                })
-        });
-        let above_own = regions.iter().find_map(|layers| {
-            let lowest_own = layers
-                .iter()
-                .position(|layer| made_for(layer) == Some(*machine))?;
-            layers[lowest_own..]
-                .iter()
-                .find_map(|layer| other_than(layer, machine))
-        });
-        let (sure, other) = match (newest.or(under_a_live), above_own) {
-            (Some(other), _) => (Sure::Certain, other),
-            (None, Some(other)) => (Sure::MayBe, other),
+    for machine in current.keys() {
+        let runs_over = on.iter().find(|(runner, _)| runner == machine);
+        let copied = on.iter().find(|(_, whose)| whose == machine);
+        let (role, other) = match (runs_over, copied) {
+            (Some((_, whose)), _) => (Role::RunsOnOthers, whose),
+            (None, Some((runner, _))) => (Role::Copied, runner),
             (None, None) => continue,
         };
         found.push(Running {
             machine: (*machine).to_owned(),
-            other: other.to_owned(),
-            sure,
+            other: other.clone(),
+            role,
         });
     }
     found
@@ -272,16 +301,16 @@ pub fn say_running(said: &mut BTreeMap<String, Instant>, found: &[Running], now:
             continue;
         }
         let other = found.other.as_str();
-        match found.sure {
-            Sure::Certain => tracing::warn!(
+        match found.role {
+            Role::RunsOnOthers => tracing::warn!(
                 machine = found.machine,
                 other,
                 "this machine runs on memory of another machine, taken with it after a host restart: stop it, which boots it from its disks"
             ),
-            Sure::MayBe => tracing::warn!(
+            Role::Copied => tracing::warn!(
                 machine = found.machine,
                 other,
-                "this machine may run on memory of another machine, taken with it after a host restart: a layer of that machine's lies above one of its own; if it was not started over that machine's memory on purpose, stop it, which boots it from its disks"
+                "another machine holds a copy of this machine's memory, taken with it after a host restart: stop that machine and remove its points that list this machine's layers; this machine runs on its own memory"
             ),
         }
         said.insert(found.machine.clone(), now);

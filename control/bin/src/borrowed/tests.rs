@@ -206,45 +206,53 @@ fn region(state: &mut State, machine: &str, ordinal: u64, layers: &[&str]) {
     });
 }
 
-fn runs(state: &State, machine: &str) -> Option<Running> {
+fn runs(state: &State, machine: &str) -> Option<(String, Role)> {
     running_over(state)
         .into_iter()
         .find(|found| found.machine == machine)
+        .map(|found| (found.other, found.role))
 }
 
-/// A machine started on another machine's region, which that machine runs
-/// on still: a layer under its own is the other's newest. Said, as certain,
-/// with both machines; the other machine is not said.
+const C: &str = "mch_00000000000000000c0c";
+
+/// The report's three machines after their three captures and 0.1.27's
+/// pick: B runs on its region, whose live layer A's freeze named for A; A on
+/// a region made from its point over B's frozen layers; C on A's region, its
+/// own live layer above A's, which A's second point lists. A runs on B's
+/// memory and C on A's: each is to be stopped, with the other named; B runs
+/// on its own memory, and A holds a copy of it.
+#[test]
+fn the_report_s_three_machines_are_each_said_with_their_part() {
+    let mut state = State::default();
+    let (b0, a_s, a_s0, a_new) = (own(B, "b0"), own(A, "a5"), own(A, "a1"), own(A, "a7"));
+    let (a0, a2, c3, c_s3) = (own(A, "a0"), own(A, "a2"), own(C, "c3"), own(C, "c6"));
+    region(&mut state, B, 0, &[&b0, &a_s]);
+    region(&mut state, A, 0, &[&b0, &a_s0, &a_new]);
+    region(&mut state, C, 0, &[&a0, &c_s3]);
+    taken(
+        &mut state,
+        "pnt_a1",
+        A,
+        &[(0, &[&b0, &a_s0]), (0, &[&a0, &a2, &c3])],
+    );
+    assert_eq!(runs(&state, A), Some((B.to_owned(), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, C), Some((A.to_owned(), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, B), Some((A.to_owned(), Role::Copied)));
+}
+
+/// A machine on a layer another runs on now: said to run on the other's
+/// memory, the other to run on its own.
 #[test]
 fn a_machine_on_a_layer_another_runs_on_is_said_with_both_machines() {
     let mut state = State::default();
     let (b0, b1, a1) = (own(B, "b0"), own(B, "b1"), own(A, "a1"));
     region(&mut state, B, 0, &[&b0, &b1]);
     region(&mut state, A, 0, &[&b0, &b1, &a1]);
-    assert_eq!(
-        runs(&state, A),
-        Some(Running {
-            machine: A.to_owned(),
-            other: B.to_owned(),
-            sure: Sure::Certain,
-        })
-    );
-    assert_eq!(runs(&state, B), None);
+    assert_eq!(runs(&state, A), Some((B.to_owned(), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, B), Some((A.to_owned(), Role::Copied)));
 }
 
-/// A machine whose region's newest layer is another machine's: certain.
-#[test]
-fn a_machine_whose_newest_layer_is_another_s_is_said() {
-    let mut state = State::default();
-    let (a0, b2) = (own(A, "a0"), own(B, "b2"));
-    region(&mut state, A, 0, &[&a0]);
-    region(&mut state, A, 1, &[&a0, &b2]);
-    assert_eq!(runs(&state, A).map(|found| found.sure), Some(Sure::Certain));
-}
-
-/// A copy over its source's point, the source running on past it, is no
-/// sign: the copy lies on the point's frozen layers, never on what the
-/// source runs on now.
+/// A copy over its source's point, the source running on past it: silent.
 #[test]
 fn a_copy_over_its_running_source_s_point_is_not_said() {
     let mut state = State::default();
@@ -252,41 +260,54 @@ fn a_copy_over_its_running_source_s_point_is_not_said() {
     taken(&mut state, "pnt_b", B, &[(0, &[&b0])]);
     region(&mut state, B, 0, &[&b0, &b2]);
     region(&mut state, A, 0, &[&b0, &a1]);
+    taken(&mut state, "pnt_a", A, &[(0, &[&b0, &a1])]);
     assert_eq!(running_over(&state), Vec::new());
 }
 
-/// A line of copies whose ancestors are all gone: other machines' layers
-/// under its own, none of them run on, none above its own. Not said.
+/// A copy of a copy, on the point of the copy it was made from, whose own
+/// base is its source's, all three running: silent.
+#[test]
+fn a_copy_of_a_copy_is_not_said() {
+    let mut state = State::default();
+    let (s0, s1, a1, a2, c1) = (
+        own(B, "b0"),
+        own(B, "b1"),
+        own(A, "a1"),
+        own(A, "a2"),
+        own(C, "c1"),
+    );
+    taken(&mut state, "pnt_b", B, &[(0, &[&s0])]);
+    taken(&mut state, "pnt_a", A, &[(0, &[&s0, &a1])]);
+    region(&mut state, B, 0, &[&s0, &s1]);
+    region(&mut state, A, 0, &[&s0, &a1, &a2]);
+    region(&mut state, C, 0, &[&s0, &a1, &c1]);
+    assert_eq!(running_over(&state), Vec::new());
+}
+
+/// A line of copies whose earlier machines are gone: silent.
 #[test]
 fn a_line_of_copies_whose_ancestors_are_gone_is_not_said() {
     let mut state = State::default();
-    let c = "mch_00000000000000000c0c";
-    let (c0, b0, a1) = (own(c, "c0"), own(B, "b0"), own(A, "a1"));
+    let (c0, b0, a1) = (own(C, "c0"), own(B, "b0"), own(A, "a1"));
     region(&mut state, A, 0, &[&c0, &b0, &a1]);
     assert_eq!(running_over(&state), Vec::new());
 }
 
-/// Another machine's layer above one of the machine's own, the other not
-/// running: said as "may be".
+/// A machine after its own merge, a move and a wake: its own layers only,
+/// its points listing them: silent.
 #[test]
-fn another_machine_s_layer_above_one_of_its_own_may_be_said() {
+fn a_machine_after_its_own_merge_a_move_and_a_wake_is_not_said() {
     let mut state = State::default();
-    let (a0, b0, a1) = (own(A, "a0"), own(B, "b0"), own(A, "a1"));
-    region(&mut state, A, 0, &[&a0, &b0, &a1]);
-    assert_eq!(
-        runs(&state, A),
-        Some(Running {
-            machine: A.to_owned(),
-            other: B.to_owned(),
-            sure: Sure::MayBe,
-        })
-    );
+    let (merged, a3, a4) = (own(A, "a2"), own(A, "a3"), own(A, "a4"));
+    taken(&mut state, "pnt_a", A, &[(0, &[&merged, &a3])]);
+    region(&mut state, A, 0, &[&merged, &a3, &a4]);
+    region(&mut state, A, 1, &[&own(A, "a5")]);
+    assert_eq!(running_over(&state), Vec::new());
 }
 
-/// Layers named otherwise than a machine's own layers: a layer another
-/// machine runs on now is found by its name whatever the name, so that sign
-/// still says the machine; the signs read from whose a layer is (its newest,
-/// one above its own) say nothing of such layers.
+/// Layers named otherwise than a machine's own: a layer another machine
+/// runs on now is found by its name whatever the name; the signs read from
+/// whose a layer is say nothing of such layers.
 #[test]
 fn a_layer_another_runs_on_is_found_whatever_its_name_and_the_others_need_own_names() {
     let mut state = State::default();
@@ -294,11 +315,7 @@ fn a_layer_another_runs_on_is_found_whatever_its_name_and_the_others_need_own_na
     region(&mut state, A, 0, &["b0", "b1", &own(A, "a1")]);
     assert_eq!(
         runs(&state, A),
-        Some(Running {
-            machine: A.to_owned(),
-            other: String::from("m-b"),
-            sure: Sure::Certain,
-        })
+        Some((String::from("m-b"), Role::RunsOnOthers))
     );
     let mut state = State::default();
     region(&mut state, A, 0, &[&own(A, "a0"), "b-old", "b-newest"]);
