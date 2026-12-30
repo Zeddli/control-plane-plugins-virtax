@@ -19,8 +19,8 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Response, Status};
 use virtax_cluster::proto::nodes_client::NodesClient;
 use virtax_cluster::proto::{
-    Change, Learner, ProposeRequest, ReadyDisk, Reported, Usage, UsageRequest, Worker, change,
-    learner, reported,
+    Applies, Change, Learner, Member, ProposeRequest, ReadyDisk, Reported, Usage, UsageRequest,
+    Worker, change, learner, reported,
 };
 use virtax_cluster::{configuration::NodeKey, ports, proof::NodeProof, raft};
 use virtax_control_api::cluster::cluster_client::ClusterClient;
@@ -221,24 +221,9 @@ impl Cluster {
 
     /// A worker joins, and says every second how large it is, as each does.
     async fn has_a_worker(&self) {
-        let joining = ClusterClient::with_interceptor(self.apis[0].clone(), self.proof.clone());
-        until("the worker joins", || {
-            let mut joining = joining.clone();
-            async move {
-                let worker = Worker {
-                    name: String::from("worker-0"),
-                    at: String::from("127.0.0.1"),
-                };
-                joining
-                    .join(cluster::JoinRequest {
-                        node: Some(Learner {
-                            kind: Some(learner::Kind::Worker(worker)),
-                        }),
-                        applies: Some(virtax_cluster::APPLIES),
-                    })
-                    .await
-                    .ok()
-            }
+        until("the worker joins", || async {
+            let joined = self.joins(0, "worker-0", Some(virtax_cluster::APPLIES));
+            joined.await.ok()
         })
         .await;
         for up in &self.up {
@@ -262,6 +247,29 @@ impl Cluster {
                 }
             });
         }
+    }
+
+    /// A worker of this name asks through the node `through` to join, with a
+    /// build that says it can apply these rules.
+    pub async fn joins(
+        &self,
+        through: usize,
+        name: &str,
+        applies: Option<Applies>,
+    ) -> Result<Member, Status> {
+        let joining =
+            ClusterClient::with_interceptor(self.apis[through].clone(), self.proof.clone());
+        let worker = Worker {
+            name: name.to_owned(),
+            at: String::from("127.0.0.1"),
+        };
+        let request = cluster::JoinRequest {
+            node: Some(Learner {
+                kind: Some(learner::Kind::Worker(worker)),
+            }),
+            applies,
+        };
+        ask!(joining, join, request).await
     }
 
     pub fn plugins(&self, through: usize) -> Plugins {

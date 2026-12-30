@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 use tonic::{Code, Status};
 use virtax_cluster::apply::apply_to;
 use virtax_cluster::asked;
-use virtax_cluster::proto::{PluginRefused, change};
+use virtax_cluster::proto::{Applies, CannotFollow, PluginRefused, change};
 use virtax_cluster::state::{Plugins as KeptPlugins, State};
 use virtax_control_api::machine::machine_client::MachineClient;
 use virtax_control_api::{machine, plugin};
@@ -34,7 +34,12 @@ const AT_ONCE: usize = 100;
 const LIMIT: usize = 10;
 const RUNS: usize = 20;
 
+/// The rules virtax's own 0.1.25 says its nodes can apply: it knows nothing
+/// of plugins.
+const VIRTAX_S_OWN: Applies = Applies { from: 5, to: 13 };
+
 const PLUGIN_REFUSED: &str = "type.googleapis.com/virtax.cluster.PluginRefused";
+const CANNOT_FOLLOW: &str = "type.googleapis.com/virtax.cluster.CannotFollow";
 
 /// What the plugin `quota` refused a machine with.
 #[track_caller]
@@ -55,6 +60,27 @@ fn said_by_quota(status: &Status) -> PluginRefused {
         format!("the plugin quota refused it: {}", refused.why)
     );
     refused
+}
+
+/// A node that knows nothing of plugins could not make of the log what the
+/// others make of it, so it does not get in: neither one of virtax's own
+/// release, nor one that says nothing of what it knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_knows_nothing_of_plugins_is_refused_and_told_why() {
+    let cluster = Cluster::started().await;
+    for through in 0..usize::from(NODES) {
+        for applies in [Some(VIRTAX_S_OWN), None] {
+            let joining = cluster.joins(through, "worker-1", applies);
+            let refused = joining.await.expect_err("it cannot follow");
+            assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+            let why: CannotFollow = detail(&refused, CANNOT_FOLLOW).expect("why");
+            assert_eq!(why.agreed, virtax_cluster::rules::PLUGINS);
+            let first = Applies { from: 1, to: 1 };
+            assert_eq!(why.applies, Some(applies.unwrap_or(first)));
+        }
+    }
+    let joining = cluster.joins(0, "worker-1", Some(virtax_cluster::APPLIES));
+    joining.await.expect("one of this build gets in");
 }
 
 /// Every plugin decides at one place in the cluster's one log, so no two of
