@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::SignalKind;
+
+use crate::onstack::signal;
 
 pub const STOPPING_AT_MOST: Duration = Duration::from_secs(8);
 pub const ENDED_LATE: i32 = 3;
@@ -8,9 +10,6 @@ pub const ENDED_LATE: i32 = 3;
 pub fn within(grace: Duration) -> std::io::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    // Their handlers on the alternate stack, as every handler of a program
-    // that links Go: the one place this worker registers signals.
-    crate::onstack::handlers_on_their_own_stacks()?;
     tokio::spawn(async move {
         tokio::select! {
             _ = terminate.recv() => {}

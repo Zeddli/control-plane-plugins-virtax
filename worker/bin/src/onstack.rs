@@ -6,8 +6,14 @@
 //! unwind and ends the process. Go asks every handler a program that calls
 //! Go installs to have SA_ONSTACK; signal-hook's, under tokio's signals,
 //! has not.
+//!
+//! Nothing else of the worker may install a handler: clippy's
+//! `disallowed-methods` (worker/bin/clippy.toml) refuses tokio's `signal`,
+//! `sigaction` and `signal` of libc and nix outside this file, and a test
+//! reads the sources for them too.
+#![allow(clippy::disallowed_methods)]
 
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind};
 
 /// Registers the child signal now, so that tokio's reaping of children
 /// dropped before they ended never installs its handler later, then gives
@@ -15,11 +21,20 @@ use tokio::signal::unix::{SignalKind, signal};
 /// so far, which is all of them once the program's own signals are. Go's
 /// own handlers have it already. Within a tokio runtime.
 pub fn handlers_on_their_own_stacks() -> std::io::Result<()> {
-    drop(signal(SignalKind::child())?);
-    for number in 1..libc::SIGRTMAX() {
+    drop(tokio::signal::unix::signal(SignalKind::child())?);
+    for number in 1..=libc::SIGRTMAX() {
         on_its_own_stack(number);
     }
     Ok(())
+}
+
+/// The one way this worker listens for a signal: registered with tokio,
+/// then every handler given SA_ONSTACK ([`handlers_on_their_own_stacks`]),
+/// so that a signal listened for later comes with it too.
+pub fn signal(kind: SignalKind) -> std::io::Result<Signal> {
+    let listened = tokio::signal::unix::signal(kind)?;
+    handlers_on_their_own_stacks()?;
+    Ok(listened)
 }
 
 /// Gives the handler of signal `number`, if it has one of its own, SA_ONSTACK.
@@ -75,6 +90,12 @@ mod tests {
     /// A child dropped before it ends, as tests and the worker drop some,
     /// has tokio reap it on the child signal: that signal's handler runs on
     /// the alternate stack, as Go asks of a program that calls it.
+    ///
+    /// In a test binary this can hold without this file: in a c-archive,
+    /// Go's initsig adds SA_ONSTACK (setsigstack) to the handlers already
+    /// there when Go starts, and the constructor here registers SIGCHLD
+    /// before it may. The worker registers its handlers after Go has
+    /// started, and relies on this file for them.
     #[tokio::test]
     async fn the_child_signal_s_handler_runs_on_its_own_stack_once_tokio_reaps_an_orphan() {
         let child = tokio::process::Command::new("sleep")
@@ -99,6 +120,50 @@ mod tests {
         assert_eq!(installed(libc::SIGINT), Some(true));
     }
 
+    /// Nothing of the worker's own listens for a signal but through
+    /// [`super::signal`]: no other file names tokio's `signal`, signal-hook
+    /// or sigaction, so that none comes without SA_ONSTACK.
+    #[test]
+    fn nothing_but_onstack_registers_a_signal_handler() {
+        let mut found = Vec::new();
+        let mut directories =
+            vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(&directory)
+                .expect("the sources")
+                .flatten()
+            {
+                let path = entry.path();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs")
+                    || path.file_name().is_some_and(|name| name == "onstack.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("a source");
+                for (at, line) in text.lines().enumerate() {
+                    // tokio's own `signal`, by any path, or signal-hook's
+                    // or sigaction itself; SignalKind alone registers nothing.
+                    let tokio_s = line.contains("tokio::signal")
+                        && line
+                            .replace("tokio::signal::unix", "")
+                            .replace("SignalKind", "")
+                            .contains("signal");
+                    if tokio_s || line.contains("signal_hook") || line.contains("sigaction(") {
+                        found.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "registers a signal outside onstack.rs: {found:#?}"
+        );
+    }
+
     /// Every handler installed in this process, ours, Go's and Rust's own,
     /// runs on the alternate stack, once the worker's signals are listened
     /// for and tokio has reaped a child dropped before it ended.
@@ -113,7 +178,7 @@ mod tests {
                 .expect("a child"),
         );
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let without: Vec<libc::c_int> = (1..libc::SIGRTMAX())
+        let without: Vec<libc::c_int> = (1..=libc::SIGRTMAX())
             .filter(|number| installed(*number) == Some(false))
             .collect();
         assert!(
