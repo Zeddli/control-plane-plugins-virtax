@@ -44,6 +44,11 @@ pub fn msrs_carried() -> Vec<u32> {
 }
 
 /// None on arm64: no VMX, and no nested state to check against them.
+/// No arm64 machine is given VMX capabilities: there is nothing to try.
+pub fn vmx_taken(_given: &[saved::Msr]) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn vmx_capabilities() -> Vec<saved::Msr> {
     Vec::new()
 }

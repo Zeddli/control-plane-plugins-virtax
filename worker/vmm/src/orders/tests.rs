@@ -928,6 +928,39 @@ fn the_msrs_are_said_only_with_a_running_machine_s_build() {
     assert_eq!(msrs(&taken), Some(Vec::new()));
 }
 
+/// With how a running machine is built, the vmm says the newest version its
+/// state may be saved in: 2 for one shown SVM or VMX, whose processors may
+/// hold a hypervisor it runs itself, 1 for any other; nothing (0) for one
+/// built without processors yet.
+#[cfg(not(target_arch = "aarch64"))]
+#[test]
+fn a_machine_shown_svm_or_vmx_is_said_to_be_saved_in_the_version_with_its_hypervisor() {
+    let saved_in = |shown: &str| {
+        let mut answered = proto::HoldingAnswer {
+            holding: Some(proto::holding_answer::Holding::Busy(Box::new(
+                proto::Busy {
+                    built: Some(Box::new(proto::AsBuilt {
+                        shown: shown.to_owned(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ))),
+        };
+        with_msrs(&mut answered, Vec::new());
+        match answered.holding {
+            Some(proto::holding_answer::Holding::Busy(busy)) => {
+                busy.built.map_or(u32::MAX, |built| built.saved_in)
+            }
+            _ => u32::MAX,
+        }
+    };
+    assert_eq!(saved_in("leaf 0x80000001.0 Ecx 0x4"), 2, "shown SVM");
+    assert_eq!(saved_in("leaf 0x1.0 Ecx 0x20"), 2, "shown VMX");
+    assert_eq!(saved_in("leaf 0x7.0 Ebx 0x1"), 1, "shown neither");
+    assert_eq!(saved_in(""), 0, "built without processors yet");
+}
+
 /// How a stream this vmm answers (Console, Changes) ends when the vmm stops:
 /// finished when it holds no machine or one that stopped; cut, unavailable,
 /// when it lets go of a machine that runs on (a move, a hibernation, the

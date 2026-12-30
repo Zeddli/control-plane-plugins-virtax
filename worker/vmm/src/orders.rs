@@ -147,13 +147,15 @@ fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
         && !built.shown.is_empty()
     {
         built.msrs = msrs;
-        if built
-            .shown
-            .parse::<crate::vm::arch::Shown>()
-            .is_ok_and(|shown| shown.shows_vmx())
+        let shown = built.shown.parse::<crate::vm::arch::Shown>().ok();
+        if shown
+            .as_ref()
+            .is_some_and(crate::vm::arch::Shown::shows_vmx)
         {
             built.vmx = crate::vm::arch::vmx_capabilities();
         }
+        built.saved_in =
+            crate::saved::saved_in(shown.as_ref().is_some_and(crate::vm::arch::Shown::may_nest));
     }
 }
 
@@ -234,6 +236,7 @@ fn as_built(shape: &Shape) -> proto::AsBuilt {
         shown: String::new(),
         msrs: Vec::new(),
         vmx: Vec::new(),
+        saved_in: 0,
     }
 }
 

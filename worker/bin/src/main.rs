@@ -1101,13 +1101,10 @@ async fn serve<C: cluster::Cluster>(
             peers
         }
     };
-    // Read once, now: a coming machine shown VMX whose VMX capabilities are
-    // not this host's is refused before it is held.
-    let peers = peers.vmx(
-        virtax_vmm::vm::arch::vmx_capabilities()
-            .into_iter()
-            .map(|msr| (msr.index, msr.data)),
-    );
+    // A coming machine shown VMX whose VMX capabilities this host's KVM
+    // refuses is refused before it is held: they are tried on a scratch
+    // processor at each Expect.
+    let peers = peers.vmx(virtax_vmm::vm::arch::vmx_taken);
     let showing = peers.showing();
     let workers = {
         let peers_layer = virtax_program::telemetry::grpc::GrpcServerLayer::new(

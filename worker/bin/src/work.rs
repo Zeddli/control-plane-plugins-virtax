@@ -13751,6 +13751,23 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     expected => break expected,
                 }
             };
+            // A worker whose vmm reads the saved state only up to an older
+            // version than this machine's may be saved in would refuse it
+            // at the restore, after it was held still: it is refused here,
+            // before.
+            let unread = expected.as_ref().ok().and_then(|answer| {
+                crate::peers::newer_than_read(
+                    built.as_ref().map_or(0, |built| built.saved_in),
+                    answer.get_ref().reads,
+                )
+            });
+            if let Some(why) = unread {
+                self.never_runs_on(to, &why);
+                let why = format!("{to} can never run the machine: {why}");
+                tracing::warn!(%id, %to, "the move is called off before the machine is held still: {why}");
+                self.stay(id, wanted, to, &why, None).await;
+                return Ok(());
+            }
             if let Ok(answer) = &expected {
                 lock(&self.takes).insert(
                     to.clone(),

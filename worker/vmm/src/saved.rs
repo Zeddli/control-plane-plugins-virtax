@@ -42,6 +42,22 @@ pub fn reads(version: u32) -> bool {
     (WITHOUT_NESTED..=VERSION).contains(&version)
 }
 
+/// The newest version a machine's state may be saved in: [`VERSION`] where
+/// its processors `may_nest` (they may hold the nested state of a hypervisor
+/// it runs itself), and the version before it otherwise.
+pub fn saved_in(may_nest: bool) -> u32 {
+    match may_nest {
+        true => VERSION,
+        false => WITHOUT_NESTED,
+    }
+}
+
+/// The newest version of the saved state a worker reads, from what it said:
+/// a worker that said nothing reads the first version alone.
+pub fn read_up_to(said: u32) -> u32 {
+    said.max(WITHOUT_NESTED)
+}
+
 pub fn encode(state: &State) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(MAGIC.len() + 4 + state.encoded_len());
     bytes.extend_from_slice(MAGIC);

@@ -434,7 +434,7 @@ pub(super) async fn hand_over_shaped(
         None => peers,
     };
     let peers = match super::shown::vmx_for(name) {
-        Some(here) => peers.vmx(here),
+        Some(here) => peers.vmx(super::shown::taken_as_kvm(here)),
         None => peers,
     };
     let peer_serving = {
@@ -1102,6 +1102,7 @@ async fn the_worker_a_machine_moves_to_is_told_how_its_vmm_here_has_it_built() {
         shown: "leaf 0x7.0 Ebx 0x1".into(),
         msrs: vec![0x10, 0x1db],
         vmx: Vec::new(),
+        saved_in: 0,
     };
     let Handed {
         expected, shows, ..

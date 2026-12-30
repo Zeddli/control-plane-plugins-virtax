@@ -153,12 +153,21 @@ pub struct Peers {
     /// coming machine's state carries are not compared, and its restore
     /// decides.
     msrs: Option<Arc<std::collections::BTreeSet<u32>>>,
-    /// The VMX capabilities this host gives a machine, by value; none where
-    /// it gives no VMX. A coming machine shown VMX whose own differ is
-    /// refused before it is held: the nested state its processors may hold
-    /// would not be taken here.
-    vmx: Option<Arc<std::collections::BTreeMap<u32, u64>>>,
+    /// Whether this host's KVM takes a coming machine's VMX capabilities,
+    /// and why not: a machine shown VMX whose own it refuses could not have
+    /// its MSRs set back here, and is refused before it is held. Not asked
+    /// where not known.
+    vmx: Option<VmxTaken>,
+    /// The newest version of a machine's saved state this worker's vmm
+    /// reads, said in the answer to an Expect: the worker a machine would
+    /// move from refuses the move before it holds the machine still where
+    /// its state may be saved in a newer one.
+    reads: u32,
 }
+
+/// Whether a host's KVM takes VMX capabilities a coming machine was given,
+/// and why not.
+type VmxTaken = Arc<dyn Fn(&[virtax_vmm::proto::saved::Msr]) -> Result<(), String> + Send + Sync>;
 
 pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {
     let (asking, asked) = mpsc::channel(16);
@@ -169,6 +178,7 @@ pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {
             processors: None,
             msrs: None,
             vmx: None,
+            reads: virtax_vmm::saved::VERSION,
         },
         asked,
     )
@@ -229,6 +239,24 @@ const PIECE: usize = 1 << 20;
 /// The name under which a refusal from [`Peers::runs_here`] carries its
 /// machine and why.
 pub const CANNOT_RUN_HERE: &str = "virtax.worker.CannotRunHere";
+
+/// Why a machine whose state may be saved in version `saved_in` (as its
+/// vmm said; 0 where it did not) cannot be taken by a worker whose vmm reads
+/// up to version `reads` (0 where it did not say): its processors may hold
+/// the nested state of a hypervisor it runs itself, which that vmm would
+/// refuse at the restore, after the machine was held still. None where it
+/// can.
+pub(crate) fn newer_than_read(saved_in: u32, reads: u32) -> Option<String> {
+    let (saved_in, reads) = (
+        virtax_vmm::saved::read_up_to(saved_in),
+        virtax_vmm::saved::read_up_to(reads),
+    );
+    (saved_in > reads).then(|| {
+        format!(
+            "its vmm reads a machine's saved state only up to version {reads}, and this machine's may be saved in version {saved_in}: it is shown VMX or SVM, and its processors may hold a hypervisor it runs itself, which a vmm reading only version {reads} does not take"
+        )
+    })
+}
 
 fn cannot_run_here(machine: &str, why: String) -> Status {
     virtax_program::failure(
@@ -338,47 +366,26 @@ impl Peers {
     }
 
     /// These peers, who refuse a coming machine shown VMX whose VMX
-    /// capabilities are not `here`'s.
+    /// capabilities `taken` refuses.
     #[must_use]
-    pub fn vmx(self, here: impl IntoIterator<Item = (u32, u64)>) -> Self {
+    pub fn vmx(
+        self,
+        taken: impl Fn(&[virtax_vmm::proto::saved::Msr]) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            vmx: Some(Arc::new(here.into_iter().collect())),
+            vmx: Some(Arc::new(taken)),
             ..self
         }
     }
 
     /// Why a machine built as `built`, shown VMX where it runs, cannot be
-    /// had back here with a hypervisor it runs itself: its VMX capabilities
-    /// are not this host's, against which KVM checks the nested state its
-    /// processors may hold. None when they agree, when the machine is not
-    /// shown VMX, or when either side does not say.
-    fn vmx_differs(&self, built: &virtax_vmm::AsBuilt) -> Option<String> {
-        let here = self.vmx.as_ref()?;
-        if built.vmx.is_empty() {
-            return None;
-        }
-        if here.is_empty() {
-            return Some(String::from("this host gives its machines no VMX"));
-        }
-        let mut differing: Vec<String> = built
-            .vmx
-            .iter()
-            .filter(|msr| here.get(&msr.index) != Some(&msr.data))
-            .map(|msr| format!("{:#x}", msr.index))
-            .collect();
-        let carried: std::collections::BTreeSet<u32> =
-            built.vmx.iter().map(|msr| msr.index).collect();
-        differing.extend(
-            here.keys()
-                .filter(|index| !carried.contains(index))
-                .map(|index| format!("{index:#x}")),
-        );
-        (!differing.is_empty()).then(|| {
-            format!(
-                "the VMX capabilities it was given differ from this host's ({}), so a hypervisor it runs itself could not be had back here",
-                differing.join(", ")
-            )
-        })
+    /// restored here: this host's KVM does not take the VMX capabilities it
+    /// was given, which its MSRs carry and its restore sets back. None where
+    /// it takes them (they ask no more than it gives), where the machine is
+    /// not shown VMX, or where either side does not say.
+    fn vmx_refused(&self, built: &virtax_vmm::AsBuilt) -> Option<String> {
+        let taken = self.vmx.as_ref()?;
+        taken(&built.vmx).err()
     }
 
     /// Refuses `machine` when this host cannot show it what `built` says it
@@ -396,7 +403,11 @@ impl Peers {
         if let Some(lacking) = self.lacks_msrs(built) {
             tracing::info!(%machine, lacking, "a coming machine's state may carry MSRs this host's KVM does not take: its restore here leaves out those at their reset value and refuses any other");
         }
-        if let Some(why) = self.vmx_differs(built) {
+        if let Some(why) = self.vmx_refused(built) {
+            tracing::warn!(%machine, "a coming machine is refused: {why}");
+            return Err(cannot_run_here(machine, why));
+        }
+        if let Some(why) = newer_than_read(built.saved_in, self.reads) {
             tracing::warn!(%machine, "a coming machine is refused: {why}");
             return Err(cannot_run_here(machine, why));
         }
@@ -515,6 +526,7 @@ impl Workers for Peers {
             expecting: machine,
             runs: true,
             parts: true,
+            reads: self.reads,
         }))
     }
 

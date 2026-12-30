@@ -184,12 +184,17 @@ impl crate::proto::workers_server::Workers for TakesPages {
                 expecting: request.into_inner().machine,
                 runs: true,
                 parts: true,
+                reads: virtax_vmm::saved::VERSION,
             }));
         }
         let mut answer = self.0.expect(request).await?;
         if older {
             answer.get_mut().runs = false;
             answer.get_mut().parts = false;
+        }
+        // A worker of a build before says nothing of the versions it reads.
+        if machine.contains("reads-unsaid") {
+            answer.get_mut().reads = 0;
         }
         Ok(answer)
     }
