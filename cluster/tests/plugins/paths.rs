@@ -36,6 +36,18 @@ impl Came {
         last.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
+    /// The first bytes of the digest after each change, to be held against
+    /// those of another computer.
+    pub fn marks(&self) -> impl Iterator<Item = String> {
+        let short = |digest: &[u8; 32]| {
+            digest[..4]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        self.0.iter().map(short)
+    }
+
     /// The first change after which this node and `other` differ.
     pub fn parts_from(&self, other: &Self) -> Option<usize> {
         self.0
