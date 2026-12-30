@@ -14,11 +14,20 @@ use netlink_packet_route::link::{
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteScope, RouteType,
 };
+use netlink_packet_route::tc::{TcAttribute, TcHandle, TcMessage};
 use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 use netlink_sys::protocols::NETLINK_ROUTE;
 use netlink_sys::{Socket, SocketAddr};
 
 use crate::Error;
+
+#[cfg(test)]
+thread_local! {
+    /// The errno this thread's puts of noqueue at a device's root are refused
+    /// with, standing in for a kernel that refuses them; none for the kernel's
+    /// own answer.
+    pub(crate) static REFUSES_ROOT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
 
 // The routing protocol number virtax's own routes carry, so that only they are read back and removed;
 // iproute2's rt_protos gives it no name.
@@ -397,6 +406,28 @@ impl Netlink {
             || format!("setting {change:?} on device {index}"),
             RouteNetlinkMessage::SetLink(link),
             0,
+        )
+    }
+
+    /// Puts noqueue at the root of device `index`, in place of whatever
+    /// the kernel gave it: a frame for the device goes straight to its
+    /// driver, and no queue discipline of the kernel's holds memory for it.
+    pub(crate) fn no_queue(&mut self, index: u32) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Some(code) = REFUSES_ROOT.get() {
+            return Err(Error::Netlink {
+                action: format!("putting noqueue at the root of device {index}"),
+                source: io::Error::from_raw_os_error(code),
+            });
+        }
+        let mut root = TcMessage::with_index(i32::try_from(index).unwrap_or(i32::MAX));
+        root.header.parent = TcHandle::ROOT;
+        root.attributes
+            .push(TcAttribute::Kind("noqueue".to_owned()));
+        self.ack(
+            || format!("putting noqueue at the root of device {index}"),
+            RouteNetlinkMessage::NewQueueDiscipline(root),
+            NLM_F_CREATE | NLM_F_REPLACE,
         )
     }
 
