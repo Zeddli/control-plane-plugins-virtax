@@ -1298,6 +1298,9 @@ struct Shared<C, P> {
     /// switch is agreed is never started from its disks for want of what was
     /// sent, which a restart loses.
     arriving: Mutex<BTreeSet<MachineId>>,
+    /// When the taps of each machine that moved here get back the length a
+    /// tap has ([`settling`]).
+    settling: Mutex<settling::Settling>,
     /// The points asked of a run of a machine here that ended before this
     /// worker saw it end, its process gone as after this worker started
     /// again: a capture is of the run it was asked of, so none of them is
@@ -3527,39 +3530,6 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         lock(&self.expecting).contains_key(id) || lock(&self.arriving).contains(id)
     }
 
-    /// Once a machine that moved here runs, gives its taps back the length a
-    /// tap has ([`redirect::COMING_QUEUE`] is for its way only), after
-    /// [`redirect::SETTLED`]: by then its vmm has read what waited for it, which a
-    /// shorter ring would drop. Not if it is on its way here again by then.
-    fn settle_taps_later(self: &Arc<Self>, id: &MachineId) {
-        let Some(network) = self.parts.network.clone() else {
-            return;
-        };
-        let shared = Arc::clone(self);
-        let id = id.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(redirect::SETTLED).await;
-            if shared.is_coming(&id) {
-                return;
-            }
-            let taps = lock(&shared.held)
-                .0
-                .get(&id)
-                .map(|held| held.taps.clone())
-                .unwrap_or_default();
-            let mut network = network.lock().expect("the network is not poisoned");
-            for tap in taps {
-                let settled = tap
-                    .parse()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|name| network.settle(&name).map_err(anyhow::Error::from));
-                if let Err(error) = settled {
-                    tracing::warn!(%id, %tap, "the tap of a machine that moved here keeps the length it had on its way: {error:#}");
-                }
-            }
-        });
-    }
-
     /// Keeps `id` as arriving here, or no longer, across restarts.
     fn arriving(&self, id: &MachineId, arriving: bool) {
         let mut kept = lock(&self.arriving);
@@ -4394,6 +4364,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 lives: Mutex::default(),
                 freezes_ordered: Mutex::default(),
                 expecting: Mutex::default(),
+                settling: Mutex::default(),
                 redirected: Mutex::default(),
                 using: Mutex::default(),
                 in_background: Mutex::default(),
@@ -4859,7 +4830,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 }
                 let done = shared.runs_here(&machine).await;
                 if done.is_ok() {
-                    shared.settle_taps_later(&machine);
+                    lock(&shared.settling).ran(&machine, Instant::now());
                 }
                 let _ = ran.send(done.map_err(|error| {
                     let why = format!("{error:#}");
@@ -5444,6 +5415,47 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         self.held = Some((why, told));
     }
 
+    /// Gives the taps of each machine that moved here, whose time has come,
+    /// the length a tap has, once it runs here and nothing works on it
+    /// ([`settling`]).
+    fn settle_taps(&self) {
+        let due = lock(&self.shared.settling).due(Instant::now(), |id| match self.slots.get(id) {
+            None => settling::Found::Gone,
+            Some(slot) if slot.busy.is_some() || self.shared.is_coming(id) => settling::Found::Held,
+            Some(slot) => match slot.running.as_ref() {
+                Some(running) if running.phase == Phase::Running => settling::Found::Runs,
+                Some(_) => settling::Found::Held,
+                None => settling::Found::Gone,
+            },
+        });
+        let Some(network) = self
+            .shared
+            .parts
+            .network
+            .as_ref()
+            .filter(|_| !due.is_empty())
+        else {
+            return;
+        };
+        let mut network = network.lock().expect("the network is not poisoned");
+        for id in due {
+            let taps = lock(&self.shared.held)
+                .0
+                .get(&id)
+                .map(|held| held.taps.clone())
+                .unwrap_or_default();
+            for tap in taps {
+                let settled = tap
+                    .parse()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|name| network.settle(&name).map_err(anyhow::Error::from));
+                if let Err(error) = settled {
+                    tracing::warn!(%id, %tap, "the tap of a machine that moved here keeps the length it had on its way: {error:#}");
+                }
+            }
+        }
+    }
+
     async fn reap(&mut self) {
         for (id, slot) in &mut self.slots {
             if !slot
@@ -5826,6 +5838,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 );
             }
         }
+        self.settle_taps();
         self.shared
             .in_the_background(Background::SweepLeftOver, Shared::sweep_left_over);
         self.shared.forget_attempts();
@@ -10011,6 +10024,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         anyhow!("net {} of {id} names no routed network", net.name)
                     })?;
                     tap_indexes.insert(tap.clone(), network.tap(&name, scope, address)?);
+                    lock(&self.settling).coming(id);
                     network.lengthen(&name, redirect::COMING_QUEUE)?;
                     nets.push((tap, address, scope));
                 }
@@ -15835,6 +15849,7 @@ mod left_over;
 mod module_calls;
 mod redirect;
 pub mod runs;
+mod settling;
 mod stopping;
 mod straight;
 mod switch;
