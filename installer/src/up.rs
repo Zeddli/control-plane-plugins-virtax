@@ -2403,7 +2403,7 @@ pub(crate) fn shown(bytes: u64) -> String {
     match bytes < GIB {
         true => format!("{} MiB", bytes / MIB),
         false => {
-            let tenths = (bytes * 10 + GIB / 2) / GIB;
+            let tenths = (u128::from(bytes) * 10 + u128::from(GIB / 2)) / u128::from(GIB);
             match tenths % 10 {
                 0 => format!("{} GiB", tenths / 10),
                 tenth => format!("{}.{tenth} GiB", tenths / 10),

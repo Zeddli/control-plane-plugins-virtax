@@ -154,34 +154,59 @@ pub(crate) fn disk_judged(
     }
     // The pool files on the layers' file system are judged together, by what
     // they may all still grow by; where they take the kept room already, the
-    // put_away file would only say that room again.
+    // same line says what the put_away file there takes beside them, and it
+    // is not said again in the put_away file's own.
     let growing: Vec<&PoolLook> = look
         .pools
         .iter()
         .filter(|pool| pool.same && pool.grows > 0)
         .collect();
-    let grows: u64 = growing.iter().map(|pool| pool.grows).sum();
-    let left = look.free.saturating_sub(grows);
-    if left >= kept {
+    let grows = growing
+        .iter()
+        .map(|pool| pool.grows)
+        .fold(0, u64::saturating_add);
+    if look.free.saturating_sub(grows) >= kept {
         return (None, away_said(worker, look, kept).into_iter().collect());
     }
-    let said = match growing.as_slice() {
+    let pools = match growing.as_slice() {
         [pool] => format!(
-            "worker '{worker}''s pool file {}, on the same file system as its layers, may still grow by {}, which would leave {} of the {} the worker keeps free: once it has grown, its machines' writes wait for room",
+            "worker '{worker}''s pool file {}, on the same file system as its layers, may still grow by {}",
             pool.file,
-            shown(grows),
-            shown_under(left, kept),
-            shown(kept)
+            shown(grows)
         ),
         pools => format!(
-            "worker '{worker}''s pool files {}, on the same file system as its layers, may still grow by {} together, which would leave {} of the {} the worker keeps free: once they have grown, its machines' writes wait for room",
+            "worker '{worker}''s pool files {}, on the same file system as its layers, may still grow by {} together",
             named(pools),
-            shown(grows),
-            shown_under(left, kept),
-            shown(kept)
+            shown(grows)
         ),
     };
-    (None, vec![said])
+    let beside = look
+        .away
+        .as_ref()
+        .filter(|away| away.same && away.grows > 0);
+    let left = look
+        .free
+        .saturating_sub(grows)
+        .saturating_sub(beside.map_or(0, |away| away.grows));
+    let away = beside.map_or(String::new(), |away| {
+        format!(
+            ", and the put_away file {} may take {} more",
+            away.file,
+            shown(away.grows)
+        )
+    });
+    let grown = match (growing.as_slice(), beside) {
+        ([_], None) => "it has",
+        _ => "they have",
+    };
+    (
+        None,
+        vec![format!(
+            "{pools}{away}, which would leave {} of the {} the worker keeps free: once {grown} grown, its machines' writes wait for room",
+            shown_under(left, kept),
+            shown(kept)
+        )],
+    )
 }
 
 /// The files of `pools`, as a sentence names them: "a, b and c".
@@ -213,12 +238,12 @@ fn away_said(worker: &str, look: &DiskLook, kept: u64) -> Option<String> {
         .away
         .as_ref()
         .filter(|away| away.same && away.grows > 0)?;
-    let pools: u64 = look
+    let pools = look
         .pools
         .iter()
         .filter(|pool| pool.same)
         .map(|pool| pool.grows)
-        .sum();
+        .fold(0, u64::saturating_add);
     let left = look.free.saturating_sub(pools).saturating_sub(away.grows);
     if left < kept {
         return Some(format!(
