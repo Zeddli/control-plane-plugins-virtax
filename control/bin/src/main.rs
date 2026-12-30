@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -84,6 +85,12 @@ use virtax_control_api::zone::zone_server::ZoneServer;
 struct Flags {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
+    /// Have every plugin off from this log position on. For when one change
+    /// that asks a plugin stops every node, and each says so with this
+    /// position: all nodes are then started with it, and go on without
+    /// plugins, which can be turned on again one by one.
+    #[arg(long, value_name = "POSITION")]
+    plugins_off_from: Option<NonZeroU64>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -189,7 +196,8 @@ async fn main() -> ExitCode {
             }
         }
         None => match Configuration::load(&config) {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                loaded.common.plugins_off_from = flags.plugins_off_from;
                 let telemetry = match virtax_program::telemetry::init(
                     virtax_program::telemetry::Service::Control,
                     Some(loaded.own.name.as_str()),

@@ -171,6 +171,7 @@ async fn machine(
                 ..Default::default()
             })),
         }),
+        caller: None,
         trace: None,
     })
     .await
@@ -911,6 +912,7 @@ async fn every_operation_that_takes_a_name_or_blocks_of_addresses_refuses_what_i
                     ..Default::default()
                 })),
             }),
+            caller: None,
             trace: None,
         })
         .await
@@ -2520,6 +2522,7 @@ async fn ready_disk(
                 ..Default::default()
             })),
         }),
+        caller: None,
         trace: None,
     })
     .await
@@ -2667,6 +2670,7 @@ async fn networks_ranges_ports_and_gateways_are_answered_from_the_state_held() {
         );
         up.propose(ProposeRequest {
             from: "ctl-0".to_owned(),
+            caller: None,
             trace: None,
             change: Some(Change {
                 change: Some(change::Change::HoldAddresses(

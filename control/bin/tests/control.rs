@@ -97,6 +97,7 @@ async fn report(
                 ..Default::default()
             })),
         }),
+        caller: None,
         trace: None,
     })
     .await

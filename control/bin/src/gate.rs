@@ -34,6 +34,20 @@ pub struct Caller {
     pub with: With,
 }
 
+impl Caller {
+    /// Who asks for the changes of a call, as the log names them: a session
+    /// is what somebody signed in with, and is named by nothing.
+    fn asks(&self) -> virtax_cluster::proto::Caller {
+        virtax_cluster::proto::Caller {
+            person: self.person.clone(),
+            key: match &self.with {
+                With::Key(key) => key.clone(),
+                With::Session(_) => String::new(),
+            },
+        }
+    }
+}
+
 pub fn hash(proof: &str) -> Vec<u8> {
     Sha256::digest(proof.as_bytes()).to_vec()
 }
@@ -154,6 +168,7 @@ where
             .filter(|proof| !proof.is_empty())
             .map(str::to_owned);
         let found = caller(&(self.gate.state)(), proof.as_deref());
+        let asks = found.as_ref().map(Caller::asks);
         match found {
             Some(caller) => {
                 request.extensions_mut().insert(caller);
@@ -177,7 +192,11 @@ where
         }
         let mut inner = self.inner.clone();
         std::mem::swap(&mut inner, &mut self.inner);
-        Box::pin(inner.call(request))
+        let work = inner.call(request);
+        match asks {
+            Some(asks) => Box::pin(virtax_cluster::asked::by(asks, work)),
+            None => Box::pin(work),
+        }
     }
 }
 
@@ -200,6 +219,57 @@ mod tests {
                 Arc::new(state)
             }),
         }
+    }
+
+    /// Whoever signed in is who asks for what the call comes to change, and
+    /// an open call that proves nothing is nobody's.
+    #[tokio::test]
+    async fn the_changes_of_a_call_are_its_caller_s() {
+        const OPEN: &str = "/virtax.control.access.Access/Begin";
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let saw = Arc::clone(&seen);
+        let inner = tower::service_fn(move |_: http::Request<tonic::body::Body>| {
+            let saw = Arc::clone(&saw);
+            async move {
+                // As a handler does that waits before it proposes.
+                tokio::task::yield_now().await;
+                saw.lock().unwrap().push(virtax_cluster::asked::caller());
+                Ok::<_, std::convert::Infallible>(http::Response::new(tonic::body::Body::empty()))
+            }
+        });
+        let mut state = keyed(&[("key-b", "bea", None)]);
+        let Ok(_) = state.put::<Sessions>(KeptSession {
+            hash: hash("signed-in"),
+            person: Some(virtax_cluster::proto::Person {
+                id: String::from("ann"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let state = Arc::new(state);
+        let gate = Gate {
+            state: Arc::new(move || Arc::clone(&state)),
+        };
+        let mut gated = gate.layer(inner);
+        for proof in [Some("shared"), Some("signed-in"), None] {
+            let mut request = http::Request::builder().uri(OPEN);
+            if let Some(proof) = proof {
+                request = request.header("authorization", format!("Bearer {proof}"));
+            }
+            let request = request.body(tonic::body::Body::empty()).unwrap();
+            let _ = gated.call(request).await;
+        }
+        let by = |person: &str, key: &str| {
+            Some(virtax_cluster::proto::Caller {
+                person: String::from(person),
+                key: String::from(key),
+            })
+        };
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [by("bea", "key-b"), by("ann", ""), None]
+        );
+        assert_eq!(virtax_cluster::asked::caller(), None, "and no longer");
     }
 
     async fn trusted(path: &str, proof: Option<&str>) -> Option<bool> {

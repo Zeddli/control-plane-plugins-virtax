@@ -120,6 +120,7 @@ async fn a_disk_is_pinned_and_unpinned_through_the_api_and_refused_as_the_spec_s
                     ..Default::default()
                 })),
             }),
+            caller: None,
             trace: None,
         })
         .await

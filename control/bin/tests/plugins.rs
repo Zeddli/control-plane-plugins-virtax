@@ -1,28 +1,35 @@
 //! What a plugin decides holds in the whole cluster, however many ask at once
-//! and through whichever control node: three real control nodes, a worker
-//! stood in for, and the plugin `quota`, installed as an operator installs it.
+//! and through whichever control node, and what one adds up is right whichever
+//! of them is killed meanwhile: three real control nodes, a worker stood in
+//! for, and the plugins `quota` and `meter`, installed as an operator installs
+//! them.
 
 mod common;
+#[path = "../../../cluster/tests/plugins/metered.rs"]
+mod metered;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lockstep_built::{NEAR, QUOTA};
+use lockstep_built::{METER, NEAR, QUOTA};
 use prost::Message;
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Response, Status};
+use virtax_cluster::apply::apply_to;
 use virtax_cluster::proto::nodes_client::NodesClient;
 use virtax_cluster::proto::{
     Change, Learner, PluginRefused, ProposeRequest, ReadyDisk, Reported, Usage, UsageRequest,
     Worker, change, learner, reported,
 };
-use virtax_cluster::{configuration::NodeKey, ports, proof::NodeProof};
+use virtax_cluster::state::{Plugins as KeptPlugins, State};
+use virtax_cluster::{asked, configuration::NodeKey, ports, proof::NodeProof, raft};
 use virtax_control_api::cluster::cluster_client::ClusterClient;
 use virtax_control_api::disk::disk_client::DiskClient;
 use virtax_control_api::machine::machine_client::MachineClient;
@@ -84,7 +91,11 @@ struct Node(Child);
 
 impl Node {
     fn start(config: &Path) -> Self {
-        let log = std::fs::File::create(config.with_extension("log")).expect("a log file");
+        let log = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(config.with_extension("log"))
+            .expect("a log file");
         Self(
             Command::new(env!("CARGO_BIN_EXE_virtax-control"))
                 .arg("--config")
@@ -129,8 +140,8 @@ async fn until<T, F: Future<Output = Option<T>>>(what: &str, mut look: impl FnMu
 }
 
 /// What `ask` is answered in the end: while nobody leads, or nobody can say
-/// what came of it, as happens on a computer that is busy, it asks again, as a
-/// client does.
+/// what came of it, as happens on a computer that is busy, and while the node
+/// is not there, it asks again, as a client does.
 async fn answered<T, F>(mut ask: impl FnMut() -> F) -> Result<T, Status>
 where
     F: Future<Output = Result<Response<T>, Status>>,
@@ -140,6 +151,8 @@ where
         async move {
             match asked.await {
                 Err(status) if status.code() == Code::Unavailable => None,
+                // No node said this: the connection to it broke.
+                Err(status) if std::error::Error::source(&status).is_some() => None,
                 answered => Some(answered.map(Response::into_inner)),
             }
         }
@@ -160,8 +173,10 @@ macro_rules! ask {
 
 /// Three control nodes, and a worker large enough for all the test makes.
 struct Cluster {
-    _nodes: Vec<Node>,
-    _directory: tempfile::TempDir,
+    /// None for one that was killed and not started again.
+    nodes: Mutex<Vec<Option<Node>>>,
+    configs: Vec<PathBuf>,
+    directory: tempfile::TempDir,
     apis: Vec<Channel>,
     up: Vec<Up>,
     proof: Proof,
@@ -177,7 +192,8 @@ impl Cluster {
         let configs: Vec<PathBuf> = (0..addresses.len())
             .map(|at| configure(directory.path(), &addresses, at))
             .collect();
-        let nodes = configs.iter().map(|config| Node::start(config)).collect();
+        let nodes = configs.iter().map(|config| Some(Node::start(config)));
+        let nodes = Mutex::new(nodes.collect());
         let key: NodeKey = toml::Value::String(String::from("node-key"))
             .try_into()
             .expect("a key");
@@ -202,8 +218,9 @@ impl Cluster {
             .await;
         }
         let cluster = Arc::new(Self {
-            _nodes: nodes,
-            _directory: directory,
+            nodes,
+            configs,
+            directory,
             apis,
             up,
             proof,
@@ -264,15 +281,80 @@ impl Cluster {
     /// Installs quota with these settings through the node `through`, once
     /// the cluster's nodes have all said that they can run plugins.
     async fn has_quota(&self, through: usize, settings: HashMap<String, String>) {
+        self.has(through, QUOTA, settings).await;
+    }
+
+    async fn has(&self, through: usize, module: &[u8], settings: HashMap<String, String>) {
         let request = plugin::InstallRequest {
             layer: String::from("control"),
-            module: QUOTA.to_vec(),
+            module: module.to_vec(),
             config: settings,
             ..Default::default()
         };
         ask!(self.plugins(through), install, request)
             .await
-            .expect("quota is installed");
+            .expect("the plugin is installed");
+    }
+
+    /// Calls `call` of `plugin` through the node `through`, and gives the
+    /// rows of the answer.
+    async fn call(
+        &self,
+        through: usize,
+        (plugin, call): (&str, &str),
+        args: &[(&str, &str)],
+    ) -> Result<Vec<Vec<(String, String)>>, Status> {
+        let request = plugin::CallRequest {
+            plugin: plugin.to_owned(),
+            call: call.to_owned(),
+            args: args
+                .iter()
+                .map(|(name, value)| plugin::Value {
+                    name: String::from(*name),
+                    value: String::from(*value),
+                })
+                .collect(),
+        };
+        let answer = ask!(self.plugins(through), call, request).await?;
+        let rows = answer.rows.into_iter().map(|row| {
+            let values = row.values.into_iter();
+            values.map(|value| (value.name, value.value)).collect()
+        });
+        Ok(rows.collect())
+    }
+
+    /// The control node that leads, as the node `asked` has it, unless that
+    /// is `not`.
+    async fn leader(&self, asked: usize, not: Option<usize>) -> usize {
+        let nodes = ClusterClient::with_interceptor(self.apis[asked].clone(), self.proof.clone());
+        until("a control node leads", || {
+            let mut nodes = nodes.clone();
+            async move {
+                let nodes = nodes.nodes(cluster::NodesRequest {}).await.ok()?;
+                let leader = nodes.into_inner().leader?;
+                let at = leader.strip_prefix("ctl-")?.parse().ok()?;
+                (Some(at) != not).then_some(at)
+            }
+        })
+        .await
+    }
+
+    /// Ends the node's process at once, as a crash would.
+    fn kill(&self, node: usize) {
+        self.nodes.lock().expect("the nodes")[node] = None;
+    }
+
+    fn start_again(&self, node: usize) {
+        self.nodes.lock().expect("the nodes")[node] = Some(Node::start(&self.configs[node]));
+    }
+
+    /// Every change the node's log has, once the node is killed.
+    async fn log_of(&self, node: usize) -> Vec<Change> {
+        self.kill(node);
+        let keep = self.directory.path().join(format!("keep-{node}"));
+        raft::agreed(&keep.join("control"))
+            .await
+            .expect("the log is whole")
     }
 
     /// Tells the leader, whichever node that is, what the worker reports.
@@ -288,6 +370,7 @@ impl Cluster {
                 let request = ProposeRequest {
                     from: String::from("worker-0"),
                     change: Some(change.clone()),
+                    caller: None,
                     trace: None,
                 };
                 if up.clone().propose(request).await.is_ok() {
@@ -447,11 +530,17 @@ fn detail<M: Message + Default>(status: &Status, of: &str) -> Option<M> {
     M::decode(detail.value.as_slice()).ok()
 }
 
-/// What the plugin `quota` refused with: checks that it was that one, and
-/// that it did not fail.
+/// What the plugin `quota` refused a machine with.
 #[track_caller]
 fn refused_by_quota(status: &Status) -> PluginRefused {
     assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
+    said_by_quota(status)
+}
+
+/// What the plugin `quota` refused with: checks that it was that one, and
+/// that it did not fail.
+#[track_caller]
+fn said_by_quota(status: &Status) -> PluginRefused {
     let refused: PluginRefused = detail(status, PLUGIN_REFUSED).expect("a plugin refused it");
     assert_eq!(refused.plugin, "quota");
     assert!(!refused.failed, "{status:?}");
@@ -602,4 +691,212 @@ async fn what_an_operator_changes_about_a_plugin_holds_for_the_next_machine() {
         .await
         .expect_err("it is gone");
     assert_eq!(missing.code(), Code::NotFound);
+}
+
+/// The time now, as the log has it.
+fn now() -> u64 {
+    asked::Envelope::now(None).at
+}
+
+/// What a team's machines ran together, in milliseconds: at least and at most,
+/// by this test's own clock.
+type Ran = [u64; 2];
+
+/// A machine that is up, and between which times it was made.
+struct Made {
+    machine: String,
+    at: Ran,
+}
+
+impl Cluster {
+    async fn comes(&self, through: usize, team: &str, disk: String) -> Made {
+        let before = now();
+        let machine = self.create(through, team, disk).await;
+        Made {
+            machine: machine.expect("a machine"),
+            at: [before, now()],
+        }
+    }
+
+    /// Stops the machine, and gives how long it was to run.
+    async fn goes(&self, through: usize, made: Made) -> Ran {
+        let machines =
+            MachineClient::with_interceptor(self.apis[through].clone(), self.proof.clone());
+        let request = machine::StopRequest {
+            machine: made.machine,
+            ..Default::default()
+        };
+        let before = now();
+        ask!(machines, stop, request).await.expect("it is stopped");
+        let [first, last] = made.at;
+        [before.saturating_sub(last), now() - first]
+    }
+
+    /// What the meter says each team used, as the node `through` has it:
+    /// mebibytes and processors, times milliseconds.
+    async fn used(&self, through: usize) -> BTreeMap<String, metered::Amount> {
+        let rows = self
+            .call(through, ("meter", "usage"), &[("exact", "yes")])
+            .await
+            .expect("the meter answers");
+        rows.into_iter()
+            .map(|row| match &row[..] {
+                [(_, team), (mib_ms, memory), (cpu_ms, cpus)] => {
+                    assert_eq!([mib_ms, cpu_ms], ["mib_ms", "cpu_ms"]);
+                    let used = [memory, cpus].map(|used| used.parse().expect("a whole number"));
+                    (team.clone(), used)
+                }
+                _ => panic!("{row:?}"),
+            })
+            .collect()
+    }
+}
+
+/// Adds up how long the machines of a team ran.
+fn together(ran: impl IntoIterator<Item = Ran>) -> Ran {
+    ran.into_iter()
+        .fold([0, 0], |[least, most], [at_least, at_most]| {
+            [least + at_least, most + at_most]
+        })
+}
+
+/// Machines come and go, and a leader is killed twice meanwhile: no time is
+/// lost by it and none counted twice. What the meter says of each team is the
+/// same on every node, lies within what this test's own clock allows, and is
+/// what a count of each node's log comes to.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_teams_use_is_counted_once_though_leaders_are_killed() {
+    let cluster = Cluster::started().await;
+    cluster.has(1, METER, HashMap::new()).await;
+    let two = HashMap::from([(String::from("team.steady.machines"), String::from("2"))]);
+    cluster.has_quota(2, two).await;
+    let mut disks = cluster.disks(2 + 3 * 40).await;
+
+    // Two machines are there all along.
+    let mut steady = Vec::new();
+    for through in 0..2 {
+        let disk = disks.pop().expect("a disk is left");
+        steady.push(cluster.comes(through, "steady", disk).await);
+    }
+    // Three clients, each through a node of its own, make and stop others.
+    let over = Arc::new(AtomicBool::new(false));
+    let mut clients = JoinSet::new();
+    for through in 0..usize::from(NODES) {
+        let mut disks = disks.split_off(disks.len() - 40);
+        let (cluster, over) = (Arc::clone(&cluster), Arc::clone(&over));
+        clients.spawn(async move {
+            let (mut up, mut ran) = (VecDeque::new(), Vec::new());
+            loop {
+                let disk = match over.load(Ordering::Relaxed) || up.len() == 3 {
+                    true => None,
+                    false => disks.pop(),
+                };
+                if let Some(disk) = disk {
+                    up.push_back(cluster.comes(through, "busy", disk).await);
+                } else if let Some(first) = up.pop_front() {
+                    ran.push(cluster.goes(through, first).await);
+                } else {
+                    return ran;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        });
+    }
+    for asked in 0..2 {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let leads = cluster.leader(asked, None).await;
+        let killed = Instant::now();
+        cluster.kill(leads);
+        let then = cluster.leader((leads + 1) % 3, Some(leads)).await;
+        println!(
+            "ctl-{leads} killed, ctl-{then} leads after {:?}",
+            killed.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        cluster.start_again(leads);
+    }
+    over.store(true, Ordering::Relaxed);
+    let busy: Vec<Ran> = clients.join_all().await.into_iter().flatten().collect();
+    println!("{} machines came and went", busy.len());
+
+    // What quota says is of the cluster as the node has it.
+    for through in 0..usize::from(NODES) {
+        until("the node has the two that are left", || async {
+            let usage = cluster.call(through, ("quota", "usage"), &[]).await;
+            let row = |(name, value): (&str, &str)| (name.to_owned(), value.to_owned());
+            let steady = [
+                ("team", "steady"),
+                ("machines", "2"),
+                ("most_machines", "2"),
+                ("cpus", "2"),
+                ("most_cpus", ""),
+                ("memory", "2 GiB"),
+                ("most_memory", ""),
+            ];
+            (usage.expect("quota answers") == [steady.map(row)]).then_some(())
+        })
+        .await;
+    }
+    let wrong = cluster.call(0, ("quota", "usage"), &[("tema", "steady")]);
+    let wrong = wrong.await.expect_err("no such argument");
+    assert_eq!(wrong.code(), Code::InvalidArgument, "{wrong:?}");
+    let why = "there is no argument tema: it takes team";
+    assert_eq!(said_by_quota(&wrong).why, why);
+
+    let mut ran = Vec::new();
+    for made in steady {
+        ran.push(cluster.goes(0, made).await);
+    }
+    let leads = cluster.leader(0, None).await;
+    let used = cluster.used(leads).await;
+    for (team, ran) in [("steady", ran), ("busy", busy)] {
+        let [least, most] = together(ran);
+        let [memory, cpus] = used[team];
+        println!("{team}: at least {least}, {cpus} by the meter, at most {most}");
+        assert!((u128::from(least)..=u128::from(most)).contains(&cpus));
+        assert_eq!(memory, cpus * 1024, "each has a processor and a GiB");
+    }
+    for through in 0..usize::from(NODES) {
+        until("the node says the same", || async {
+            (cluster.used(through).await == used).then_some(())
+        })
+        .await;
+    }
+
+    // A command is a change, and any node takes it.
+    let follows = (leads + 1) % 3;
+    let forgets = cluster.call(follows, ("meter", "forget"), &[("before", "2100-01-01")]);
+    let forgot = forgets.await.expect("the meter forgets");
+    let [(deleted, days), (more, no)] = &forgot[0][..] else {
+        panic!("{forgot:?}");
+    };
+    assert_eq!([&**deleted, more, no], ["deleted", "more", "no"]);
+    // A row for each team, or two of them past midnight.
+    assert!(["2", "3", "4"].contains(&&**days), "{days}");
+    for through in 0..usize::from(NODES) {
+        until("the node has forgotten too", || async {
+            cluster.used(through).await.is_empty().then_some(())
+        })
+        .await;
+    }
+    for node in 0..usize::from(NODES) {
+        let (mut state, mut count) = (State::default(), None);
+        let changes = cluster.log_of(node).await;
+        println!("{} changes in the log of ctl-{node}", changes.len());
+        for change in changes {
+            if let Some(change::Change::CallPlugin(call)) = &asked::itself(&change).change {
+                // What the plugin had written down when it was told to forget.
+                let said = metered::says(&state, &call.plugin, state.plugin_clock());
+                assert_eq!(said, used, "ctl-{node}");
+            }
+            apply_to(&mut state, change);
+            match &mut count {
+                None if state.table::<KeptPlugins>().is_empty() => {}
+                None => count = Some(metered::Count::of(&state)),
+                Some(count) => count.goes_on(&state),
+            }
+        }
+        let count = count.expect("the meter is installed");
+        assert_eq!(count.until(state.plugin_clock()), used, "ctl-{node}");
+    }
 }

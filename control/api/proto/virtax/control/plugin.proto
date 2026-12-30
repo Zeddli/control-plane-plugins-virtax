@@ -21,6 +21,12 @@ service Plugin {
   rpc Enable(EnableRequest) returns (PluginSeen);
   rpc Disable(DisableRequest) returns (PluginSeen);
   rpc Remove(RemoveRequest) returns (RemoveAnswer);
+  // Calls a plugin for something it says it can be called for
+  // (PluginSeen.calls). The node that is asked answers a query from what it
+  // knows of the cluster, and nothing changes. A command is a change that every
+  // node makes in its turn: what the plugin writes down with it is as sure as
+  // the cluster's own state.
+  rpc Call(CallRequest) returns (CallAnswer);
 }
 
 enum Mode {
@@ -42,17 +48,32 @@ message InstallRequest {
   Mode mode = 5;
 }
 
-// How a hook of a plugin does that failed when it was last asked.
+// How a hook of a plugin does that failed when it was last asked, or that
+// missed something.
 message HookSeen {
-  // init, place or admit.
+  // init, place, admit or event.
   string hook = 1;
   // How many times in a row it failed.
   uint32 failures = 2;
   // It failed so often that it is asked no more until the plugin is enabled
   // again.
   bool set_aside = 3;
-  // Why it failed last.
+  // Why it failed last: empty when it never did.
   string last = 4;
+  // How many changes an event hook was not told of, or not to their end. What
+  // the plugin adds up from what it is told lacks them, until it is enabled
+  // again and told so.
+  uint64 missed = 5;
+  // When the first of them was made.
+  google.protobuf.Timestamp missed_since = 6;
+}
+
+// Something a plugin can be called for.
+message CallSeen {
+  string name = 1;
+  // Whether it is a command, and not a query.
+  bool command = 2;
+  string about = 3;
 }
 
 message PluginSeen {
@@ -65,16 +86,17 @@ message PluginSeen {
   string version = 6;
   // The SHA-256 of the module, in hex.
   string digest = 7;
-  // Where the plugin is asked: init, place, admit.
+  // Where the plugin is asked: init, place, admit, event, call.
   repeated string hooks = 8;
   repeated HookSeen health = 9;
-  // When it was installed, where the cluster knows.
+  // When it was installed.
   google.protobuf.Timestamp installed = 10;
   // What it is for, as the module says itself.
   string about = 11;
   // How many rows it keeps, and their bytes.
   uint32 rows = 12;
   uint64 row_bytes = 13;
+  repeated CallSeen calls = 14;
 }
 
 message GetRequest {
@@ -124,6 +146,29 @@ message RemoveRequest {
 
 message RemoveAnswer {
   string removed = 1;
+}
+
+// A text by its name.
+message Value {
+  string name = 1;
+  string value = 2;
+}
+
+message CallRequest {
+  string plugin = 1;
+  // The name of the call.
+  string call = 2;
+  // At most 64, each with another name.
+  repeated Value args = 3;
+}
+
+message Row {
+  // In the order the plugin means them to be shown.
+  repeated Value values = 1;
+}
+
+message CallAnswer {
+  repeated Row rows = 1;
 }
 
 // Plugins do not run in this layer.

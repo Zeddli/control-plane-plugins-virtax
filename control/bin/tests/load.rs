@@ -64,6 +64,7 @@ async fn report(up: &mut Up, what: reported::Reported) {
                 ..Default::default()
             })),
         }),
+        caller: None,
         trace: None,
     })
     .await

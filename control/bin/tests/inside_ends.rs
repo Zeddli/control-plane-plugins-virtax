@@ -253,6 +253,7 @@ async fn reached(last: u8) -> Reached {
                     ..Default::default()
                 })),
             }),
+            caller: None,
             trace: None,
         })
         .await

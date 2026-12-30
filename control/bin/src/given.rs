@@ -321,6 +321,17 @@ impl Given for plugin::ConfigureRequest {
     }
 }
 
+impl Given for plugin::CallRequest {
+    fn given(&self) -> Result<(), Status> {
+        filled(&self.plugin, &of("plugin"))?;
+        filled(&self.call, &of("call"))?;
+        for (index, argument) in self.args.iter().enumerate() {
+            filled(&argument.name, &of("args").at(index).then("name"))?;
+        }
+        Ok(())
+    }
+}
+
 impl Given for machine::CreateRequest {
     fn given(&self) -> Result<(), Status> {
         start(self.start.as_ref(), &of("start"))?;

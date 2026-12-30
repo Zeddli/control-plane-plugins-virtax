@@ -51,6 +51,7 @@ fn agreed(at: u64, change: Change) -> Agreed {
         },
         at: Position(at),
         trace: None,
+        asked: None,
     }
 }
 

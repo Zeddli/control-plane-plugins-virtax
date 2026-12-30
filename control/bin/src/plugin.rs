@@ -4,19 +4,23 @@
 //! that is no plugin, or settings a plugin refuses, never reach the log.
 
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
+use tokio::sync::Semaphore;
 use tonic::{Code, Request, Response, Status};
+use virtax_cluster::asked;
 use virtax_cluster::proto::{
-    ConfigurePlugin, InstallPlugin, KeptPlugin, NoSuchPlugin, PluginHook, PluginMode,
-    PluginSetting, RemovePlugin, Removed, SetPluginMode, UpdatePlugin, UpgradePlugin,
-    change::Change,
+    CallPlugin, ConfigurePlugin, InstallPlugin, KeptPlugin, NoSuchPlugin, PluginAnswer, PluginHook,
+    PluginMode, PluginSetting, PluginValue, RemovePlugin, Removed, SetPluginMode, UpdatePlugin,
+    UpgradePlugin, change::Change,
 };
 use virtax_cluster::state::{Plugins, State};
 use virtax_control_api::plugin::plugin_server::Plugin as Service;
 use virtax_control_api::plugin::{
-    ConfigureRequest, DisableRequest, EnableRequest, GetRequest, HookSeen, InstallRequest,
-    ListAnswer, ListRequest, Mode, NoSuchLayer, PluginSeen, RemoveAnswer, RemoveRequest,
-    UpdateRequest, UpgradeRequest,
+    CallAnswer, CallRequest, CallSeen, ConfigureRequest, DisableRequest, EnableRequest, GetRequest,
+    HookSeen, InstallRequest, ListAnswer, ListRequest, Mode, NoSuchLayer, PluginSeen, RemoveAnswer,
+    RemoveRequest, Row, UpdateRequest, UpgradeRequest, Value,
 };
 use virtax_machine::proto::{Described, Labels, Tags};
 
@@ -84,12 +88,30 @@ pub fn seen(plugin: &KeptPlugin) -> PluginSeen {
                 last: virtax_cluster::apply::failure_of(health.last())
                     .map(|failure| failure.to_string())
                     .unwrap_or_default(),
+                missed: health.missed,
+                missed_since: time(health.missed_since),
             })
             .collect(),
-        installed: None,
+        installed: time(plugin.installed),
         rows: plugin.rows,
         row_bytes: plugin.row_bytes,
+        calls: manifest
+            .calls
+            .into_iter()
+            .map(|call| CallSeen {
+                name: call.name,
+                command: call.command,
+                about: call.about,
+            })
+            .collect(),
     }
+}
+
+/// The log's time as the API gives times: none for one it does not have.
+fn time(at: u64) -> Option<prost_types::Timestamp> {
+    let seconds = i64::try_from(at / 1_000).ok().filter(|_| at > 0)?;
+    let nanos = i32::try_from(at % 1_000).ok()? * 1_000_000;
+    Some(prost_types::Timestamp { seconds, nanos })
 }
 
 const fn hook_name(hook: PluginHook) -> &'static str {
@@ -98,6 +120,8 @@ const fn hook_name(hook: PluginHook) -> &'static str {
         PluginHook::Init => "init",
         PluginHook::Place => "place",
         PluginHook::Admit => "admit",
+        PluginHook::Event => "event",
+        PluginHook::Call => "call",
     }
 }
 
@@ -120,7 +144,8 @@ async fn agreed<A: prost::Message + Default + Send>(
 ) -> Result<A, Status> {
     let state = agrees.state();
     let tried = change.clone();
-    tokio::task::spawn_blocking(move || virtax_cluster::apply::tried(&state, tried))
+    let by = asked::Envelope::now(asked::caller());
+    tokio::task::spawn_blocking(move || virtax_cluster::apply::tried(&state, tried, by))
         .await
         .map_err(|error| Status::internal(error.to_string()))?
         .map_err(failure::of_refusal)?;
@@ -188,6 +213,90 @@ pub(crate) async fn changed<A: prost::Message + Default + Send>(
     let id = found(&state, named)?.id.clone();
     drop(state);
     agreed(agrees, of(id)).await
+}
+
+/// The turns to answer a query, each on a thread of its own.
+static QUERIES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(at_once())));
+
+/// How many queries this node answers at once. Applying what the cluster
+/// agrees comes first, so they leave it processors.
+fn at_once() -> usize {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    (processors / 2).clamp(1, 8)
+}
+
+/// How long whoever calls waits for the answer to a query.
+const QUERY: Duration = Duration::from_secs(2);
+
+/// Calls a plugin. Whether it is asked here, for a query, or by every node at
+/// a place in the log, for a command, is the plugin's to say.
+pub(crate) async fn called(
+    agrees: &impl Agrees,
+    controls: &[String],
+    request: CallRequest,
+) -> Result<CallAnswer, Status> {
+    request.given()?;
+    let state = agrees.state();
+    have_plugins(&state, controls)?;
+    let plugin = found(&state, &request.plugin)?;
+    let mut calls = plugin.manifest.iter().flat_map(|manifest| &manifest.calls);
+    let Some(call) = calls.find(|call| call.name == request.call) else {
+        let none = virtax_cluster::apply::no_such_call(plugin, &request.call);
+        return Err(failure::of_refusal(none));
+    };
+    let command = call.command;
+    let call = CallPlugin {
+        plugin: plugin.id.clone(),
+        call: request.call,
+        args: request
+            .args
+            .into_iter()
+            .map(|Value { name, value }| PluginValue { name, value })
+            .collect(),
+    };
+    let answer: PluginAnswer = match command {
+        // It is not tried here first, as an installation is: what it comes to
+        // is for the plugin to say of the cluster as it is at the command's
+        // place in the log, which may be ahead of this node.
+        true => {
+            drop(state);
+            agrees.propose(Change::CallPlugin(call)).await?
+        }
+        false => queried(state, call).await?,
+    };
+    Ok(CallAnswer {
+        rows: answer
+            .rows
+            .into_iter()
+            .map(|row| Row {
+                values: row
+                    .values
+                    .into_iter()
+                    .map(|PluginValue { name, value }| Value { name, value })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
+/// Answers a query from `state`. The thread that does keeps its place among
+/// the [`QUERIES`] until the plugin is done, whether anybody waits or not: its
+/// fuel ends it.
+async fn queried(state: Arc<State>, call: CallPlugin) -> Result<PluginAnswer, Status> {
+    let by = asked::Envelope::now(asked::caller());
+    let answered = async {
+        let place = Arc::clone(&QUERIES).acquire_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _place = place;
+            virtax_cluster::apply::queried(&state, call, by)
+        })
+        .await
+    };
+    tokio::time::timeout(QUERY, answered)
+        .await
+        .map_err(|_| Status::deadline_exceeded("the plugin did not answer in two seconds"))?
+        .map_err(|error| Status::internal(error.to_string()))?
+        .map_err(failure::of_refusal)
 }
 
 pub(crate) fn listed(state: &State, request: &ListRequest) -> Vec<PluginSeen> {
@@ -308,6 +417,12 @@ impl Service for Api {
                 removed: gone.removed,
             })
         })
+    }
+
+    async fn call(&self, request: Request<CallRequest>) -> Result<Response<CallAnswer>, Status> {
+        called(self, &self.control_names(), request.into_inner())
+            .await
+            .map(Response::new)
     }
 }
 

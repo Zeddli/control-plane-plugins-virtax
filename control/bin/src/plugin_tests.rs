@@ -1,9 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lockstep_built::{NEAR, QUOTA};
+use lockstep_built::{METER, NEAR, QUOTA};
 use serde_json::json;
-use virtax_cluster::proto::{HookHealth, PluginFailure, PluginNotTaken, PluginRefused};
+use virtax_cluster::proto::{
+    HookHealth, NoSuchPluginCall, PluginFailure, PluginIsOff, PluginNotTaken, PluginRefused,
+};
 use virtax_machine::proto::Matching;
 
 use super::*;
@@ -77,11 +79,16 @@ async fn a_plugin_is_shown_with_all_that_is_known_of_it() {
             "tags": [],
             "version": "0.1.0",
             "digest": digest,
-            "hooks": ["init", "admit"],
+            "hooks": ["init", "admit", "call"],
             "health": [],
             "about": "Limits the machines, processors and memory of each team",
             "rows": 0,
             "rowBytes": 0,
+            "calls": [{
+                "name": "usage",
+                "command": false,
+                "about": "What each team has and what it may have, or the one that team names",
+            }],
         })
     );
     // It is found by either.
@@ -266,10 +273,13 @@ fn a_hook_that_failed_is_shown_with_why() {
             failures: 5,
             set_aside: true,
             last: PluginFailure::Fuel.into(),
+            missed: 0,
+            missed_since: 0,
         }],
         mode: PluginMode::On.into(),
         rows: 3,
         row_bytes: 70,
+        installed: 1_798_500_000_250,
         ..Default::default()
     };
     let seen = seen(&plugin);
@@ -280,9 +290,136 @@ fn a_hook_that_failed_is_shown_with_why() {
             failures: 5,
             set_aside: true,
             last: String::from("it used all its fuel"),
+            missed: 0,
+            missed_since: None,
         }]
     );
     assert_eq!((seen.rows, seen.row_bytes), (3, 70));
+    let installed = seen.installed.expect("the log says when");
+    assert_eq!(
+        (installed.seconds, installed.nanos),
+        (1_798_500_000, 250_000_000)
+    );
+}
+
+fn call(call: &str, args: &[(&str, &str)]) -> CallRequest {
+    CallRequest {
+        plugin: String::from("meter"),
+        call: String::from(call),
+        args: args
+            .iter()
+            .map(|(name, value)| given(name, value))
+            .collect(),
+    }
+}
+
+fn given(name: &str, value: &str) -> Value {
+    Value {
+        name: String::from(name),
+        value: String::from(value),
+    }
+}
+
+/// Only a command is a change, which every node does at its place in the log.
+#[tokio::test]
+async fn a_query_is_answered_here_and_a_command_goes_to_the_log() {
+    let node = Lagging::level(cluster());
+    has(&node, install(METER, &[])).await;
+    let proposed = proposals(&node);
+    let usage = called(&node, &[], call("usage", &[("exact", "yes")])).await;
+    assert_eq!(usage.expect("an answer").rows, [], "nothing ran yet");
+    let before = [("before", "2026-12-30")];
+    let forget = called(&node, &[], call("forget", &before)).await;
+    let [forgot] = &forget.expect("an answer").rows[..] else {
+        panic!("one row says what it did");
+    };
+    assert_eq!(forgot.values, [given("deleted", "0"), given("more", "no")]);
+    assert_eq!(proposed.load(Ordering::Relaxed), 1);
+
+    // Either way the plugin says no in its own words.
+    for (asked, why) in [
+        (
+            call("usage", &[("until", "now")]),
+            "there is no argument until: it takes from, to, team and exact",
+        ),
+        (
+            call("forget", &[("before", "today")]),
+            "\"today\" is no day such as 2026-12-30",
+        ),
+    ] {
+        let refused = called(&node, &[], asked).await.expect_err("refused");
+        assert_eq!(refused.code(), Code::InvalidArgument);
+        assert_eq!(
+            refused.message(),
+            format!("the plugin meter refused it: {why}")
+        );
+        let detail: PluginRefused = detail_of(&refused).expect("it says who");
+        assert_eq!((&*detail.why, detail.failed), (why, false));
+    }
+}
+
+#[tokio::test]
+async fn a_call_nothing_can_answer_says_why() {
+    let node = Lagging::level(cluster());
+    has(&node, install(METER, &[])).await;
+    let proposed = proposals(&node);
+    let refused = async |asked| called(&node, &[], asked).await.expect_err("refused");
+
+    let missing = refused(call("usaeg", &[])).await;
+    assert_eq!(missing.code(), Code::NotFound);
+    let detail: NoSuchPluginCall = detail_of(&missing).expect("it says what there is");
+    assert_eq!((&*detail.plugin, &*detail.call), ("meter", "usaeg"));
+    assert_eq!(detail.has, ["usage", "forget"]);
+
+    let elsewhere = CallRequest {
+        plugin: String::from("quota"),
+        ..call("usage", &[])
+    };
+    let missing = refused(elsewhere).await;
+    let detail: NoSuchPlugin = detail_of(&missing).expect("it says which");
+    assert_eq!(detail.plugin, "quota");
+
+    for (empty, field) in [
+        (call("", &[]), "call"),
+        (
+            call("usage", &[("from", "2026-12-30"), ("", "")]),
+            "args[1].name",
+        ),
+    ] {
+        let refused = refused(empty).await;
+        assert_eq!(refused.code(), Code::InvalidArgument);
+        assert!(refused.message().contains(field), "{refused:?}");
+    }
+    assert_eq!(proposed.load(Ordering::Relaxed), 0);
+
+    changed::<KeptPlugin>(&node, &[], "meter", |plugin| {
+        turned(plugin, PluginMode::Off)
+    })
+    .await
+    .expect("it is turned off");
+    for asked in [
+        call("usage", &[]),
+        call("forget", &[("before", "2026-12-30")]),
+    ] {
+        let off = refused(asked).await;
+        assert_eq!(off.code(), Code::FailedPrecondition, "{off:?}");
+        let detail: PluginIsOff = detail_of(&off).expect("it says which");
+        assert_eq!(detail.plugin, "meter");
+    }
+}
+
+/// What nobody waits for any longer goes on until its fuel ends it, and as
+/// many as may run at once keep whoever comes next waiting: then the caller
+/// is told that there is no answer.
+#[tokio::test(start_paused = true)]
+async fn a_query_that_gets_no_turn_ends_in_time() {
+    let node = Lagging::level(cluster());
+    has(&node, install(METER, &[])).await;
+    let all = u32::try_from(at_once()).expect("a few");
+    let taken = QUERIES.acquire_many(all).await;
+    let late = called(&node, &[], call("usage", &[])).await;
+    assert_eq!(late.expect_err("no turn").code(), Code::DeadlineExceeded);
+    drop(taken);
 }
 
 /// While the cluster still applies virtax's own rules, or not all of its
@@ -301,6 +438,9 @@ async fn until_the_rules_have_plugins_a_change_says_what_they_wait_for() {
         })
         .await
         .expect_err("not yet"),
+        called(&node, &controls, call("usage", &[]))
+            .await
+            .expect_err("not yet"),
     ];
     for refused in refusals {
         assert_eq!(refused.code(), Code::Unavailable);

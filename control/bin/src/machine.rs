@@ -249,7 +249,7 @@ fn left_of(
     }
     let mut state = before.clone();
     for agreed in between {
-        let _ = virtax_cluster::apply::apply_to(&mut state, agreed.change.clone());
+        let _ = virtax_cluster::apply::apply_to(&mut state, agreed.logged());
     }
     disks_of(&state, machine)
 }
