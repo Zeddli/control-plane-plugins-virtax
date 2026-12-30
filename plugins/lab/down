@@ -1,0 +1,19 @@
+#!/bin/bash
+# Takes away what plugins/lab/up made: the five machines, their network and
+# the folder.
+#
+# usage: plugins/lab/down LAB
+set -uo pipefail
+lab=$(realpath "${1:?usage: plugins/lab/down LAB}")
+net=172.30.0
+[ -f "$lab/nodes" ] || { echo "$lab is no lab" >&2; exit 2; }
+kill "$(cat "$lab/served.pid")"
+while read -r name _; do
+    kill "$(cat "$lab/$name.pid")"
+    sudo ip link delete "tap-$name"
+done <"$lab/nodes"
+sudo ip link delete lab0
+sudo iptables -t nat -D POSTROUTING -s "$net.0/24" ! -d "$net.0/24" -j MASQUERADE
+sudo iptables -D FORWARD -i lab0 -j ACCEPT
+sudo iptables -D FORWARD -o lab0 -j ACCEPT
+rm -rf "$lab"

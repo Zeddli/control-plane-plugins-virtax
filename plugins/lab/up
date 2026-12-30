@@ -1,0 +1,173 @@
+#!/bin/bash
+# Starts five virtual machines on this computer and installs virtax with
+# plugins on them: three control nodes and two workers. The installer is
+# virtax's own, and does what it does with servers: it comes in over ssh and
+# fetches a release.
+#
+# usage: plugins/lab/up RELEASE LAB
+#   RELEASE   the folder plugins/lab/release made
+#   LAB       a new folder, for all the cluster is made of. The demos are
+#             told of it as LAB=...
+#
+# It wants an Ubuntu with sudo that asks no password, a /dev/kvm that works in
+# a virtual machine too, 14 GiB of memory, 25 GB of disk, and the packages
+# qemu-system-x86, qemu-utils and cloud-image-utils. plugins/lab/down takes
+# all of it away again.
+set -euo pipefail
+
+usage="usage: plugins/lab/up RELEASE LAB"
+release=$(realpath "${1:?$usage}")
+lab=$(realpath -m "${2:?$usage}")
+version=$(ls "$release/releases")
+net=172.30.0
+images=${UBUNTU_IMAGES:-https://cloud-images.ubuntu.com/releases/26.04/release}
+image=ubuntu-26.04-server-cloudimg-amd64.img
+archive=${UBUNTU_ARCHIVE:-http://archive.ubuntu.com/ubuntu/}
+
+# What each machine is: its name, the end of its address, its memory in MiB
+# and its disk. ctl-0 also keeps the disks of all of virtax's machines and
+# serves them to the workers, as a storage server would.
+nodes="ctl-0 10 1536 60G
+ctl-1 11 1024 26G
+ctl-2 12 1024 26G
+worker-0 20 4096 60G
+worker-1 21 4096 60G"
+
+say() { printf '%4ss  %s\n' "$SECONDS" "$*"; }
+
+[ ! -e "$lab" ] || { echo "$lab is there already" >&2; exit 2; }
+mkdir -p "$lab/bin"
+ln -s "$release"/bin/* "$lab/bin/"
+
+say "a network for the five, $net.0/24"
+sudo ip link add lab0 type bridge
+sudo ip address add "$net.1/24" dev lab0
+sudo ip link set lab0 up
+sudo sysctl -qw net.ipv4.ip_forward=1
+sudo iptables -t nat -I POSTROUTING -s "$net.0/24" ! -d "$net.0/24" -j MASQUERADE
+sudo iptables -I FORWARD -i lab0 -j ACCEPT
+sudo iptables -I FORWARD -o lab0 -j ACCEPT
+
+ssh-keygen -q -t ed25519 -N '' -C lab -f "$lab/key"
+cat >"$lab/ssh_config" <<SSH
+Host $net.*
+    User lab
+    IdentityFile $lab/key
+    IdentitiesOnly yes
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    LogLevel ERROR
+SSH
+# The ssh that knows them, which is the one the installer finds first.
+printf '#!/bin/sh\nexec %q -F %q "$@"\n' "$(command -v ssh)" "$lab/ssh_config" >"$lab/bin/ssh"
+chmod +x "$lab/bin/ssh"
+export PATH="$lab/bin:$PATH"
+
+say "Ubuntu's image"
+curl -fsSL --retry 5 -o "$lab/$image" "$images/$image"
+curl -fsSL --retry 5 "$images/SHA256SUMS" | sed -n "s/ \*$image\$/  $image/p" >"$lab/$image.sum"
+(cd "$lab" && sha256sum --check --quiet --strict "$image.sum")
+
+while read -r name number memory disk; do
+    say "$name starts, with $memory MiB"
+    echo "$name $net.$number" >>"$lab/nodes"
+    cat >"$lab/$name.user" <<CLOUD
+#cloud-config
+hostname: $name
+users:
+  - name: lab
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys: ["$(cat "$lab/key.pub")"]
+apt: { primary: [{ arches: [default], uri: "$archive" }] }
+package_update: true
+CLOUD
+    cat >"$lab/$name.network" <<NETWORK
+version: 2
+ethernets:
+  net0:
+    match: { macaddress: "52:54:00:77:00:$number" }
+    set-name: net0
+    addresses: [$net.$number/24]
+    routes: [{ to: default, via: $net.1 }]
+    nameservers: { addresses: [1.1.1.1, 8.8.8.8] }
+NETWORK
+    cloud-localds --network-config="$lab/$name.network" "$lab/$name.seed" "$lab/$name.user"
+    qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$lab/$name.img" "$disk"
+    sudo ip tuntap add "tap-$name" mode tap user "$(id -un)"
+    sudo ip link set "tap-$name" master lab0 up
+    qemu-system-x86_64 -name "$name" -enable-kvm -cpu host -smp 2 -m "$memory" \
+        -display none -daemonize -pidfile "$lab/$name.pid" -serial "file:$lab/$name.console" \
+        -drive "file=$lab/$name.img,if=virtio,cache=unsafe,discard=unmap,detect-zeroes=unmap" \
+        -drive "file=$lab/$name.seed,if=virtio,format=raw,readonly=on" \
+        -netdev "tap,id=net,ifname=tap-$name,script=no,downscript=no" \
+        -device "virtio-net-pci,netdev=net,mac=52:54:00:77:00:$number"
+done <<<"$nodes"
+
+while read -r name address; do
+    until ssh -o ConnectTimeout=3 "$address" true 2>/dev/null; do
+        [ "$SECONDS" -lt 420 ] || { echo "$name cannot be reached" >&2; tail -20 "$lab/$name.console" >&2; exit 1; }
+        sleep 1
+    done
+    ssh -n "$address" 'cloud-init status --wait >/dev/null || cloud-init status --long'
+    say "$name is up: $(ssh -n "$address" uname -r)"
+done <"$lab/nodes"
+
+say "the pool that both workers keep their disks in"
+nguid=$(cat /proc/sys/kernel/random/uuid)
+subsystem=nqn.2026-12.lab:pool
+ssh "$net.10" sudo bash -s <<POOL
+set -euo pipefail
+modprobe nvmet-tcp
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+mkdir -p /var/lib/lab
+truncate -s 512G /var/lib/lab/pool.img
+cd /sys/kernel/config/nvmet
+mkdir -p subsystems/$subsystem/namespaces/1 ports/1
+echo 1 >subsystems/$subsystem/attr_allow_any_host
+echo -n /var/lib/lab/pool.img >subsystems/$subsystem/namespaces/1/device_path
+echo $nguid >subsystems/$subsystem/namespaces/1/device_nguid
+echo 1 >subsystems/$subsystem/namespaces/1/enable
+echo tcp >ports/1/addr_trtype
+echo ipv4 >ports/1/addr_adrfam
+echo $net.10 >ports/1/addr_traddr
+echo 4420 >ports/1/addr_trsvcid
+ln -s /sys/kernel/config/nvmet/subsystems/$subsystem ports/1/subsystems/$subsystem
+POOL
+
+{
+    cat <<CLUSTER
+[release]
+url = "http://$net.1:8000"
+version = "$version"
+
+[cluster]
+# A lab has no time for the hour a cluster waits before it takes up new rules.
+raise_after = 0
+dead_after = 12
+
+[cluster.worker]
+outside = "net0"
+
+[cluster.worker.storage.target]
+paths = ["$net.10:4420"]
+subsystem = "$subsystem"
+
+[cluster.worker.storage.pools.shared]
+nguid = "$nguid"
+CLUSTER
+    while read -r name address; do
+        printf '\n[[%s]]\nname = "%s"\nssh = "lab@%s"\nat = "%s"\n' \
+            "$(case $name in ctl-*) echo control ;; *) echo worker ;; esac)" "$name" "$address" "$address"
+        case $name in worker-*)
+            printf '[worker.storage.target]\nhost_nqn = "nqn.2026-12.lab:%s"\nhost_id = "%s"\n' \
+                "$name" "$(cat /proc/sys/kernel/random/uuid)" ;;
+        esac
+    done <"$lab/nodes"
+} >"$lab/cluster.toml"
+
+say "virtax $version is installed"
+python3 -m http.server 8000 --bind "$net.1" --directory "$release" >"$lab/served" 2>&1 &
+echo $! >"$lab/served.pid"
+virtax-install up "$lab/cluster.toml"
+say "the cluster is up"

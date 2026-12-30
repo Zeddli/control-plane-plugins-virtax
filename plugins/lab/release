@@ -1,0 +1,63 @@
+#!/bin/bash
+# Makes a release of virtax with plugins in it, as virtax-install takes one
+# from anywhere: virtax's own 0.1.25, with the control, the worker and the
+# ingress program of this repository's build in place of its own. The guest,
+# the module of a worker's kernel and all the rest stay as virtax released
+# them.
+#
+# usage: plugins/lab/release PROGRAMS OUT
+#   PROGRAMS   a folder with this build's virtax-control, virtax-worker,
+#              virtax-ingress, vx and metered
+#   OUT        gets releases/0.1.25-lockstep, to be served over HTTP, and bin:
+#              vx, metered and virtax-install, which is virtax's own
+set -euo pipefail
+
+programs=${1:?usage: plugins/lab/release PROGRAMS OUT}
+out=${2:?usage: plugins/lab/release PROGRAMS OUT}
+official=0.1.25
+version=$official-lockstep
+from=${VIRTAX_RELEASES:-https://storage.googleapis.com/virtax-releases}/releases/$official
+installer=virtax-install-linux-x86_64
+server=virtax-server-linux-x86_64.tar.gz
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+release=$out/releases/$version
+rm -rf "$release"
+mkdir -p "$release" "$out/bin" "$scratch/server"
+
+fetch() { curl -fsSL --retry 5 -o "$2/$1" "$from/$1"; }
+# Fetches a file of virtax's release, which is what the release says it is.
+fetched() {
+    fetch "$1" "$2"
+    awk -v file="$1" '$2 == file || $2 == "*" file { print $1 "  " file }' "$scratch/SHA256SUMS" >"$scratch/sum"
+    (cd "$2" && sha256sum --check --quiet --strict "$scratch/sum")
+}
+
+fetch SHA256SUMS "$scratch"
+fetched manifest.json "$scratch"
+fetched "$server" "$scratch"
+fetched "$installer" "$scratch"
+fetched virtax-guest-x86_64.tar.gz "$release"
+fetched "$(sed -n 's/.*"host_module_deb": *"\([^"]*\)".*/\1/p' "$scratch/manifest.json")" "$release"
+install -m 0755 "$scratch/$installer" "$out/bin/virtax-install"
+install -m 0755 "$programs/vx" "$programs/metered" "$out/bin/"
+
+tar -xzf "$scratch/$server" -C "$scratch/server"
+for program in virtax-control virtax-worker virtax-ingress; do
+    [ -f "$scratch/server/bin/$program" ]
+    install -m 0755 "$programs/$program" "$scratch/server/bin/$program"
+done
+tar -C "$scratch/server" -cf - . | gzip -1 >"$release/$server"
+
+# The rules a node of this build can apply go up to 1013.
+applies=$("$scratch/server/bin/virtax-control" applies)
+python3 - "$version" "$applies" <"$scratch/manifest.json" 3<&0 >"$release/manifest.json" <<'PYTHON'
+import json, sys
+manifest = json.load(open(3))
+manifest |= {"version": sys.argv[1], "applies": json.loads(sys.argv[2])}
+print(json.dumps(manifest, indent=2))
+PYTHON
+(cd "$release" && sha256sum -- * >"$scratch/sums" && mv "$scratch/sums" SHA256SUMS)
+echo "release $version applies the rules $applies:"
+(cd "$release" && du -h -- *)
