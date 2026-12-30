@@ -623,6 +623,25 @@ pub fn holders(file: &Path) -> Vec<Holder> {
 /// As [`holders`], of the inode `ino` on device `dev`, `named` the path it
 /// had, for io_uring's fdinfo, which names registered files by path.
 fn holders_of(dev: u64, ino: u64, named: Option<std::path::PathBuf>) -> Vec<Holder> {
+    let started = std::time::Instant::now();
+    let found = holders_looked(dev, ino, named);
+    let took = started.elapsed();
+    match took >= std::time::Duration::from_secs(1) {
+        true => tracing::info!(
+            took_ms = took.as_millis(),
+            holders = found.len(),
+            "looking through /proc for other opens of the file to put memory away in took over a second"
+        ),
+        false => tracing::debug!(
+            took_ms = took.as_millis(),
+            holders = found.len(),
+            "looked through /proc for other opens of the file to put memory away in"
+        ),
+    }
+    found
+}
+
+fn holders_looked(dev: u64, ino: u64, named: Option<std::path::PathBuf>) -> Vec<Holder> {
     use std::os::unix::fs::MetadataExt;
     let (major, minor) = (
         ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff),
@@ -714,6 +733,37 @@ pub enum Holding {
     /// The module holds the file with memory put away in it, so it is not
     /// made anew; these hold it besides, as `/proc` shows them.
     HeldBesides(Vec<Holder>),
+    /// Another open held it, and making it anew failed (no room for a
+    /// second file of its size, a write that failed): the file is used as
+    /// it is, private, the old open still reading it.
+    NotMadeAnew {
+        holders: Vec<Holder>,
+        weaker: bool,
+        error: String,
+    },
+}
+
+/// The name a making anew writes the new file under, beside the old one.
+fn anew_beside(file: &Path) -> std::path::PathBuf {
+    let name = file.file_name().map_or_else(
+        || "memory".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    file.with_file_name(format!("{name}.anew"))
+}
+
+/// Removes a new file a making anew left beside the file to put memory away
+/// in, cut short by a crash: answers whether there was one.
+pub fn stray_removed(file: &Path) -> bool {
+    let beside = anew_beside(file);
+    match std::fs::remove_file(&beside) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            tracing::warn!(file = %beside.display(), "a new file to put memory away in, left by a making anew cut short, cannot be removed: {error}");
+            false
+        }
+    }
 }
 
 /// Makes sure no open of the file to put memory away in from before it was
@@ -742,16 +792,23 @@ pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::
         }
     };
     // Named by the old file's inode, read before it is replaced.
-    let old = std::fs::metadata(file)
-        .with_context(|| format!("the file to put memory away in, {}", file.display()))?;
+    let old = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(file).map(|old| (old.dev(), old.ino()))
+    };
     let named = std::fs::canonicalize(file).ok();
-    made_anew(file, size)?;
-    Ok(Holding::MadeAnew {
-        holders: {
-            use std::os::unix::fs::MetadataExt;
-            holders_of(old.dev(), old.ino(), named)
+    let made = made_anew(file, size);
+    let holders = match old {
+        Ok((dev, ino)) => holders_of(dev, ino, named),
+        Err(_) => Vec::new(),
+    };
+    Ok(match made {
+        Ok(()) => Holding::MadeAnew { holders, weaker },
+        Err(error) => Holding::NotMadeAnew {
+            holders,
+            weaker,
+            error: format!("{error:#}"),
         },
-        weaker,
     })
 }
 
@@ -761,33 +818,45 @@ pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::
 /// locked meanwhile, as for any making, and its holders keep it alive
 /// until they let go.
 fn made_anew(file: &Path, size: u64) -> anyhow::Result<()> {
-    let name = file.file_name().ok_or_else(|| {
-        anyhow::anyhow!(
-            "the file to put memory away in, {}, has no name",
-            file.display()
-        )
-    })?;
-    let beside = file.with_file_name(format!("{}.anew", name.to_string_lossy()));
+    let beside = anew_beside(file);
     let _ = std::fs::remove_file(&beside);
-    let _writing = writing(file, |waited| {
-        tracing::warn!(file = %file.display(), waited_s = waited.as_secs(), "{}", waiting_said(file, waited));
-    })?;
+    // The old file's lock is tried once, never waited for: whoever holds the
+    // old file may hold a lock on it too, for as long as it likes.
+    let _writing = locked_now(file);
     tracing::info!(file = %file.display(), size, why = Remade::HeldOpen.said(), "{}", writing_said(Remade::HeldOpen));
-    made(&beside, size)?;
-    written(&beside, size, Remade::HeldOpen)?;
-    std::fs::rename(&beside, file).with_context(|| {
-        format!(
-            "{} cannot be put in place of {}",
-            beside.display(),
-            file.display()
-        )
-    })?;
+    let made = (|| {
+        made(&beside, size)?;
+        written(&beside, size, Remade::HeldOpen)?;
+        std::fs::rename(&beside, file).with_context(|| {
+            format!(
+                "{} cannot be put in place of {}",
+                beside.display(),
+                file.display()
+            )
+        })
+    })();
+    if let Err(error) = made {
+        let _ = std::fs::remove_file(&beside);
+        return Err(error);
+    }
     if let Some(directory) = file.parent() {
         std::fs::File::open(directory)
             .and_then(|directory| directory.sync_all())
             .with_context(|| format!("{} cannot be synced", directory.display()))?;
     }
     Ok(())
+}
+
+/// The file at `file` locked for its making anew, if no one else holds a
+/// lock on it now; else none, said: the new file is written without it.
+fn locked_now(file: &Path) -> Option<std::fs::File> {
+    let opened = OpenOptions::new().read(true).open(file).ok()?;
+    // SAFETY: flock takes an open descriptor, and touches nothing else.
+    if unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Some(opened);
+    }
+    tracing::warn!(file = %file.display(), "another process holds a lock on the file to put memory away in, which it opened before the file was made private: the file is made anew without waiting for it");
+    None
 }
 
 fn said_holders(holders: &[Holder]) -> String {
@@ -995,6 +1064,9 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
             }
         }
     }
+    if stray_removed(&put_away.file) {
+        tracing::info!(file = %put_away.file.display(), "a new file to put memory away in, left beside it by a making anew cut short, is removed");
+    }
     match let_go_of_holders(&put_away.file, put_away.size.0, module_holds)? {
         Holding::Nobody => {}
         Holding::MadeAnew { holders, weaker } => tracing::warn!(
@@ -1006,6 +1078,16 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
                 true => "; no process holds it in /proc: it is held by a loop device, an overlay or a descriptor in flight",
                 false => "",
             }
+        ),
+        Holding::NotMadeAnew {
+            holders,
+            weaker,
+            error,
+        } => tracing::error!(
+            file = %put_away.file.display(),
+            holders = %said_holders(&holders),
+            weaker,
+            "another open of the file to put memory away in was there from before it was made private, and the file could not be made anew ({error}): it is used as before, private now, and that open can still read what is put away into it; end the process that holds it, or give its disk room for a second file of its size, and start the worker again"
         ),
         Holding::HeldBesides(holders) if holders.is_empty() => {}
         Holding::HeldBesides(holders) => tracing::error!(
@@ -1834,6 +1916,82 @@ mod abi_tests {
         ] {
             assert!(said.contains(words), "it says {words:?}: {said}");
         }
+    }
+
+    /// Another process holds the file, and the file cannot be made anew (no
+    /// room for a second one of its size): said, the new one's remains
+    /// removed, and the file used as it is; the start goes on.
+    #[test]
+    fn a_put_away_file_that_cannot_be_made_anew_is_used_as_it_is() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = private_file(directory.path(), 1 << 20, b"used");
+        let before = inode(&file);
+        let mut holder = held_by_another(&file);
+        let pid = holder.id();
+        let looked = let_go_of_holders(&file, 1 << 62, false);
+        let _ = holder.kill();
+        let _ = holder.wait();
+        let looked = looked.expect("the start goes on");
+        let Holding::NotMadeAnew { holders, error, .. } = looked else {
+            panic!("not made anew: {looked:?}");
+        };
+        assert!(holders.iter().any(|named| named.pid == pid), "{holders:?}");
+        assert!(!error.is_empty());
+        assert_eq!(inode(&file), before, "used as it is");
+        assert!(!anew_beside(&file).exists(), "nothing left beside it");
+    }
+
+    /// The process that holds the file from before holds a lock on it too:
+    /// the making anew does not wait for it, and the file is made anew.
+    #[test]
+    fn a_making_anew_does_not_wait_for_a_lock_the_holder_holds() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let size = 1 << 20;
+        let file = private_file(directory.path(), size, b"lock");
+        let before = inode(&file);
+        let mut holder = std::process::Command::new("flock")
+            .args(["--shared"])
+            .arg(&file)
+            .args(["sleep", "60"])
+            .spawn()
+            .expect("a holder with a lock");
+        let started = std::time::Instant::now();
+        while holders(&file).is_empty() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "it holds the file"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let (done, looked) = std::sync::mpsc::channel();
+        {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                let _ = done
+                    .send(let_go_of_holders(&file, size, false).map(|held| format!("{held:?}")));
+            });
+        }
+        let answer = looked.recv_timeout(std::time::Duration::from_secs(20));
+        let _ = holder.kill();
+        let _ = holder.wait();
+        let answer = answer.expect("the making anew does not wait for the holder's lock");
+        assert!(answer.expect("looked").starts_with("MadeAnew"));
+        assert_ne!(inode(&file), before, "made anew");
+    }
+
+    /// A new file a making anew left, cut short, is removed at the start.
+    #[test]
+    fn a_new_file_a_making_anew_left_is_removed_at_the_start() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = private_file(directory.path(), 4096, b"kept");
+        std::fs::write(anew_beside(&file), b"cut short").expect("left");
+        assert!(stray_removed(&file), "there was one");
+        assert!(!anew_beside(&file).exists());
+        assert!(!stray_removed(&file), "and none now");
+        assert_eq!(&std::fs::read(&file).expect("read")[..4], b"kept");
     }
 
     /// A directory above the put-away file that another user may write in
