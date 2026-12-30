@@ -92,8 +92,9 @@ jobs:
             target
           key: lab-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'setup') }}
 
+      # The tools and the example plugins are made with Rust alone.
       - name: Set up what virtax is built with
-        if: steps.built.outputs.cache-hit != 'true'
+        if: matrix.part != 'tools' && steps.built.outputs.cache-hit != 'true'
         run: ./setup --release
 
       - name: Build
@@ -101,6 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
+          rustup show active-toolchain || rustup toolchain install
           lscpu | grep -E '^(Model name|CPU\(s\))'
           packages=()
           for package in $PACKAGES; do packages+=(--package "$package"); done
