@@ -408,16 +408,22 @@ struct Page([u8; 4096]);
 /// cache where the file system allows it, so as not to crowd out machines'
 /// memory, saying how far it is every 10 seconds.
 fn written(file: &Path, size: u64, why: Remade) -> anyhow::Result<()> {
+    written_through(file, file, size, why)
+}
+
+/// As [`written`], opening `through` to write (the file's path, or a
+/// descriptor's under /proc/self/fd), and saying `file` in its words.
+fn written_through(through: &Path, file: &Path, size: u64, why: Remade) -> anyhow::Result<()> {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let direct = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_DIRECT)
-        .open(file);
+        .open(through);
     let writing = match direct {
         Ok(opened) => opened,
         Err(_) => OpenOptions::new()
             .write(true)
-            .open(file)
+            .open(through)
             .with_context(|| format!("the file to put memory away in, {}", file.display()))?,
     };
     let pages = vec![Page([0; 4096]); WRITTEN_AT_ONCE / 4096];
@@ -440,7 +446,7 @@ fn written(file: &Path, size: u64, why: Remade) -> anyhow::Result<()> {
         }
     }
     if whole < size {
-        let tail = OpenOptions::new().write(true).open(file)?;
+        let tail = OpenOptions::new().write(true).open(through)?;
         let length = usize::try_from(size - whole)?;
         tail.write_all_at(&zeros[..length], whole)?;
         tail.sync_data()?;
@@ -752,8 +758,10 @@ fn anew_beside(file: &Path) -> std::path::PathBuf {
     file.with_file_name(format!("{name}.anew"))
 }
 
-/// Removes a new file a making anew left beside the file to put memory away
-/// in, cut short by a crash: answers whether there was one.
+/// Removes, by unlinking its name and never opening it, the new file an
+/// earlier start's making anew left beside the file to put memory away in
+/// under the fixed name it used then: answers whether there was one. A
+/// making anew now leaves no name of its own behind.
 pub fn stray_removed(file: &Path) -> bool {
     let beside = anew_beside(file);
     match std::fs::remove_file(&beside) {
@@ -777,6 +785,13 @@ pub fn stray_removed(file: &Path) -> bool {
 /// anew under it, and `/proc` alone names who else holds it. The worker's
 /// own descriptors of the file are all closed here.
 pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::Result<Holding> {
+    // Resolved once: the lease, the holders, the making anew and its new
+    // file all go by the file the configured path names, never its link.
+    let resolved = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let file = resolved.as_path();
+    if stray_removed(file) {
+        tracing::info!(file = %file.display(), "a new file to put memory away in, left beside it by a making anew of an earlier start, is removed");
+    }
     if module_holds {
         return Ok(Holding::HeldBesides(holders(file)));
     }
@@ -804,6 +819,7 @@ pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::
     };
     Ok(match made {
         Ok(()) => Holding::MadeAnew { holders, weaker },
+        Err(error) if error.is::<Swapped>() => return Err(error),
         Err(error) => Holding::NotMadeAnew {
             holders,
             weaker,
@@ -818,34 +834,240 @@ pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::
 /// locked meanwhile, as for any making, and its holders keep it alive
 /// until they let go.
 fn made_anew(file: &Path, size: u64) -> anyhow::Result<()> {
-    let beside = anew_beside(file);
-    let _ = std::fs::remove_file(&beside);
+    let (directory, base) = match (file.parent(), file.file_name()) {
+        (Some(directory), Some(base)) => (directory, base.to_owned()),
+        _ => bail!(
+            "the file to put memory away in, {}, has no directory",
+            file.display()
+        ),
+    };
+    let held = std::fs::File::open(directory)
+        .with_context(|| format!("{} does not open", directory.display()))?;
     // The old file's lock is tried once, never waited for: whoever holds the
     // old file may hold a lock on it too, for as long as it likes.
     let _writing = locked_now(file);
     tracing::info!(file = %file.display(), size, why = Remade::HeldOpen.said(), "{}", writing_said(Remade::HeldOpen));
-    let made = (|| {
-        made(&beside, size)?;
-        written(&beside, size, Remade::HeldOpen)?;
-        std::fs::rename(&beside, file).with_context(|| {
-            format!(
-                "{} cannot be put in place of {}",
-                beside.display(),
-                file.display()
-            )
-        })
+    let (made, mut named) = new_file(&held, &base)?;
+    let done = (|| {
+        let length = i64::try_from(size).context("the file to put memory away in is too large")?;
+        // SAFETY: posix_fallocate takes an open descriptor and a range, and touches nothing else.
+        let failed = unsafe { libc::posix_fallocate(made.as_raw_fd(), 0, length) };
+        if failed != 0 {
+            bail!(
+                "room for {size} cannot be kept beside {}: {}",
+                file.display(),
+                std::io::Error::from_raw_os_error(failed)
+            );
+        }
+        let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", made.as_raw_fd()));
+        written_through(&through, file, size, Remade::HeldOpen)?;
+        made.sync_all()?;
+        let linked = match &named {
+            Some(name) => name.clone(),
+            None => {
+                let name = linked_anew(&made, &held, &base)?;
+                named = Some(name.clone());
+                name
+            }
+        };
+        put_in_place(&made, &held, &linked, &base, file)
     })();
-    if let Err(error) = made {
-        let _ = std::fs::remove_file(&beside);
-        return Err(error);
+    match done {
+        Ok(()) => {}
+        Err(error) => {
+            if let Some(name) = &named {
+                unlink_if_made(&held, name, &made);
+            }
+            return Err(error);
+        }
     }
-    if let Some(directory) = file.parent() {
-        std::fs::File::open(directory)
-            .and_then(|directory| directory.sync_all())
-            .with_context(|| format!("{} cannot be synced", directory.display()))?;
+    if let Err(error) = held.sync_all() {
+        tracing::warn!(file = %file.display(), "the file to put memory away in is made anew, but its directory cannot be synced ({error}): after a power loss the old one may be at its path again, and is made anew at the next start");
     }
     Ok(())
 }
+
+/// A new file of the worker's in `directory`, no other's at any name: one
+/// of no name (O_TMPFILE), or, where the file system has none, one made
+/// under a fresh random name that was free (O_EXCL, O_NOFOLLOW), and that
+/// name. Readable and writable by the worker alone.
+fn new_file(
+    directory: &std::fs::File,
+    base: &std::ffi::OsStr,
+) -> anyhow::Result<(std::fs::File, Option<std::ffi::OsString>)> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: openat takes an open directory, a NUL-terminated name and flags, and answers a new descriptor or -1.
+    let unnamed = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if unnamed >= 0 {
+        // SAFETY: the descriptor was just opened, and is owned here alone.
+        return Ok((unsafe { std::fs::File::from_raw_fd(unnamed) }, None));
+    }
+    let (made, name) = named_file(directory, base)?;
+    Ok((made, Some(name)))
+}
+
+/// A new file of the worker's in `directory` under a fresh random name that
+/// was free (O_CREAT|O_EXCL|O_NOFOLLOW, 0600), and that name: the way where
+/// the file system makes no file of no name.
+fn named_file(
+    directory: &std::fs::File,
+    base: &std::ffi::OsStr,
+) -> anyhow::Result<(std::fs::File, std::ffi::OsString)> {
+    use std::os::fd::FromRawFd;
+    for _ in 0..16 {
+        let name = random_name(base)?;
+        let named = std::ffi::CString::new(name.as_encoded_bytes())?;
+        // SAFETY: as above, a new file that no name held before.
+        let made = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                named.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if made >= 0 {
+            // SAFETY: the descriptor was just opened, and is owned here alone.
+            return Ok((unsafe { std::fs::File::from_raw_fd(made) }, name));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EEXIST) {
+            return Err(error).context("a new file to put memory away in cannot be made");
+        }
+    }
+    bail!("a new file to put memory away in cannot be made: no random name was free")
+}
+
+/// A fresh name beside `base`, of 64 random bits.
+fn random_name(base: &std::ffi::OsStr) -> anyhow::Result<std::ffi::OsString> {
+    let mut bytes = [0u8; 8];
+    // SAFETY: getrandom fills the buffer it is given, of the length given.
+    let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    if usize::try_from(got).ok() != Some(bytes.len()) {
+        return Err(std::io::Error::last_os_error()).context("no random name");
+    }
+    let mut name = std::ffi::OsString::from(".");
+    name.push(base);
+    name.push(format!(".anew-{:016x}", u64::from_ne_bytes(bytes)));
+    Ok(name)
+}
+
+/// Links the file of no name `made` into `directory` under a fresh random
+/// name that was free, and answers that name.
+fn linked_anew(
+    made: &std::fs::File,
+    directory: &std::fs::File,
+    base: &std::ffi::OsStr,
+) -> anyhow::Result<std::ffi::OsString> {
+    let from = std::ffi::CString::new(format!("/proc/self/fd/{}", made.as_raw_fd()))?;
+    for _ in 0..16 {
+        let name = random_name(base)?;
+        let to = std::ffi::CString::new(name.as_encoded_bytes())?;
+        // SAFETY: linkat takes NUL-terminated names and open descriptors, and touches nothing else.
+        let done = unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                directory.as_raw_fd(),
+                to.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        };
+        if done == 0 {
+            return Ok(name);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EEXIST) {
+            return Err(error).context("the new file to put memory away in cannot be given a name");
+        }
+    }
+    bail!("the new file to put memory away in cannot be given a name: no random name was free")
+}
+
+/// The device and inode `name` in `directory` names, not following a link.
+fn named_inode(directory: &std::fs::File, name: &std::ffi::OsStr) -> Option<(u64, u64)> {
+    let name = std::ffi::CString::new(name.as_encoded_bytes()).ok()?;
+    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstatat fills the stat it is given, for a NUL-terminated name in an open directory.
+    let done = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            found.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    // SAFETY: fstatat succeeded and filled it.
+    (done == 0)
+        .then(|| unsafe { found.assume_init() })
+        .map(|found| (found.st_dev, found.st_ino))
+}
+
+fn inode_of(file: &std::fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|found| (found.dev(), found.ino()))
+}
+
+/// Renames `linked` over `base` in `directory`, each checked to name the
+/// worker's new file `made`: before, so that no other's file is put in
+/// the file's place, and after, so that one put there meanwhile is told.
+fn put_in_place(
+    made: &std::fs::File,
+    directory: &std::fs::File,
+    linked: &std::ffi::OsStr,
+    base: &std::ffi::OsStr,
+    file: &Path,
+) -> anyhow::Result<()> {
+    let ours = inode_of(made).ok_or_else(|| anyhow::anyhow!("the new file cannot be looked at"))?;
+    if named_inode(directory, linked) != Some(ours) {
+        bail!(
+            "the name of the new file to put memory away in names another file: another changed the directory meanwhile"
+        );
+    }
+    let from = std::ffi::CString::new(linked.as_encoded_bytes())?;
+    let to = std::ffi::CString::new(base.as_encoded_bytes())?;
+    // SAFETY: renameat takes open directories and NUL-terminated names, and touches nothing else.
+    if unsafe {
+        libc::renameat(
+            directory.as_raw_fd(),
+            from.as_ptr(),
+            directory.as_raw_fd(),
+            to.as_ptr(),
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("the new file cannot be put in place of {}", file.display()));
+    }
+    if named_inode(directory, base) != Some(ours) {
+        return Err(anyhow::Error::new(Swapped(file.to_path_buf())));
+    }
+    Ok(())
+}
+
+/// Removes `name` from `directory` if it still names the worker's `made`.
+fn unlink_if_made(directory: &std::fs::File, name: &std::ffi::OsStr, made: &std::fs::File) {
+    if named_inode(directory, name).is_none() || named_inode(directory, name) != inode_of(made) {
+        return;
+    }
+    if let Ok(name) = std::ffi::CString::new(name.as_encoded_bytes()) {
+        // SAFETY: unlinkat takes an open directory and a NUL-terminated name, and touches nothing else.
+        unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+    }
+}
+
+/// Another put a file of theirs at the put-away file's path while the
+/// worker made it anew: the worker does not start on it.
+#[derive(Debug, thiserror::Error)]
+#[error("the file to put memory away in, {}, was put in place by another while the worker made it anew (its directory can be changed by a user who is not root): the worker does not start on it; make its directory root's alone", .0.display())]
+struct Swapped(std::path::PathBuf);
 
 /// The file at `file` locked for its making anew, if no one else holds a
 /// lock on it now; else none, said: the new file is written without it.
@@ -857,6 +1079,13 @@ fn locked_now(file: &Path) -> Option<std::fs::File> {
     }
     tracing::warn!(file = %file.display(), "another process holds a lock on the file to put memory away in, which it opened before the file was made private: the file is made anew without waiting for it");
     None
+}
+
+/// What a worker says once a start while the module holds the file with
+/// memory put away and `/proc` names no other holder: the kernel's look
+/// could not be made, and how a person makes it.
+fn unlooked_said() -> String {
+    "the kernel cannot be asked whether another open holds the file to put memory away in while the module holds it with memory put away: /proc names none, but it does not see a loop device, an overlay or a descriptor in flight; for the certain look, turn the putting away off in the worker's configuration and start the worker again (once nothing is put away the module lets go of the file, and the next start with putting away on looks through the kernel and makes the file anew if another holds it)".to_owned()
 }
 
 fn said_holders(holders: &[Holder]) -> String {
@@ -1064,9 +1293,6 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
             }
         }
     }
-    if stray_removed(&put_away.file) {
-        tracing::info!(file = %put_away.file.display(), "a new file to put memory away in, left beside it by a making anew cut short, is removed");
-    }
     match let_go_of_holders(&put_away.file, put_away.size.0, module_holds)? {
         Holding::Nobody => {}
         Holding::MadeAnew { holders, weaker } => tracing::warn!(
@@ -1089,7 +1315,9 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
             weaker,
             "another open of the file to put memory away in was there from before it was made private, and the file could not be made anew ({error}): it is used as before, private now, and that open can still read what is put away into it; end the process that holds it, or give its disk room for a second file of its size, and start the worker again"
         ),
-        Holding::HeldBesides(holders) if holders.is_empty() => {}
+        Holding::HeldBesides(holders) if holders.is_empty() => {
+            tracing::warn!(file = %put_away.file.display(), "{}", unlooked_said());
+        }
         Holding::HeldBesides(holders) => tracing::error!(
             file = %put_away.file.display(),
             holders = %said_holders(&holders),
@@ -1940,6 +2168,11 @@ mod abi_tests {
         assert!(!error.is_empty());
         assert_eq!(inode(&file), before, "used as it is");
         assert!(!anew_beside(&file).exists(), "nothing left beside it");
+        assert_eq!(
+            std::fs::read_dir(directory.path()).expect("listed").count(),
+            1,
+            "no new file of any name left beside it"
+        );
     }
 
     /// The process that holds the file from before holds a lock on it too:
@@ -1992,6 +2225,204 @@ mod abi_tests {
         assert!(!anew_beside(&file).exists());
         assert!(!stray_removed(&file), "and none now");
         assert_eq!(&std::fs::read(&file).expect("read")[..4], b"kept");
+    }
+
+    /// Another user who may write in the file's directory keeps putting a
+    /// link at the name a making anew used to take beside it, to a file of
+    /// theirs: the making anew never writes through it.
+    #[test]
+    fn a_making_anew_never_writes_through_a_link_put_beside_the_file() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let size = 1 << 20;
+        let file = private_file(directory.path(), size, b"link");
+        let victim = directory.path().join("victim");
+        std::fs::write(&victim, b"not the worker's").expect("a file of another's");
+        let mut holder = held_by_another(&file);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let racing = {
+            let (beside, victim, stop) = (
+                anew_beside(&file),
+                victim.clone(),
+                std::sync::Arc::clone(&stop),
+            );
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::os::unix::fs::symlink(&victim, &beside);
+                }
+            })
+        };
+        let looked = let_go_of_holders(&file, size, false).expect("looked");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        racing.join().expect("the race ends");
+        let _ = holder.kill();
+        let _ = holder.wait();
+        assert_eq!(
+            std::fs::read(&victim).expect("there"),
+            b"not the worker's",
+            "nothing written through the link: {looked:?}"
+        );
+        assert!(
+            !std::fs::symlink_metadata(&file)
+                .expect("there")
+                .file_type()
+                .is_symlink(),
+            "the file is no link"
+        );
+    }
+
+    /// Another user who may write in the file's directory keeps making a
+    /// file of theirs at the name a making anew used to take, held open:
+    /// none of theirs is ever written, nor put in the file's place.
+    #[test]
+    fn a_making_anew_never_writes_a_file_another_made_beside_the_file() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let size = 1 << 20;
+        let file = private_file(directory.path(), size, b"held");
+        let mut holder = held_by_another(&file);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let racing = {
+            let (beside, stop) = (anew_beside(&file), std::sync::Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut theirs = Vec::new();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(made) = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o644)
+                        .open(&beside)
+                    {
+                        theirs.push(made);
+                    }
+                }
+                theirs
+            })
+        };
+        let looked = let_go_of_holders(&file, size, false).expect("looked");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let theirs = racing.join().expect("the race ends");
+        let _ = holder.kill();
+        let _ = holder.wait();
+        for made in &theirs {
+            assert_eq!(
+                made.metadata().expect("theirs").len(),
+                0,
+                "no file of theirs is written: {looked:?}"
+            );
+        }
+        use std::os::unix::fs::MetadataExt;
+        let now = std::fs::metadata(&file).expect("there");
+        assert!(
+            theirs
+                .iter()
+                .all(|made| made.metadata().expect("theirs").ino() != now.ino()),
+            "none of theirs is put in the file's place"
+        );
+    }
+
+    /// A put-away path that is a link, to a file on another disk that
+    /// another process holds open: the file it names is made anew there,
+    /// and the link stays a link; nothing is made beside the link.
+    #[test]
+    fn a_linked_put_away_file_another_holds_is_made_anew_where_the_link_points() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let size = 1 << 20;
+        let other = directory.path().join("other-disk");
+        let configured = directory.path().join("configured");
+        std::fs::create_dir(&other).expect("a directory");
+        std::fs::create_dir(&configured).expect("a directory");
+        let target = private_file(&other, size, b"targ");
+        let link = configured.join("memory");
+        std::os::unix::fs::symlink(&target, &link).expect("a link");
+        let before = inode(&target);
+        let mut holder = held_by_another(&target);
+        let looked = let_go_of_holders(&link, size, false).expect("looked");
+        let _ = holder.kill();
+        let _ = holder.wait();
+        assert!(
+            matches!(looked, Holding::MadeAnew { weaker: false, .. }),
+            "{looked:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("there")
+                .file_type()
+                .is_symlink(),
+            "the link stays a link"
+        );
+        assert_eq!(std::fs::read_link(&link).expect("a link"), target);
+        assert_ne!(inode(&target), before, "made anew where the link points");
+        assert_eq!(
+            std::fs::read_dir(&configured).expect("listed").count(),
+            1,
+            "nothing made beside the link"
+        );
+    }
+
+    /// While the module holds the file with memory put away, the kernel
+    /// cannot be asked: that is said, with the way to the certain look.
+    #[test]
+    fn a_look_that_cannot_be_the_kernel_s_is_said_with_the_way_out() {
+        let said = unlooked_said();
+        for words in [
+            "the kernel cannot be asked whether another open holds the file to put memory away in while the module holds it with memory put away",
+            "does not see a loop device, an overlay or a descriptor in flight",
+            "turn the putting away off in the worker's configuration and start the worker again",
+        ] {
+            assert!(said.contains(words), "it says {words:?}: {said}");
+        }
+    }
+
+    /// Where the file system makes no file of no name, the new file is
+    /// made under a fresh random name, the worker's alone, never one there.
+    #[test]
+    fn a_new_file_under_a_name_is_made_at_a_fresh_name_the_worker_s_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let held = std::fs::File::open(directory.path()).expect("the directory");
+        let (made, name) = named_file(&held, std::ffi::OsStr::new("memory")).expect("made");
+        let (again, other) = named_file(&held, std::ffi::OsStr::new("memory")).expect("made");
+        assert_ne!(name, other, "a fresh name each time");
+        let name = name.to_string_lossy().into_owned();
+        assert!(
+            name.starts_with(".memory.anew-") && name.len() == ".memory.anew-".len() + 16,
+            "{name}"
+        );
+        let found = made.metadata().expect("made");
+        assert_eq!(found.mode() & 0o7777, 0o600);
+        // SAFETY: geteuid takes nothing and cannot fail.
+        assert_eq!(found.uid(), unsafe { libc::geteuid() });
+        assert_ne!(found.ino(), again.metadata().expect("made").ino());
+    }
+
+    /// A name of the new file that another changed before the rename is
+    /// never put in the file's place.
+    #[test]
+    fn a_new_file_whose_name_another_changed_is_not_put_in_place() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = private_file(directory.path(), 4096, b"kept");
+        let before = inode(&file);
+        let held = std::fs::File::open(directory.path()).expect("the directory");
+        let base = std::ffi::OsStr::new("memory");
+        let (made, name) = named_file(&held, base).expect("made");
+        let victim = directory.path().join("victim");
+        std::fs::write(&victim, b"another's").expect("a file");
+        std::fs::remove_file(directory.path().join(&name)).expect("its name taken");
+        std::os::unix::fs::symlink(&victim, directory.path().join(&name))
+            .expect("a link put there");
+        let refused = put_in_place(&made, &held, &name, base, &file).expect_err("not put in place");
+        assert!(
+            refused.to_string().contains("names another file"),
+            "{refused:#}"
+        );
+        assert_eq!(inode(&file), before, "the file is as it was");
+        assert_eq!(std::fs::read(&victim).expect("there"), b"another's");
     }
 
     /// A directory above the put-away file that another user may write in
