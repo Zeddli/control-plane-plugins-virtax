@@ -6,8 +6,9 @@
 //! allocator, the manifest, the functions virtax calls, and a cluster to try
 //! the plugin on without one ([`trial`]).
 //!
-//! ```ignore
+//! ```
 //! #![no_std]
+//! # extern crate std;
 //! use lockstep_plugin::prelude::*;
 //!
 //! plugin! {
@@ -24,6 +25,7 @@
 //!     }
 //!     Verdict::Allow
 //! }
+//! # fn main() {}
 //! ```
 //!
 //! | Hook | When it is asked | What it answers |
@@ -38,7 +40,8 @@
 //! `query`, which only looks and is answered by one node, or a `command`,
 //! which is a change in the log and may write the plugin's rows:
 //!
-//! ```ignore
+//! ```
+//! # use lockstep_plugin::prelude::*;
 //! plugin! {
 //!     name: "small",
 //!     about: "Allows machines of up to eight processors",
@@ -55,6 +58,8 @@
 //!     answer.row(&[("machine", &machine.name), ("cpus", &machine.cpus.to_string())]);
 //!     Ok(answer)
 //! }
+//! # fn admit(_: &Admit, _: &Cluster) -> Verdict { Verdict::Allow }
+//! # fn main() {}
 //! ```
 //!
 //! Build it with `cargo build --release --target wasm32v1-none`, as a

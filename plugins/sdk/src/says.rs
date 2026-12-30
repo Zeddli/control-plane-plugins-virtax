@@ -5,7 +5,8 @@
 /// function of that name in the same module, the settings it reads, and what
 /// it can be called for, each a function of that name too.
 ///
-/// ```ignore
+/// ```
+/// # use lockstep_plugin::prelude::*;
 /// plugin! {
 ///     name: "meter",
 ///     about: "Adds up the memory and the processors each team uses",
@@ -16,6 +17,11 @@
 ///         command forget: "Deletes what is older than a day",
 ///     },
 /// }
+/// # fn init(_: &Init, _: &Cluster) -> Verdict { Verdict::Allow }
+/// # fn event(_: &Events, _: &Cluster) {}
+/// # fn usage(_: &Call, _: &Cluster) -> Result<Answer, String> { Ok(Answer::new()) }
+/// # fn forget(_: &Call, _: &Cluster) -> Result<Answer, String> { Ok(Answer::new()) }
+/// # fn main() {}
 /// ```
 ///
 /// Its version is that of its package. The words stand in JSON as they are
