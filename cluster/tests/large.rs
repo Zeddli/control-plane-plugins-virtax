@@ -213,6 +213,7 @@ async fn a_proposal_over_the_largest_size_is_refused_and_the_next_change_still_r
         .propose(ProposeRequest {
             from: "worker-0".to_owned(),
             change: Some(over),
+            caller: None,
             trace: None,
         })
         .await
@@ -284,6 +285,7 @@ async fn a_change_whose_row_key_is_over_the_store_s_limit_is_refused_at_the_door
         .propose(ProposeRequest {
             from: "worker-0".to_owned(),
             change: Some(long.clone()),
+            caller: None,
             trace: None,
         })
         .await

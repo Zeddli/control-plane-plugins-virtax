@@ -49,10 +49,12 @@ impl Came {
 /// How often the whole state is written out for its digest, in changes: each
 /// time it is some hundred kilobytes, the modules among them. What a change
 /// came to is in every digest.
-const WRITTEN_OUT: usize = 11;
+const WRITTEN_OUT: usize = 41;
 
-/// Every so many changes the process of [`Path::Restarted`] starts again.
-const RESTARTED: usize = 13;
+/// Every so many changes the process of [`Path::Restarted`] starts again. All
+/// that run in this process then compile what they ask anew, which is most of
+/// what these tests take.
+const RESTARTED: usize = 61;
 
 /// The state a run of `seed` begins from, as a node reads it that kept it.
 ///

@@ -26,15 +26,16 @@ mod nodes;
 #[path = "plugins/paths.rs"]
 mod paths;
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use lockstep_host::planted::{self, Fault, plant};
 use nodes::{PATIENCE, Up, addresses, agreed, common, settled};
 use paths::{Path, along};
-use virtax_cluster::Position;
 use virtax_cluster::proto::change::Change as C;
-use virtax_cluster::proto::{self, Change};
-use virtax_cluster::state::{Machines, State};
+use virtax_cluster::proto::{self, Change, PluginMode};
+use virtax_cluster::state::{Machines, Plugins, State};
+use virtax_cluster::{Cluster, Node, Position, Unstarted};
 use virtax_machine::proto as model;
 
 /// Held by what plants a fault or breaks a call: the process has one of each.
@@ -85,6 +86,18 @@ fn memory_left_over_from_the_last_call_is_noticed() {
 fn labels_in_the_order_of_a_map_are_noticed() {
     let _alone = ALONE.blocking_lock();
     assert!(part(Some(Fault::Unsorted), Path::Straight).is_some());
+}
+
+#[test]
+fn a_node_s_own_clock_in_place_of_the_log_s_is_noticed() {
+    let _alone = ALONE.blocking_lock();
+    assert!(part(Some(Fault::OwnClock), Path::Straight).is_some());
+}
+
+#[test]
+fn a_spare_copy_that_is_not_told_the_time_is_noticed() {
+    let _alone = ALONE.blocking_lock();
+    assert!(part(Some(Fault::Unwrapped), Path::Repeated).is_some());
 }
 
 /// The machines of `state`, each with the worker it is on.
@@ -265,4 +278,113 @@ fn number(node: &Up) -> usize {
         .trim_start_matches("ctl-")
         .parse()
         .expect("a control node's number")
+}
+
+/// The plugins of `state`, each with whether it is on.
+fn on(state: &State) -> Vec<bool> {
+    let plugins = state.table::<Plugins>().in_order();
+    plugins
+        .map(|plugin| plugin.mode() == PluginMode::On)
+        .collect()
+}
+
+/// One change stops every node, and none of them gets past it however often it
+/// is started. Started with the log position that each of them names, they go
+/// on from there without plugins, all alike, and turn them on again later.
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_that_all_stop_at_one_change_go_on_with_the_plugins_off() {
+    let _alone = ALONE.lock().await;
+    tokio::time::timeout(Duration::from_secs(170), async {
+        let keep = tempfile::tempdir().expect("a directory");
+        let mut common = common(&addresses(21, 3));
+        let mut up = Vec::new();
+        for n in 0..3 {
+            up.push(Up::control(&common, n, keep.path()).await);
+        }
+        let changes = log::of_one_point(8, true);
+        let mut rest = changes.iter();
+        let mut asked = 0;
+        let mut before = Position::default();
+        let stops = loop {
+            let change = rest.next().expect("there is one more machine");
+            asked += usize::from(asks_a_plugin(change));
+            if asked == 4 {
+                break change;
+            }
+            before = agreed(&up, 0, change).await;
+        };
+        // One that is behind would stop at a change before this one.
+        for node in &up {
+            node.reached(before).await;
+        }
+        plant(Some(Fault::NoneRuns));
+        let Position(at) = agreed(&up, 0, stops).await;
+        let mut whys = Vec::new();
+        for node in &up {
+            let why = tokio::time::timeout(PATIENCE, async {
+                loop {
+                    if let Some(why) = node.cluster.repository().held() {
+                        return why;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+            whys.push(why.await.expect("it is held up in time"));
+        }
+        println!("{}", whys[0]);
+        assert!(whys[0].contains(&format!("--plugins-off-from {at} ")));
+        assert!(whys.iter().all(|why| *why == whys[0]), "{whys:?}");
+        for node in up {
+            node.down().await;
+        }
+
+        let control = Node::Control(common.controls[0].clone());
+        let first = keep.path().join("ctl-0");
+        match Cluster::start(control, common.clone(), &first).await {
+            Err(Unstarted::Held(why)) => assert_eq!(why, whys[0]),
+            started => panic!("{:?}", started.map(drop)),
+        }
+
+        common.plugins_off_from = NonZeroU64::new(at);
+        let mut up = Vec::new();
+        for n in 0..3 {
+            up.push(Up::control(&common, n, keep.path()).await);
+        }
+        let mut last = Position(at);
+        for change in rest {
+            last = agreed(&up, 1, change).await;
+        }
+        let (_, states) = settled(&up, last).await;
+        for state in &states {
+            assert!(**state == *states[0], "{:?}", placed(state));
+            assert_eq!(state.plugins_off_from(), at);
+        }
+        assert_eq!(on(&states[0]), [false]);
+        let own = |state: &State| {
+            let machines = placed(state).into_iter();
+            machines.filter(|(id, _)| id.starts_with("own-")).count()
+        };
+        assert_eq!(own(&states[0]), 8, "the one they stopped at is there too");
+
+        plant(None);
+        let plugin = states[0].table::<Plugins>().in_order().next();
+        let turned_on = Change {
+            change: Some(C::SetPluginMode(proto::SetPluginMode {
+                plugin: plugin.expect("near is installed").id.clone(),
+                mode: PluginMode::On.into(),
+            })),
+        };
+        let last = agreed(&up, 2, &turned_on).await;
+        let (_, states) = settled(&up, last).await;
+        for state in &states {
+            assert!(**state == *states[0]);
+        }
+        assert_eq!(on(&states[0]), [true]);
+        for node in up {
+            assert_eq!(node.cluster.repository().held(), None);
+            node.down().await;
+        }
+    })
+    .await
+    .expect("the nodes agree in time");
 }

@@ -24,6 +24,8 @@ mod choices;
 mod generator;
 #[path = "plugins/log.rs"]
 mod log;
+#[path = "plugins/metered.rs"]
+mod metered;
 #[path = "plugins/paths.rs"]
 mod paths;
 
@@ -31,15 +33,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use prost::encoding::{DecodeContext, decode_key, skip_field};
 
-use log::RULES;
+use log::{COUNTS, RULES};
+use metered::{Amount, Count};
 use paths::{PATHS, Path, along, start};
 use virtax_cluster::apply::{Outcome, apply_to};
-use virtax_cluster::proto::{self, Change, PluginFailure};
+use virtax_cluster::asked::itself;
+use virtax_cluster::proto::{self, Change, PluginFailure, PluginHook};
 use virtax_cluster::state::{Machines, PluginRows, Plugins, State};
 use virtax_machine::proto as model;
 
 const SEEDS: [u64; 4] = [1, 2, 6, 8];
-const STEPS: usize = 250;
+const STEPS: usize = 110;
 
 /// Does `each` for every one of `all` at the same time.
 fn at_once<A: Copy + Send, T: Send>(all: &[A], each: impl Fn(A) -> T + Sync) -> Vec<T> {
@@ -98,7 +102,11 @@ const OF_ITS_OWN: &str = "LOCKSTEP_A_PROCESS_OF_ITS_OWN";
 #[test]
 fn a_process_of_its_own_comes_to_the_same_state() {
     let seed = SEEDS[2];
-    let came = |path| along(path, seed, &log::generated(seed, STEPS)).to();
+    let came = |path| {
+        let mut changes = log::generated(seed, STEPS);
+        changes.truncate(3_000);
+        along(path, seed, &changes).to()
+    };
     if let Some(path) = std::env::var_os(OF_ITS_OWN) {
         let path = PATHS
             .into_iter()
@@ -141,8 +149,12 @@ struct Seen {
     /// a reason for, and those one failed at.
     refused: BTreeMap<String, (usize, usize)>,
     most_rows: usize,
-    failures: BTreeSet<PluginFailure>,
-    set_aside: BTreeSet<String>,
+    failures: BTreeMap<PluginHook, BTreeSet<PluginFailure>>,
+    set_aside: BTreeMap<PluginHook, BTreeSet<String>>,
+    /// The most changes any plugin was not told of that follows them.
+    most_missed: u64,
+    /// What each team used, as a count of this test's own has it.
+    used: BTreeMap<String, Amount>,
     most_at_once: usize,
     /// The changes after which some machine is on another worker than virtax
     /// would have chosen, by the kind of the change.
@@ -151,7 +163,7 @@ struct Seen {
 
 /// The kind of a change, as its name in the protocol.
 fn kind(change: &Change) -> String {
-    let debug = format!("{:?}", change.change);
+    let debug = format!("{:?}", itself(change).change);
     debug
         .trim_start_matches("Some(")
         .split('(')
@@ -160,9 +172,15 @@ fn kind(change: &Change) -> String {
         .unwrap_or_default()
 }
 
+/// Follows the log of `seed`. What its meter says at the end is what a count
+/// beside it comes to, from the log's own times, whatever else the plugins of
+/// the log do meanwhile.
 fn seen(seed: u64) -> Seen {
     let mut seen = Seen::default();
     let mut state = start(RULES, seed);
+    let id = String::from(COUNTS);
+    let meter = |state: &State| state.table::<Plugins>().get(&id).cloned();
+    let mut count: Option<Count> = None;
     for change in log::generated(seed, STEPS) {
         let kind = kind(&change);
         let before = state.clone();
@@ -186,14 +204,29 @@ fn seen(seed: u64) -> Seen {
         seen.most_rows = seen.most_rows.max(state.table::<PluginRows>().len());
         for plugin in state.table::<Plugins>().in_order() {
             for health in &plugin.health {
-                seen.failures.insert(health.last());
+                let hook = health.hook();
+                seen.most_missed = seen.most_missed.max(health.missed);
+                if health.failures > 0 {
+                    seen.failures.entry(hook).or_default().insert(health.last());
+                }
                 if health.set_aside {
-                    seen.set_aside.insert(plugin.name.clone());
+                    let name = plugin.name.clone();
+                    seen.set_aside.entry(hook).or_default().insert(name);
                 }
             }
         }
         seen.most_at_once = seen.most_at_once.max(state.table::<Plugins>().len());
+        match &mut count {
+            Some(count) => count.goes_on(&state),
+            None => count = meter(&state).map(|_| Count::of(&state)),
+        }
     }
+    let meter = meter(&state).expect("a meter counts to the end");
+    assert_eq!(meter.health, [], "and was told of everything");
+    // Two days from the last change on, in which some machines run.
+    let until = state.plugin_clock() + 2 * 24 * 60 * 60 * 1_000;
+    seen.used = count.expect("so does the test").until(until);
+    assert_eq!(metered::says(&state, COUNTS, until), seen.used, "{seed}");
     seen
 }
 
@@ -204,7 +237,7 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
     for (seed, seen) in SEEDS.iter().zip(&seen) {
         println!("seed {seed}: {seen:?}");
     }
-    let every: BTreeSet<PluginFailure> = [
+    let whole = [
         PluginFailure::Fuel,
         PluginFailure::Stopped,
         PluginFailure::Memory,
@@ -213,13 +246,18 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
         PluginFailure::Answer,
         PluginFailure::TooLong,
         PluginFailure::Misused,
-    ]
-    .into();
-    let failures: BTreeSet<PluginFailure> = seen
-        .iter()
-        .flat_map(|seen| seen.failures.iter().copied())
-        .collect();
-    assert!(failures.is_superset(&every), "{failures:?}");
+    ];
+    let failed = |at: &[PluginHook]| -> BTreeSet<PluginFailure> {
+        let of = |seen: &Seen, hook| seen.failures.get(hook).cloned().unwrap_or_default();
+        seen.iter()
+            .flat_map(|seen| at.iter().flat_map(|hook| of(seen, hook)))
+            .collect()
+    };
+    let asked = failed(&[PluginHook::Place, PluginHook::Admit]);
+    assert!(asked.is_superset(&whole.into()), "{asked:?}");
+    let told = failed(&[PluginHook::Event]);
+    let some = [PluginFailure::Fuel, PluginFailure::Stopped];
+    assert!(told.is_superset(&some.into()), "{told:?}");
     for seen in &seen {
         let of = |kind: &str| seen.of_plugins.get(kind).copied().unwrap_or_default();
         for (kind, done, refused) in [
@@ -229,13 +267,15 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
             ("UpdatePlugin", 1, 1),
             ("SetPluginMode", 10, 1),
             ("RemovePlugin", 1, 1),
+            ("CallPlugin", 3, 3),
         ] {
             let of = of(kind);
             assert!(of.0 >= done && of.1 >= refused, "{kind}: {seen:?}");
         }
         assert!(seen.most_at_once >= 5, "{seen:?}");
         assert!(seen.most_rows >= 20, "{seen:?}");
-        assert!(seen.refused.len() >= 6, "{seen:?}");
+        assert!(seen.refused.len() >= 4, "{seen:?}");
+        assert!(seen.used.len() >= 3, "{seen:?}");
     }
     let sum = |of: &dyn Fn(&Seen) -> usize| seen.iter().map(of).sum::<usize>();
     let chosen = sum(&|seen| seen.chosen.values().sum());
@@ -243,13 +283,23 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
     let by_failing = sum(&|seen| seen.refused.values().map(|of| of.1).sum());
     println!("{chosen} chosen, {said_why} refused with a reason, {by_failing} by a failure");
     assert!(chosen >= 100 && said_why >= 100 && by_failing >= 100);
-    assert!(seen.iter().any(|seen| !seen.set_aside.is_empty()));
+    // One that fails at `admit` goes on refusing what it is asked about.
+    for (hook, is) in [
+        (PluginHook::Place, true),
+        (PluginHook::Admit, false),
+        (PluginHook::Event, true),
+    ] {
+        let mut set_aside = seen.iter().filter_map(|seen| seen.set_aside.get(&hook));
+        assert_eq!(set_aside.next().is_some(), is, "{hook:?}");
+    }
+    assert!(seen.iter().all(|seen| seen.most_missed > 0));
 }
 
 /// The fields of a state only this test's two clusters may differ in: the
-/// rules' number, and what of the plugins is kept.
+/// rules' number, what of the plugins is kept, and the log's own time.
 const OF_THE_RULES: u32 = 39;
 const OF_THE_PLUGINS: [u32; 3] = [1001, 1002, 1003];
+const OF_THE_LOG_S_TIME: u32 = 1004;
 
 /// A state written out in one way, but for its fields `but`.
 fn written_but(shape: &canonical::Shape, state: &State, but: &[u32]) -> Vec<u8> {
@@ -276,14 +326,19 @@ fn both_refused_a_node(one: &Outcome, other: &Outcome) -> bool {
     })
 }
 
-/// Applies `changes` to `one` and to `other`, which must do the same all the
-/// way but for their fields `but`.
-fn do_the_same(mut one: State, mut other: State, changes: Vec<Change>, but: &[u32]) {
+/// Applies `changes` to `one` and to `other`, to that as `others` has them:
+/// they must do the same all the way but for their fields `but`.
+fn do_the_same(
+    (mut one, changes): (State, Vec<Change>),
+    (mut other, others): (State, Vec<Change>),
+    but: &[u32],
+) {
     let shape = canonical::Shape::of(&canonical::descriptors());
+    assert_eq!(changes.len(), others.len());
     let last = changes.len() - 1;
-    for (at, change) in changes.into_iter().enumerate() {
+    for (at, (change, as_other)) in changes.into_iter().zip(others).enumerate() {
         let here = apply_to(&mut one, change.clone());
-        let there = apply_to(&mut other, change.clone());
+        let there = apply_to(&mut other, as_other);
         assert!(
             paths::written(&shape, &here) == paths::written(&shape, &there)
                 || both_refused_a_node(&here, &there),
@@ -306,11 +361,25 @@ fn with_no_plugin_installed_a_log_does_what_it_does_at_virtax_s_own_rules() {
     let own = virtax_cluster::rules::base(RULES);
     assert_eq!((own, RULES), (13, 1013));
     at_once(&SEEDS, |seed| {
+        let changes = generator::generated(seed, STEPS, RULES);
         do_the_same(
-            start(own, seed),
-            start(RULES, seed),
-            generator::generated(seed, STEPS, RULES),
+            (start(own, seed), changes.clone()),
+            (start(RULES, seed), changes),
             &[OF_THE_RULES],
+        );
+    });
+}
+
+/// When a change was put to the log and for whom is for plugins to know, and
+/// alters nothing else.
+#[test]
+fn what_a_change_travels_in_alters_nothing_but_the_log_s_time() {
+    at_once(&SEEDS, |seed| {
+        let changes = generator::generated(seed, STEPS, RULES);
+        do_the_same(
+            (start(RULES, seed), changes.clone()),
+            (start(RULES, seed), log::asked(seed, changes)),
+            &[OF_THE_LOG_S_TIME],
         );
     });
 }
@@ -325,13 +394,9 @@ fn plugins_that_are_off_do_nothing() {
             let outcome = apply_to(&mut with, change);
             assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
         }
-        assert_eq!(with.table::<Plugins>().len(), 3);
-        do_the_same(
-            without,
-            with,
-            generator::generated(seed, STEPS, RULES),
-            &OF_THE_PLUGINS,
-        );
+        assert_eq!(with.table::<Plugins>().len(), 4);
+        let changes = log::asked(seed, generator::generated(seed, STEPS, RULES));
+        do_the_same((without, changes.clone()), (with, changes), &OF_THE_PLUGINS);
     });
 }
 

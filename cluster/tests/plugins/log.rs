@@ -1,15 +1,17 @@
 //! The logs the plugin tests apply: virtax's own generated ones, at the rules
 //! that have plugins, and among their changes plugins installed, configured,
-//! upgraded, turned on and off and removed, and machines that somebody has to
-//! choose a worker for, most of them made from one point, so that they share
-//! its memory. Plugins refuse some of all of it.
+//! upgraded, called, turned on and off and removed, and machines that somebody
+//! has to choose a worker for, most of them made from one point, so that they
+//! share its memory. Plugins refuse some of all of it, and are told of the
+//! rest. Each change says when it was put to the log and for whom.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use lockstep_built::{CHAOS, NEAR, QUOTA};
+use lockstep_built::{CHAOS, METER, NEAR, QUOTA};
 use lockstep_host::limits;
 use lockstep_types::place::{Placing, Why, Worker, write};
+use virtax_cluster::asked::{Envelope, enclosed};
 use virtax_cluster::proto::change::Change as C;
 use virtax_cluster::proto::reported::Reported;
 use virtax_cluster::proto::stored_layer_name::Name;
@@ -45,8 +47,9 @@ impl Dice {
 /// does `body` with its input at local 0, local 1 long.
 pub fn written(name: &str, version: u32, hook: &str, body: &str) -> Vec<u8> {
     let answer = match hook {
-        "place" => "i32",
-        _ => "i64",
+        "event" => "",
+        "place" => "(result i32)",
+        _ => "(result i64)",
     };
     wat::parse_str(format!(
         r#"(module
@@ -57,7 +60,7 @@ pub fn written(name: &str, version: u32, hook: &str, body: &str) -> Vec<u8> {
             (func (export "vx_alloc") (param i32) (result i32) i32.const 1024)
             (func $deeper (param i32) (result i32)
                 (i32.add (call $deeper (local.get 0)) (i32.const 1)))
-            (func (export "vx_{hook}") (param i32 i32) (result {answer}) {body})
+            (func (export "vx_{hook}") (param i32 i32) {answer} {body})
             (@custom "virtax.plugin" "{{\"abi\":1,\"name\":\"{name}\",\"version\":\"{version}\",\"hooks\":[\"{hook}\"]}}"))"#
     ))
     .expect("it is written right")
@@ -104,6 +107,22 @@ pub const REFUSERS: [(&str, &str); 6] = [
     ),
 ];
 
+/// And to follow what happens: each fails at all it is told, but for the last,
+/// which keeps the whole of it.
+pub const WATCHERS: [(&str, &str); 4] = [
+    ("stops-at-event", "unreachable"),
+    ("spins-at-event", "(loop $again (br $again))"),
+    (
+        "writes-and-stops-at-event",
+        "(drop (call $kv_put (i32.const 64) (i32.const 1) (i32.const 64) (i32.const 7)))
+         unreachable",
+    ),
+    (
+        "keeps-what-it-hears",
+        "(drop (call $kv_put (i32.const 64) (i32.const 1) (local.get 0) (local.get 1)))",
+    ),
+];
+
 /// Three workers, a point captured on the first, and then `machines` made of
 /// it, each asked for with no word on where: with the plugin `near` on when
 /// `near`.
@@ -126,8 +145,13 @@ pub fn of_one_point(machines: usize, near: bool) -> Vec<Change> {
 
 /// The examples installed, and off.
 pub fn installed_and_off() -> Vec<Change> {
-    [("near", NEAR), ("chaos", CHAOS), ("quota", QUOTA)]
-        .into_iter()
+    let all = [
+        ("near", NEAR),
+        ("chaos", CHAOS),
+        ("quota", QUOTA),
+        ("meter", METER),
+    ];
+    all.into_iter()
         .map(|(name, module)| Change {
             change: Some(C::InstallPlugin(proto::InstallPlugin {
                 id: format!("plg-{name}"),
@@ -146,6 +170,12 @@ pub fn installed_and_off() -> Vec<Change> {
 /// The log of `seed`: `steps` steps of virtax's generator, and more among
 /// them.
 pub fn generated(seed: u64, steps: usize) -> Vec<Change> {
+    asked(seed, proposed(seed, steps))
+}
+
+/// The changes of [`generated`] as they are proposed: whoever leads says when
+/// each was put to the log.
+pub fn proposed(seed: u64, steps: usize) -> Vec<Change> {
     let mut log = Log::of(seed);
     for (at, change) in generator::generated(seed, steps, RULES)
         .into_iter()
@@ -155,20 +185,66 @@ pub fn generated(seed: u64, steps: usize) -> Vec<Change> {
         match at {
             // By then the workers have joined and said how large they are.
             FIRST => log.begins(),
-            _ if at > FIRST && log.dice.roll(3) == 0 => log.step(),
+            _ if at > FIRST && log.dice.roll(5) == 0 => log.step(),
             _ => {}
         }
     }
     log.changes
 }
 
+/// `changes` as those who lead by turns put them to the log, some for one of a
+/// few callers. The clocks of two leaders differ, so now and then a time is
+/// earlier than the last one, and a change logged before the cluster agreed on
+/// these rules says neither.
+pub fn asked(seed: u64, changes: Vec<Change>) -> Vec<Change> {
+    const HOUR: u64 = 60 * 60 * 1_000;
+    let mut dice = Dice(!seed);
+    let mut clock = 1_798_500_000_000;
+    let mut said = Vec::with_capacity(changes.len());
+    for change in changes {
+        clock += match dice.roll(12) {
+            0 => dice.roll(5 * HOUR),
+            1 => 0,
+            _ => dice.roll(3_000),
+        };
+        let behind = match dice.roll(8) {
+            0 => dice.roll(40_000),
+            _ => 0,
+        };
+        let caller = (dice.roll(3) != 0).then(|| proto::Caller {
+            person: format!("person-{}", dice.roll(3)),
+            key: format!("key-{}", dice.roll(5)),
+        });
+        let bare = matches!(change.change, None | Some(C::RaiseRules(_))) || dice.roll(50) == 0;
+        let at = clock - behind;
+        said.push(match bare {
+            true => change,
+            false => enclosed(
+                change,
+                Envelope {
+                    at,
+                    caller,
+                    ..Envelope::default()
+                },
+            ),
+        });
+    }
+    said
+}
+
 const FIRST: usize = 12;
+/// The plugins a log has at once, but for some that come for a while.
+const AT_ONCE: usize = 7;
 const POINT: &str = "shared";
 const POINT_MEMORY: &str = "shared-memory";
 const POINT_DISK: &str = "shared-boot";
 
 /// The plugin that uses nearly all its fuel ([`Log::one_at_the_edge`]).
 pub const EDGE: &str = "plg-edge";
+
+/// The meter that is on from the first machine of a log to its end, and that
+/// nothing in the log changes. Others come and go.
+pub const COUNTS: &str = "plg-counts";
 
 /// [`CHAOS`] in another file: a section that says nothing is added to it.
 fn another_chaos() -> Vec<u8> {
@@ -184,7 +260,9 @@ enum Module {
     Near,
     Chaos,
     Quota,
-    /// One of [`WRITTEN`] or [`REFUSERS`]: its name, its hook and its body.
+    Meter,
+    /// One of [`WRITTEN`], [`REFUSERS`] or [`WATCHERS`]: its name, its hook
+    /// and its body.
     Written(&'static str, &'static str, &'static str),
 }
 
@@ -194,6 +272,7 @@ impl Module {
             Self::Near => "near",
             Self::Chaos => "chaos",
             Self::Quota => "quota",
+            Self::Meter => "meter",
             Self::Written(name, ..) => name,
         }
     }
@@ -204,6 +283,7 @@ impl Module {
             Self::Near => NEAR.to_vec(),
             Self::Chaos => CHAOS.to_vec(),
             Self::Quota => QUOTA.to_vec(),
+            Self::Meter => METER.to_vec(),
             Self::Written(name, hook, body) => written(name, version, hook, body),
         }
     }
@@ -212,8 +292,8 @@ impl Module {
 struct Log {
     dice: Dice,
     changes: Vec<Change>,
-    /// The ids of the plugins installed so far, removed ones among them, and
-    /// the module of each.
+    /// The ids of the plugins that are there, and the module of each: a few
+    /// were removed, or never taken.
     plugins: Vec<(String, Module)>,
     installed: u64,
     /// Which of [`WRITTEN`] comes next: they take turns, from another one on
@@ -264,6 +344,7 @@ impl Log {
     }
 
     fn begins(&mut self) {
+        self.one_that_counts();
         self.one_at_the_edge();
         self.install(Module::Near, &[]);
         self.point();
@@ -276,13 +357,13 @@ impl Log {
     }
 
     fn step(&mut self) {
-        match self.dice.roll(32) {
+        match self.dice.roll(40) {
             0 | 1 => self.some_plugin(),
             2 => self.a_plugin_that_is_none(),
             3..=5 => self.some_mode(),
             6 | 7 => {
                 if let Some((plugin, _)) = self.dice.of(&self.plugins).cloned() {
-                    self.push(C::RemovePlugin(proto::RemovePlugin { plugin }));
+                    self.remove(plugin);
                 }
             }
             8..=15 => self.machine(),
@@ -293,6 +374,9 @@ impl Log {
             21 | 22 => self.some_settings(),
             23 => self.some_name(),
             24 => self.the_one_at_the_edge_is_asked(),
+            25..=29 => self.some_call(),
+            30 => self.a_watcher_comes_and_goes(),
+            31 => self.a_meter_comes_and_goes(),
             _ => self.some_machine_goes_on(),
         }
     }
@@ -327,6 +411,20 @@ impl Log {
             mode: mode.into(),
         }));
         id
+    }
+
+    /// Installs a meter ahead of all others, so that it is told first.
+    fn one_that_counts(&mut self) {
+        self.push(C::InstallPlugin(proto::InstallPlugin {
+            id: String::from(COUNTS),
+            module: METER.to_vec(),
+            settings: Vec::new(),
+            described: Some(model::Described {
+                name: Some(String::from("counts")),
+                ..Default::default()
+            }),
+            mode: PluginMode::On.into(),
+        }));
     }
 
     /// Installs `chaos` so that it uses nearly all its fuel at `place`. It is
@@ -369,6 +467,12 @@ impl Log {
     }
 
     fn some_plugin(&mut self) {
+        // As many as a cluster takes would make every change a long one.
+        if self.plugins.len() >= AT_ONCE
+            && let Some((plugin, _)) = self.dice.of(&self.plugins).cloned()
+        {
+            self.remove(plugin);
+        }
         match self.dice.roll(8) {
             0 => {
                 let full_at = self.dice.roll(120).to_string();
@@ -435,6 +539,21 @@ impl Log {
         }));
     }
 
+    fn remove(&mut self, plugin: String) {
+        if self.dice.roll(8) != 0 {
+            self.plugins.retain(|(known, _)| *known != plugin);
+        }
+        self.push(C::RemovePlugin(proto::RemovePlugin { plugin }));
+    }
+
+    /// The end of one that came for a while.
+    fn goes(&mut self, plugin: String) {
+        match self.dice.roll(4) {
+            0 => self.mode(plugin, PluginMode::Off),
+            _ => self.remove(plugin),
+        }
+    }
+
     fn some_mode(&mut self) {
         let Some((plugin, _)) = self.dice.of(&self.plugins).cloned() else {
             return;
@@ -446,8 +565,8 @@ impl Log {
         self.mode(plugin, mode);
     }
 
-    /// While one of [`REFUSERS`] is on next to nothing is done, so it is
-    /// turned off soon.
+    /// While one of [`REFUSERS`] is on next to nothing is done, so it goes
+    /// soon.
     fn a_refuser_comes_and_goes(&mut self) {
         let Some((name, body)) = self.dice.of(&REFUSERS).copied() else {
             return;
@@ -458,7 +577,83 @@ impl Log {
         self.machine();
         self.some_machine_goes_on();
         self.some_machine_goes_on();
-        self.mode(plugin, PluginMode::Off);
+        self.goes(plugin);
+    }
+
+    /// One that fails at all it is told is turned on again before it is set
+    /// aside, and then removed, or stays until it is.
+    fn a_watcher_comes_and_goes(&mut self) {
+        let Some((name, body)) = self.dice.of(&WATCHERS).copied() else {
+            return;
+        };
+        let plugin = self.install(Module::Written(name, "event", body), &[]);
+        for _ in 0..2 + self.dice.roll(3) {
+            self.machine();
+            self.some_machine_goes_on();
+        }
+        self.mode(plugin.clone(), PluginMode::On);
+        self.some_machine_goes_on();
+        if self.dice.roll(3) != 0 {
+            self.remove(plugin);
+        }
+    }
+
+    /// A meter is off for a while, counts by another label, and forgets.
+    fn a_meter_comes_and_goes(&mut self) {
+        let plugin = self.install(Module::Meter, &[]);
+        self.machine();
+        self.mode(plugin.clone(), PluginMode::Off);
+        self.some_machine_goes_on();
+        self.mode(plugin.clone(), PluginMode::On);
+        self.some_machine_goes_on();
+        let label = match self.dice.roll(3) {
+            0 => String::from("team"),
+            _ => format!("key-{}", self.dice.roll(12)),
+        };
+        self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
+            plugin: plugin.clone(),
+            set: set(&[("label", label)]),
+            unset: Vec::new(),
+        }));
+        self.machine();
+        let before = format!("2026-12-{}", 28 + self.dice.roll(4));
+        self.call(plugin.clone(), "forget", &[("before", before)]);
+        self.machine();
+        self.goes(plugin);
+    }
+
+    fn call(&mut self, plugin: String, call: &str, args: &[(&str, String)]) {
+        let args = args.iter().map(|(name, value)| proto::PluginValue {
+            name: String::from(*name),
+            value: value.clone(),
+        });
+        self.push(C::CallPlugin(proto::CallPlugin {
+            plugin,
+            call: String::from(call),
+            args: args.collect(),
+        }));
+    }
+
+    /// Mostly a command of a plugin that has it. Now and then the plugin is
+    /// off or gone by then, or has no such command.
+    fn some_call(&mut self) {
+        let has_one = |(_, module): &&(String, Module)| matches!(module, Module::Chaos);
+        let have_one: Vec<_> = self.plugins.iter().filter(has_one).cloned().collect();
+        let plugin = match self.dice.roll(8) {
+            0 => self.dice.of(&self.plugins),
+            _ => self.dice.of(&have_one),
+        };
+        let Some((plugin, _)) = plugin.cloned() else {
+            return;
+        };
+        let call = match self.dice.roll(8) {
+            0 => "look",
+            _ => "stir",
+        };
+        let args: Vec<_> = (0..self.dice.roll(3))
+            .map(|_| ("word", self.dice.roll(1 << 20).to_string()))
+            .collect();
+        self.call(plugin, call, &args);
     }
 
     /// Teams reach their limits, which are then changed; what is not of a
@@ -484,7 +679,7 @@ impl Log {
         for _ in 0..3 {
             self.machine();
         }
-        self.mode(plugin, PluginMode::Off);
+        self.goes(plugin);
     }
 
     /// Another version of a plugin, or now and then of another one.

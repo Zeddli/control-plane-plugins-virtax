@@ -27,6 +27,7 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMe
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider, Temporality};
 use virtax_cluster::apply::{Outcome, apply_again, apply_noting, tried};
+use virtax_cluster::asked::Envelope;
 use virtax_cluster::proto;
 use virtax_machine::proto as model;
 
@@ -94,7 +95,7 @@ fn a_question_counts_once_for_each_change_that_is_agreed() {
     let mut copy = state.clone();
     for change in log::of_one_point(MACHINES, true) {
         let asked = change.change.clone().expect("it is not empty");
-        tried(&state, asked).expect("the cluster would take it");
+        tried(&state, asked, Envelope::default()).expect("the cluster would take it");
         let noted = apply_noting(&mut state, change.clone());
         assert!(matches!(noted.outcome, Outcome::Done(_)), "{change:?}");
         apply_again(&mut copy, change, noted.collected).expect("the copy can ask it");

@@ -3207,6 +3207,14 @@ pub const NOT_MADE: &[(&str, &str)] = &[
         "of the rules with plugins: below them it is refused as an empty change, as by every build before; plugins/log.rs puts it into the logs made here, for plugins.rs",
     ),
     (
+        "CallPlugin",
+        "of the rules with plugins: below them it is refused as an empty change, as by every build before; plugins/log.rs puts it into the logs made here, for plugins.rs",
+    ),
+    (
+        "Asked",
+        "of the rules with plugins: below them it is refused; plugins/log.rs puts the changes made here into it, for plugins.rs",
+    ),
+    (
         "Reported::HoldsNothing",
         "of the tenth rules, and the fixtures are logs at rules 5: below them it is refused as a report of nothing, as by every build before",
     ),
