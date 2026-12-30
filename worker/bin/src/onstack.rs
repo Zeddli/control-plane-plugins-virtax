@@ -120,17 +120,106 @@ mod tests {
         assert_eq!(installed(libc::SIGINT), Some(true));
     }
 
-    /// Nothing of the worker's own listens for a signal but through
-    /// [`super::signal`]: no other file names tokio's `signal`, signal-hook
-    /// or sigaction, so that none comes without SA_ONSTACK.
+    /// The places of the crates the worker links that install a handler,
+    /// and why each may: every other is refused.
+    const MAY_INSTALL: [(&str, &str); 3] = [
+        (
+            "worker/bin/src/onstack.rs",
+            "the one way in, which gives SA_ONSTACK",
+        ),
+        (
+            "guest/program/src/lib.rs",
+            "stop_on_signals' SIGTERM and SIGINT, given SA_ONSTACK right after in all three starts",
+        ),
+        (
+            "worker/vmm/src/vm/vcpu.rs",
+            "the vmm's kick, installed only in the vmm's own process",
+        ),
+    ];
+
+    /// The source directories of every crate of this workspace the worker
+    /// links (its normal dependencies, as far as they go, and itself), from
+    /// cargo's own metadata.
+    fn linked_sources() -> Vec<std::path::PathBuf> {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
+        let metadata = std::process::Command::new(cargo)
+            .args(["metadata", "--format-version", "1", "--offline"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("cargo metadata runs");
+        assert!(
+            metadata.status.success(),
+            "{}",
+            String::from_utf8_lossy(&metadata.stderr)
+        );
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&metadata.stdout).expect("cargo metadata reads");
+        let packages = metadata["packages"].as_array().expect("packages");
+        let nodes = metadata["resolve"]["nodes"].as_array().expect("nodes");
+        let worker = packages
+            .iter()
+            .find(|package| package["name"] == "virtax-worker")
+            .and_then(|package| package["id"].as_str())
+            .expect("the worker");
+        let mut linked = std::collections::BTreeSet::new();
+        let mut next = vec![worker.to_owned()];
+        while let Some(id) = next.pop() {
+            if !linked.insert(id.clone()) {
+                continue;
+            }
+            let node = nodes
+                .iter()
+                .find(|node| node["id"] == id.as_str())
+                .expect("a node");
+            for dependency in node["deps"].as_array().into_iter().flatten() {
+                let normal = dependency["dep_kinds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|kind| kind["kind"].is_null());
+                if normal && let Some(id) = dependency["pkg"].as_str() {
+                    next.push(id.to_owned());
+                }
+            }
+        }
+        packages
+            .iter()
+            .filter(|package| package["source"].is_null())
+            .filter(|package| package["id"].as_str().is_some_and(|id| linked.contains(id)))
+            .filter_map(|package| package["manifest_path"].as_str())
+            .filter_map(|manifest| {
+                std::path::Path::new(manifest)
+                    .parent()
+                    .map(|at| at.join("src"))
+            })
+            .collect()
+    }
+
+    /// Nothing the worker links listens for a signal but through
+    /// [`super::signal`], or at one of [`MAY_INSTALL`]: no other file of the
+    /// workspace's crates it links names tokio's unix `signal`, signal-hook
+    /// or a handler set through sigaction or signal (setting SIG_IGN or
+    /// SIG_DFL installs none), so that none comes without SA_ONSTACK.
     #[test]
     fn nothing_but_onstack_registers_a_signal_handler() {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("the workspace")
+            .to_path_buf();
+        let sources = linked_sources();
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.ends_with("guest/program/src")),
+            "the walk reaches what the worker links: {sources:?}"
+        );
         let mut found = Vec::new();
-        let mut directories =
-            vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut directories = sources;
         while let Some(directory) = directories.pop() {
             for entry in std::fs::read_dir(&directory)
-                .expect("the sources")
+                .into_iter()
+                .flatten()
                 .flatten()
             {
                 let path = entry.path();
@@ -138,29 +227,35 @@ mod tests {
                     directories.push(path);
                     continue;
                 }
+                let at = path
+                    .strip_prefix(&workspace)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned();
                 if path.extension().is_none_or(|extension| extension != "rs")
-                    || path.file_name().is_some_and(|name| name == "onstack.rs")
+                    || MAY_INSTALL.iter().any(|(place, _)| at == *place)
                 {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).expect("a source");
-                for (at, line) in text.lines().enumerate() {
-                    // tokio's own `signal`, by any path, or signal-hook's
-                    // or sigaction itself; SignalKind alone registers nothing.
-                    let tokio_s = line.contains("tokio::signal")
+                for (number, line) in text.lines().enumerate() {
+                    let tokio_s = line.contains("tokio::signal::unix")
                         && line
                             .replace("tokio::signal::unix", "")
                             .replace("SignalKind", "")
                             .contains("signal");
-                    if tokio_s || line.contains("signal_hook") || line.contains("sigaction(") {
-                        found.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
+                    let ignored = line.contains("SIG_IGN") || line.contains("SIG_DFL");
+                    let set =
+                        (line.contains("sigaction(") || line.contains("libc::signal(")) && !ignored;
+                    if tokio_s || line.contains("signal_hook") || set {
+                        found.push(format!("{at}:{}: {}", number + 1, line.trim()));
                     }
                 }
             }
         }
         assert!(
             found.is_empty(),
-            "registers a signal outside onstack.rs: {found:#?}"
+            "installs a signal handler outside onstack: {found:#?}"
         );
     }
 
