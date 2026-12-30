@@ -12390,6 +12390,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         // What is saved is always something its own record can build: a
         // capture's point names the devices its machine had at the ask, and
         // a hibernation and a move carry the machine as its record has it.
+        // Whether the cluster had agreed the point as its hold began: a
+        // capture's it has; a hibernation's comes to be with its taking. The
+        // agreed state, never this worker's view: its own report of a
+        // taking, still on its way, is no point the cluster had.
+        let had = self.parts.cluster.agreed().points.contains_key(point);
         let point_named = state
             .points
             .get(point)
@@ -12879,7 +12884,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             });
         }
         self.save(&taken);
-        self.keep(point, &taken, seen).await;
+        self.keep(point, &taken, seen, had).await;
         let regions = lock(&self.held)
             .0
             .get(id)
@@ -12994,30 +12999,43 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// Orders the storage server to keep `point`'s state, once the cluster
     /// has agreed that the point was taken, so that the worker can answer
     /// for it when the storage server asks: this worker's own report of the
-    /// taking, still on its way, is not enough.
-    async fn keep(&self, point: &PointId, taken: &Taken, seen: Option<SeenFile>) {
+    /// taking, still on its way, is not enough. A point the cluster had and
+    /// no longer has, removed before it agreed it taken, is never so: its
+    /// state is not kept, the wait ends at once, and what was frozen and
+    /// saved for it goes as for any point removed. `had` says whether the
+    /// cluster had the point as its hold began: a hibernation's point, which
+    /// the cluster has only once its taking is, is waited for until it is
+    /// seen.
+    async fn keep(&self, point: &PointId, taken: &Taken, seen: Option<SeenFile>, had: bool) {
         if taken.state.0.is_empty() {
             tracing::error!(%point, "a point's state is not kept without its bytes");
             return;
         }
         let cluster = Arc::clone(&self.parts.cluster);
+        let had = AtomicBool::new(had);
         let agreed = self
             .waiting(
                 KNOWING,
                 "the cluster to agree that its point was taken",
                 |_| false,
                 Wakes::AlsoOnTheCluster,
-                || {
-                    cluster
-                        .agreed()
-                        .points
-                        .get(point)
-                        .is_some_and(|found| found.taken.is_some())
+                || match cluster.agreed().points.get(point) {
+                    Some(found) => {
+                        had.store(true, Ordering::Relaxed);
+                        found.taken.is_some()
+                    }
+                    // A hibernation's point is in the cluster only once
+                    // its taking is: one never seen is waited for.
+                    None => had.load(Ordering::Relaxed),
                 },
             )
             .await;
         if let Err(error) = agreed {
             tracing::warn!(%point, "the point's state is not kept yet: {error:#}");
+            return;
+        }
+        if !self.parts.cluster.agreed().points.contains_key(point) {
+            tracing::info!(%point, "the point was removed before the cluster agreed that it was taken: its state is not kept, and what was saved for it goes as for any point removed");
             return;
         }
         lock(&self.sent).insert(point.clone(), taken.state.clone());
@@ -13093,7 +13111,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         Ok(seen) => seen,
                         Err(error) => return self.call_off(state, id, &point, &error).await,
                     };
-                    self.keep(&point, &taken, seen).await;
+                    let had = self.parts.cluster.agreed().points.contains_key(&point);
+                    self.keep(&point, &taken, seen, had).await;
                 }
                 // A save cut since the state was taken (failed, or not
                 // answered by a storage server that started again) is
