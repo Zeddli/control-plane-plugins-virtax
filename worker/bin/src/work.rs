@@ -277,7 +277,24 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 /// has fewer: past that they are merged too, and the point goes on naming
 /// the layers it had, which stay in the pool while it names them. Another
 /// machine's region always holds its layers back.
-fn mergeable(state: &State, id: &MachineId, under: &[MemoryLayerName]) -> Vec<MemoryLayerName> {
+///
+/// A region that is not certainly the machine's own ([`uncertain`], as a
+/// start reads it) is never merged: the merged layer is named for the
+/// machine, and would take away the names that tell.
+fn mergeable(
+    state: &State,
+    id: &MachineId,
+    under: &[MemoryLayerName],
+    own: &MemoryLayerName,
+) -> Vec<MemoryLayerName> {
+    let whole = Region {
+        at: 0,
+        size: 0,
+        layers: under.iter().chain(std::iter::once(own)).cloned().collect(),
+    };
+    if uncertain(id, &whole, &Chains::of(state)).is_some() {
+        return Vec::new();
+    }
     let points_hold = under.len() < MOST_LAYERS / 2;
     let elsewhere: BTreeSet<&MemoryLayerName> = state
         .points
@@ -3669,33 +3686,141 @@ fn own_of(layer: &MemoryLayerName) -> Option<(&str, u128)> {
     (!machine.is_empty()).then_some((machine, made))
 }
 
+/// The chains of layers the record holds, by the machine each is of: every
+/// point's regions, and every machine's regions as it runs them now (their
+/// own layer last).
+#[derive(Debug, Default)]
+pub(super) struct Chains {
+    pub(super) points: Vec<(MachineId, Vec<MemoryLayerName>)>,
+    pub(super) regions: Vec<(MachineId, Vec<MemoryLayerName>)>,
+}
+
+impl Chains {
+    pub(super) fn of(state: &State) -> Self {
+        Self {
+            points: state
+                .points
+                .values()
+                .filter_map(|point| point.taken.as_ref().map(|taken| (&point.of, taken)))
+                .flat_map(|(of, taken)| {
+                    taken
+                        .memory
+                        .iter()
+                        .map(move |region| (of.clone(), region.layers.clone()))
+                })
+                .collect(),
+            regions: state
+                .machines
+                .iter()
+                .flat_map(|(id, machine)| {
+                    machine
+                        .regions
+                        .iter()
+                        .map(move |region| (id.clone(), region.layers.clone()))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Why `region`, of a point of machine `of`, is not certainly `of`'s own:
+/// none when it is. Every layer's name says the machine it was made for
+/// ([`own_of`]); a sound region of `of` is a base, possibly empty, under a
+/// run of `of`'s own layers, and its base is a copy's: the frozen layers of
+/// a point, never another machine's live memory. Certain when, read in the
+/// record's chains (`chains`):
+/// - (i) every layer above the lowest of `of`'s is `of`'s: another's layer
+///   over one of ours is a freeze another machine made of our memory;
+/// - (ii) its base is the whole of a region of a point of the machine its
+///   top layer is named for, or lies under that machine's layers in one of
+///   its points or of its regions, and no machine runs a region whose own
+///   layer is in it: a base no point and no region of its machine shows,
+///   its source gone, cannot be told and is not certain;
+/// - (iii) none of `of`'s own layers lies over another machine's in that
+///   machine's points or regions: that is a freeze `of` made into another
+///   machine's region.
+fn uncertain(of: &MachineId, region: &Region, chains: &Chains) -> Option<String> {
+    let layers = &region.layers;
+    let mut named = Vec::with_capacity(layers.len());
+    for layer in layers {
+        match own_of(layer) {
+            Some((machine, _)) => named.push(machine),
+            None => return Some(format!("its layer {layer} names no machine")),
+        }
+    }
+    let Some(lowest) = named.iter().position(|machine| *machine == of.0) else {
+        return Some(String::from("none of its layers is the machine's own"));
+    };
+    if let Some(over) = named[lowest..].iter().position(|machine| *machine != of.0) {
+        return Some(format!(
+            "its layer {} lies over the machine's own",
+            layers[lowest + over]
+        ));
+    }
+    let (base, own) = layers.split_at(lowest);
+    if let Some(top) = base.last() {
+        let source = named[lowest - 1];
+        let shows = |chains: &[(MachineId, Vec<MemoryLayerName>)], longer: bool| {
+            chains.iter().any(|(machine, chain)| {
+                machine.0 == source
+                    && chain.starts_with(base)
+                    && (!longer || chain.len() > base.len())
+            })
+        };
+        if !shows(&chains.points, false) && !shows(&chains.regions, true) {
+            return Some(format!(
+                "the layers under the machine's own, up to {top}, are of no point and no region the record has"
+            ));
+        }
+        let run = chains.regions.iter().find(|(machine, chain)| {
+            machine != of && chain.last().is_some_and(|live| base.contains(live))
+        });
+        if let Some((machine, chain)) = run {
+            return Some(format!(
+                "the layer {} under the machine's own is one machine {machine} runs on",
+                chain.last().map_or("", |live| live.0.as_str())
+            ));
+        }
+    }
+    for (machine, chain) in chains.points.iter().chain(&chains.regions) {
+        if machine == of {
+            continue;
+        }
+        let Some(theirs) = chain
+            .iter()
+            .position(|layer| own_of(layer).is_some_and(|(made, _)| made == machine.0))
+        else {
+            continue;
+        };
+        if let Some(layer) = chain[theirs..].iter().find(|layer| own.contains(layer)) {
+            return Some(format!(
+                "its layer {layer} lies over machine {machine}'s own in that machine's chain"
+            ));
+        }
+    }
+    None
+}
+
 /// The regions of a point a machine is started or woken from, one for each
-/// place: where the point lists regions that overlap (a run that ended
-/// unseen left one beside the next, before #3041), of those whose newest
-/// layer was made as the point's own machine's, `of`, the one made last. A
-/// region whose newest layer was made as another machine's is never made
-/// (public 2966's borrowed region), whatever else the point lists. A place
-/// none of whose regions is the machine's own refuses the start. Answers
-/// the regions kept, in their order, and what was left out, said for the log.
+/// place: of those the point lists there, the ones certainly the point's
+/// own machine's, `of` ([`uncertain`]), and of those the one made last
+/// (where a run that ended unseen left one beside the next, before #3041).
+/// A place where none is certainly `of`'s refuses the start: nothing that
+/// cannot be told is made. Answers the regions kept, in their order, and
+/// what was left out, said for the log.
 ///
 /// Why "made last" is the run that went on: a hold freezes a machine's
 /// regions in the order its record holds them, each given a new own layer
 /// stamped as it is frozen, and the record keeps that order (take_up keeps
 /// it; make pushes a new region after those it holds). A region left beside
-/// the next, or borrowed, came into the record before the region the machine
-/// runs on, so at every freeze after, the region it runs on is frozen later
-/// and its newest layer is stamped later.
+/// the next came into the record before the region the machine runs on, so
+/// at every freeze after, the region it runs on is frozen later and its
+/// newest layer is stamped later.
 fn one_per_place(
     of: &MachineId,
     regions: Vec<Region>,
+    chains: &Chains,
 ) -> Result<(Vec<Region>, Vec<String>), String> {
-    let theirs = |region: &Region| {
-        region
-            .layers
-            .last()
-            .and_then(own_of)
-            .is_some_and(|(machine, _)| machine != of.0.as_str())
-    };
     let made = |region: &Region| {
         region
             .layers
@@ -3717,19 +3842,25 @@ fn one_per_place(
     }
     for place in places {
         let at = place[0].at;
-        let (others, own): (Vec<Region>, Vec<Region>) = place.into_iter().partition(theirs);
-        for other in &others {
-            said.push(format!(
-                "a region at {} whose newest layer, {}, was made as another machine's is not made",
-                other.at,
-                other.layers.last().map_or("", |layer| layer.0.as_str())
-            ));
+        let mut own = Vec::new();
+        let mut why = Vec::new();
+        for region in place {
+            match uncertain(of, &region, chains) {
+                None => own.push(region),
+                Some(uncertain) => {
+                    said.push(format!(
+                        "a region at {} is not made: {uncertain}",
+                        region.at
+                    ));
+                    why.push(uncertain);
+                }
+            }
         }
-        let mut own = own;
         own.sort_by_key(made);
         let Some(newest) = own.pop() else {
             return Err(format!(
-                "the point lists no region of the machine's own at {at}, only another machine's: it is not started from it"
+                "the point lists no region at {at} that is certainly the machine's own ({}): it is not started from it",
+                why.join("; ")
             ));
         };
         for older in &own {
@@ -10573,7 +10704,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .regions
             .iter()
             .filter(|region| region.under.len() + 1 > self.longest)
-            .map(|region| (region, mergeable(state, id, &region.under)))
+            .map(|region| (region, mergeable(state, id, &region.under, &region.own)))
             .find(|(_, run)| !run.is_empty())
         else {
             return Ok(());
@@ -11515,17 +11646,18 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         .get(point)
                         .map_or_else(|| id.clone(), |found| found.of.clone())
                 });
-                let (kept, said) = match one_per_place(&of, std::mem::take(&mut taken.memory)) {
+                let chains = Chains::of(&self.parts.cluster.state());
+                let (kept, said) = match one_per_place(
+                    &of,
+                    std::mem::take(&mut taken.memory),
+                    &chains,
+                ) {
                     Ok(kept) => kept,
                     Err(why) => {
-                        waiting::says(
-                            id,
-                            waiting::Source::Worker,
-                            format!(
-                                "its point {point} cannot be used: part of the memory it lists is another machine's, and none of it is the machine's own there, so it does not start or wake from it; a stop boots it from its disks"
-                            ),
+                        // Said as the machine's waiting by the failure itself.
+                        bail!(
+                            "its point {point} cannot be used: {why}; it is not started or woken from it, and runs from nothing else of it"
                         );
-                        bail!("{why}");
                     }
                 };
                 for said in said {
@@ -13599,6 +13731,26 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if deepest + 1 > MOST_LAYERS {
             let why = format!(
                 "it can only switch through a point ({}), and its memory has {deepest} layers, too many for that point's freeze",
+                through.says()
+            );
+            tracing::warn!(%id, %to, "the move is called off: {why}");
+            self.stay(id, wanted, to, &why, None).await;
+            return Ok(());
+        }
+        // The worker it moves to starts it from the point, and makes only
+        // what is certainly the machine's own: a region it would not make is
+        // found here, before anything is held, and the move called off, so
+        // that the machine runs on here.
+        let regions: Vec<Region> = lock(&self.held)
+            .0
+            .get(id)
+            .into_iter()
+            .flat_map(|held| &held.regions)
+            .map(HeldRegion::region)
+            .collect();
+        if let Err(why) = one_per_place(id, regions, &Chains::of(&self.parts.cluster.state())) {
+            let why = format!(
+                "it can only switch through a point ({}), and the worker it moves to would not start it from that point: {why}",
                 through.says()
             );
             tracing::warn!(%id, %to, "the move is called off: {why}");
