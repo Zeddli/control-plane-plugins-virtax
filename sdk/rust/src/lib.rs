@@ -92,7 +92,7 @@ pub use nodes::{
 };
 pub use plugin::{
     CallPlugin, ConfigurePlugin, HookHealth, InstallPlugin, ListPlugins, Plugin, PluginAnswer,
-    PluginCall, PluginHandle, Plugins, UpdatePlugin,
+    PluginCall, PluginHandle, PluginShadow, Plugins, UpdatePlugin,
 };
 pub use point::{
     ListPoints, PinPoint, Point, PointDisk, PointHandle, PointState, Points, ReadyPoint,

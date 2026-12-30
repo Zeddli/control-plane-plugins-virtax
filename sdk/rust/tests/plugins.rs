@@ -62,6 +62,24 @@ fn quota() -> p::PluginSeen {
     }
 }
 
+/// The same in shadow, where it would have refused two changes.
+fn in_shadow() -> p::PluginSeen {
+    p::PluginSeen {
+        enabled: false,
+        shadow: Some(p::ShadowSeen {
+            since: Some(prost_types::Timestamp {
+                seconds: 1_798_500_200,
+                nanos: 0,
+            }),
+            refused: 2,
+            why: "the plugin quota refused it: team blue would have 12 machines, and may have 10"
+                .into(),
+            elsewhere: 0,
+        }),
+        ..quota()
+    }
+}
+
 #[tokio::test]
 async fn a_plugin_is_the_same_json_as_the_apis() {
     let (fake, client) = Fake::start().await;
@@ -75,7 +93,7 @@ async fn a_plugin_is_the_same_json_as_the_apis() {
         }),
         ..Default::default()
     };
-    for wire in [quota(), bare] {
+    for wire in [quota(), in_shadow(), bare] {
         fake.answer("Plugin.Get", &wire);
         let plugin = client.plugins().get("quota").await.unwrap();
         let sdk = serde_json::to_value(&plugin).unwrap();
@@ -94,6 +112,7 @@ async fn plugins_are_asked_for_with_what_their_builders_were_given() {
         "Upgrade",
         "Configure",
         "Enable",
+        "Shadow",
         "Disable",
     ] {
         fake.answer(&format!("Plugin.{method}"), &quota());
@@ -127,6 +146,10 @@ async fn plugins_are_asked_for_with_what_their_builders_were_given() {
     client.plugins().install(b"another".to_vec()).await.unwrap();
     let asked = fake.asked::<p::InstallRequest>("Plugin.Install");
     assert_eq!((asked[1].mode(), &asked[1].described), (p::Mode::On, &None));
+    let tried = client.plugins().install(b"a third".to_vec()).shadow();
+    tried.await.unwrap();
+    let asked = fake.asked::<p::InstallRequest>("Plugin.Install");
+    assert_eq!(asked[2].mode(), p::Mode::Shadow);
 
     let plugin = client.plugin("quota");
     plugin
@@ -146,6 +169,13 @@ async fn plugins_are_asked_for_with_what_their_builders_were_given() {
     plugin.update().name("limits").await.unwrap();
     plugin.upgrade(b"the next".to_vec()).await.unwrap();
     plugin.disable().await.unwrap();
+    fake.answer("Plugin.Shadow", &in_shadow());
+    let tried = plugin.shadow().await.unwrap();
+    let noted = tried.shadow.expect("it is in shadow");
+    assert_eq!((noted.refused, noted.elsewhere), (2, 0));
+    assert!(noted.why.ends_with("and may have 10") && !tried.enabled);
+    let asked = fake.asked::<p::ShadowRequest>("Plugin.Shadow");
+    assert_eq!(asked[0].plugin, "quota");
     // One that is at hand names itself.
     client.plugin(&installed).enable().await.unwrap();
     let asked = fake.asked::<p::UpgradeRequest>("Plugin.Upgrade");

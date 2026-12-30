@@ -1175,6 +1175,7 @@ impl Serialize for crate::Plugin {
         out.field("id", &self.id)?;
         out.field("layer", &self.layer)?;
         out.field("enabled", &self.enabled)?;
+        out.maybe("shadow", self.shadow.as_ref())?;
         out.field("name", &self.name)?;
         out.field("version", &self.version)?;
         out.field("about", &self.about)?;
@@ -1188,6 +1189,17 @@ impl Serialize for crate::Plugin {
         out.field("labels", &self.labels)?;
         out.field("tags", &self.tags)?;
         out.maybe("installed", self.installed.map(Time))?;
+        out.end()
+    }
+}
+
+impl Serialize for crate::PluginShadow {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = object(serializer)?;
+        out.maybe("since", self.since.map(Time))?;
+        out.field("refused", &self.refused)?;
+        out.field("why", &self.why)?;
+        out.field("elsewhere", &self.elsewhere)?;
         out.end()
     }
 }

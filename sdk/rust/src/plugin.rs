@@ -26,8 +26,11 @@ pub struct Plugin {
     pub name: String,
     /// The layer it runs in: `control`.
     pub layer: String,
-    /// Whether it is asked anything.
+    /// Whether it is on: asked, and what it answers counts.
     pub enabled: bool,
+    /// What it would have made different, of one in shadow ([`PluginHandle::shadow`]). One that is neither on nor in
+    /// shadow is off.
+    pub shadow: Option<PluginShadow>,
     /// The version its module gives itself.
     pub version: String,
     /// What it is for, as its module says itself.
@@ -86,6 +89,20 @@ pub struct HookHealth {
     pub missed_since: Option<SystemTime>,
 }
 
+/// What a plugin in shadow would have made different, had it been on: [`Plugin::shadow`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginShadow {
+    /// Since when that is noted: since it was put in shadow, or had its settings or its module changed there.
+    pub since: Option<SystemTime>,
+    /// How many changes were made that it would have refused, or that would have been refused because it failed.
+    pub refused: u64,
+    /// What the caller of the last of them would have read.
+    pub why: String,
+    /// How many times a machine was given another worker than the one it would have chosen.
+    pub elsewhere: u64,
+}
+
 impl Plugin {
     fn from_wire(plugin: api::PluginSeen) -> Self {
         let described = plugin.described.unwrap_or_default();
@@ -94,6 +111,12 @@ impl Plugin {
             name: described.name.unwrap_or_default(),
             layer: plugin.layer,
             enabled: plugin.enabled,
+            shadow: plugin.shadow.map(|shadow| PluginShadow {
+                since: wire::time(shadow.since.as_ref()),
+                refused: shadow.refused,
+                why: shadow.why,
+                elsewhere: shadow.elsewhere,
+            }),
             version: plugin.version,
             about: plugin.about,
             digest: plugin.digest,
@@ -155,7 +178,7 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    /// Installs the WebAssembly `module`, on unless [`InstallPlugin::off`] says otherwise.
+    /// Installs the WebAssembly `module`, on unless [`InstallPlugin::shadow`] or [`InstallPlugin::off`] says otherwise.
     ///
     /// # Errors
     ///
@@ -282,6 +305,16 @@ impl PluginHandle {
         Ok(Plugin::from_wire(plugin.into_inner()))
     }
 
+    /// Puts it in shadow, to try it: it is asked as one that is on, and what it answers does not count. What it would
+    /// have made different is in [`Plugin::shadow`]. It keeps its own rows and can be called, too.
+    pub async fn shadow(&self) -> Result<Plugin, Error> {
+        let request = api::ShadowRequest {
+            plugin: self.id.clone().into(),
+        };
+        let plugin = self.client.services.plugin.clone().shadow(request).await?;
+        Ok(Plugin::from_wire(plugin.into_inner()))
+    }
+
     /// Turns it off: it is asked nothing, and keeps its settings and rows.
     pub async fn disable(&self) -> Result<Plugin, Error> {
         let request = api::DisableRequest {
@@ -316,6 +349,12 @@ impl InstallPlugin {
     /// Gives it a setting.
     pub fn set(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.config.insert(key.into(), value.into());
+        self
+    }
+
+    /// Installs it in shadow: [`PluginHandle::shadow`].
+    pub fn shadow(mut self) -> Self {
+        self.mode = api::Mode::Shadow;
         self
     }
 
