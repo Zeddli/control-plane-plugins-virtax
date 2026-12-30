@@ -1,17 +1,25 @@
 # Control-plane plugins for virtax
 
-**This is a changed copy of [virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25), not virtax's own repository.** It is a hackathon entry, still being built. Working name: Lockstep.
+**This is a changed copy of [virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25), not virtax's own repository.** It is a hackathon entry. Working name: Lockstep.
 
-A plugin is one small WebAssembly file that takes part in virtax's control plane. It runs inside the replicated state, on every node, and every node that applies the same log comes to the same state.
+A plugin is one small WebAssembly file that takes part in virtax's control plane. It chooses the worker for a machine, may refuse a change to a machine, a disk or a point, is told of every change that was made, keeps rows of its own, and answers calls. It runs inside the replicated state, on every node, and every node that applies the same log comes to the same state.
 
-- **What a plugin does:** it chooses the worker for a machine, may refuse a change to a machine, a disk or a point, is told of every change that was made, and keeps rows of its own. Whoever may use the cluster can ask it things.
-- **[`near`](plugins/examples/near/src/lib.rs)** keeps the machines made from one point on one worker, where they share memory.
-- **[`quota`](plugins/examples/quota/src/lib.rs)** limits what each team may have. 100 creates at once, sent to three control nodes for a team that may have 10 machines, leave exactly 10.
-- **[`meter`](plugins/examples/meter/src/lib.rs)** adds up what each team uses. The leader can be killed meanwhile: every node has the same sums, and they are those counted from the log.
-- **Comes next:** the three on a real cluster, which [`plugins/lab`](plugins/lab) starts as five virtual machines. So far the tests run real control nodes, but stand in for the workers.
+![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
+
+Three come with it. This is what they did on two real clusters, each of three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854)). Where there are two figures, each cluster has its own:
+
+| Plugin | What was tried | What came of it |
+| --- | --- | --- |
+| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 474 and 473 MiB held. With `near` all are on one worker, which loads it once: **255 and 261 MiB** |
+| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 93 and 85 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | 114 and 64 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
+
+- **A node of virtax's own 0.1.25 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
+- **What it costs:** each of the three adds 33 to 75 µs to what a node does to make a machine, which is 274 µs without one. [The figures](plugins/README.md#what-it-costs).
+- **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage), a TypeScript client, and a way to try a plugin without it taking effect.
 - **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
-To build the examples and check one on your own computer, with no cluster:
+To build the examples and check one on your own computer, with Rust and a C compiler and no cluster:
 
 ```bash
 (cd plugins/examples && cargo build --release --target wasm32v1-none)
