@@ -66,6 +66,8 @@ jobs:
           not=(':!plugins/lab' ':!.github' ':!*.md')
           if [ "$MATRIX_PART" != tools ]; then
             not+=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/examples/**' ':!plugins/sdk' ':!plugins/built')
+          else
+            not+=(':!control/bin/tests')
           fi
           { git ls-files -s -- "${not[@]}"; git ls-files -s -- {cluster,machine,plugins/host,plugins/types}/src; } |
             sha256sum | sed 's/ .*//; s/^/are=/' >>"$GITHUB_OUTPUT"
