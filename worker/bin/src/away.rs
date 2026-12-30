@@ -1174,10 +1174,18 @@ mod abi_tests {
             "said before anything of the file is written"
         );
         assert!(locked, "locked when it is said, as seen from outside");
+        // A process forked meanwhile by another test holds a copy of the
+        // descriptor until its exec closes it: the lock is let go then.
         let opened = std::fs::File::open(file).expect("the file is there");
+        let started = std::time::Instant::now();
         // SAFETY: flock takes an open descriptor, and touches nothing else.
-        let free = unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0;
-        assert!(free, "no lock is left once the file is written");
+        while unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "no lock is left once the file is written"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// A file another process holds a lock on (an installer looking, a
