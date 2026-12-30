@@ -15,7 +15,7 @@ Three come with it. This is what they did on two real clusters, each of three co
 | [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | 114 and 64 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
 
 - **A node of virtax's own 0.1.25 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
-- **What it costs:** each of the three adds 33 to 75 µs to what a node does to make a machine, which is 274 µs without one. [The figures](plugins/README.md#what-it-costs).
+- **What it costs:** a node needs 274 µs to make a machine on one of GitHub's processors and 251 µs on another. Each of the three plugins adds 33 to 75 µs on the first and 129 to 154 µs on the second. [The figures](plugins/README.md#what-it-costs).
 - **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage), a TypeScript client, and a way to try a plugin without it taking effect.
 - **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
