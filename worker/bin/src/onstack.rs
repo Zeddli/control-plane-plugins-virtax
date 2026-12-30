@@ -121,21 +121,59 @@ mod tests {
     }
 
     /// The places of the crates the worker links that install a handler,
-    /// and why each may: every other is refused.
-    const MAY_INSTALL: [(&str, &str); 3] = [
+    /// why each may, and the very lines it may have: every other is refused.
+    /// onstack.rs, the one way in, is let have any.
+    const MAY_INSTALL: [(&str, &str, Option<&[&str]>); 4] = [
         (
             "worker/bin/src/onstack.rs",
             "the one way in, which gives SA_ONSTACK",
+            None,
+        ),
+        (
+            "worker/bin/src/ending.rs",
+            "SIGTERM and SIGINT, through onstack::signal",
+            Some(&[
+                "signal(SignalKind::terminate())",
+                "signal(SignalKind::interrupt())",
+            ]),
         ),
         (
             "guest/program/src/lib.rs",
             "stop_on_signals' SIGTERM and SIGINT, given SA_ONSTACK right after in all three starts",
+            Some(&[
+                "use tokio::signal::unix::{SignalKind, signal};",
+                "signal(SignalKind::terminate())",
+                "signal(SignalKind::interrupt())",
+            ]),
         ),
         (
             "worker/vmm/src/vm/vcpu.rs",
             "the vmm's kick, installed only in the vmm's own process",
+            Some(&["libc::sigaction(kick_signal()"]),
         ),
     ];
+
+    /// Whether `line` installs a signal's handler, or names a way to:
+    /// tokio's unix `signal` by any path or import, `ctrl_c` (SIGINT on
+    /// unix), a call of a `signal(SignalKind::…)` in scope, signal-hook, or
+    /// sigaction or libc's signal setting anything but SIG_IGN or SIG_DFL.
+    /// tokio's windows signals set no handler.
+    fn installs(line: &str) -> bool {
+        let tokio_s = line.contains("unix::signal")
+            || (line.contains("tokio::signal::unix")
+                && line
+                    .replace("tokio::signal::unix", "")
+                    .replace("SignalKind", "")
+                    .contains("signal"));
+        let ctrl_c = line.contains("ctrl_c") && !line.contains("signal::windows");
+        let ignored = line.contains("SIG_IGN") || line.contains("SIG_DFL");
+        let set = (line.contains("sigaction(") || line.contains("libc::signal(")) && !ignored;
+        tokio_s
+            || ctrl_c
+            || set
+            || line.contains("signal(SignalKind::")
+            || line.contains("signal_hook")
+    }
 
     /// The source directories of every crate of this workspace the worker
     /// links (its normal dependencies, as far as they go, and itself), from
@@ -227,29 +265,41 @@ mod tests {
                     directories.push(path);
                     continue;
                 }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
                 let at = path
                     .strip_prefix(&workspace)
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .into_owned();
-                if path.extension().is_none_or(|extension| extension != "rs")
-                    || MAY_INSTALL.iter().any(|(place, _)| at == *place)
-                {
+                let allowed = MAY_INSTALL.iter().find(|(place, ..)| at == *place);
+                if matches!(allowed, Some((_, _, None))) {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).expect("a source");
-                for (number, line) in text.lines().enumerate() {
-                    let tokio_s = line.contains("tokio::signal::unix")
-                        && line
-                            .replace("tokio::signal::unix", "")
-                            .replace("SignalKind", "")
-                            .contains("signal");
-                    let ignored = line.contains("SIG_IGN") || line.contains("SIG_DFL");
-                    let set =
-                        (line.contains("sigaction(") || line.contains("libc::signal(")) && !ignored;
-                    if tokio_s || line.contains("signal_hook") || set {
-                        found.push(format!("{at}:{}: {}", number + 1, line.trim()));
+                let installing: Vec<&str> = text.lines().filter(|line| installs(line)).collect();
+                match allowed {
+                    Some((_, _, Some(lines))) => {
+                        let each_once = lines.iter().all(|allowed| {
+                            installing
+                                .iter()
+                                .filter(|line| line.contains(allowed))
+                                .count()
+                                == 1
+                        });
+                        if !each_once || installing.len() != lines.len() {
+                            found.push(format!(
+                                "{at} installs other than its {} lines: {installing:#?}",
+                                lines.len()
+                            ));
+                        }
                     }
+                    _ => found.extend(
+                        installing
+                            .iter()
+                            .map(|line| format!("{at}: {}", line.trim())),
+                    ),
                 }
             }
         }
