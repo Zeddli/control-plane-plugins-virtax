@@ -6638,8 +6638,8 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     }
                     () = tokio::time::sleep(RESOLVE_FIRST_PAUSE) => {}
                 }
-                if waited.is_some() && !resolving() {
-                    return ended(true);
+                if !resolving() {
+                    return ended(waited.is_some());
                 }
             }
         });

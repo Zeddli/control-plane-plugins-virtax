@@ -401,3 +401,107 @@ async fn a_held_question_no_one_waits_on_is_let_go() {
     assert_eq!(registry.gets(), 1, "no one waits: not asked again");
     assert!(super::super::lock(&asks.under_way).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disks_joined_at_once_on_many_threads_are_each_answered() {
+    let registry = Registry::answering([Answer::Stands(INDEX, DIGEST)]);
+    let asks = Arc::new(Asks::default());
+    let mut all = tokio::task::JoinSet::new();
+    for name in 0..2000 {
+        for _ in 0..2 {
+            let (asks, registry) = (Arc::clone(&asks), Arc::clone(&registry));
+            all.spawn(async move {
+                // Joined off the runtime's threads, its ask is free to run
+                // on any of them at once.
+                let joined = tokio::task::spawn_blocking(move || {
+                    disk(
+                        &asks,
+                        &image(&format!("registry.test/n{name}:1")),
+                        &registry,
+                    )
+                });
+                joined.await.expect("joined").answer().await
+            });
+        }
+    }
+    let answered = tokio::time::timeout(Duration::from_secs(20), all.join_all())
+        .await
+        .expect("every disk is answered");
+    assert!(answered.iter().all(|answer| *answer == Ok(DIGEST.into())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_joins_as_the_last_one_leaves_a_held_question_is_answered() {
+    // The question is held for FIRST once its registry is busy, and let go
+    // when, at the end of it, no disk waits: a disk joins about then.
+    for step in 0..60u32 {
+        let registry = Registry::answering([Answer::Busy(None), Answer::Stands(INDEX, DIGEST)]);
+        let asks = Arc::new(Asks::default());
+        let mut leaves = disk(&asks, &image(ALPINE), &registry);
+        leaves.busy().await;
+        drop(leaves);
+        tokio::time::sleep(FIRST - Duration::from_millis(15) + Duration::from_micros(500) * step)
+            .await;
+        let joined = {
+            let (asks, registry) = (Arc::clone(&asks), Arc::clone(&registry));
+            tokio::task::spawn_blocking(move || disk(&asks, &image(ALPINE), &registry))
+        };
+        let answered = tokio::time::timeout(
+            Duration::from_secs(5),
+            joined.await.expect("joined").answer(),
+        )
+        .await;
+        assert_eq!(answered, Ok(Ok(DIGEST.into())), "joined at step {step}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_kept_an_hour_past_its_five_minutes_is_let_go_and_asked_with_a_get() {
+    let registry = Registry::answering([Answer::Stands(INDEX, DIGEST)]);
+    let asks = Arc::new(Asks::default());
+    assert_eq!(
+        answer(&asks, &image(ALPINE), &registry).await,
+        Ok(DIGEST.into())
+    );
+    tokio::time::advance(Duration::from_secs(5 * 60 + 3600 + 1)).await;
+    let other = image("registry.test/debian:12");
+    assert_eq!(answer(&asks, &other, &registry).await, Ok(DIGEST.into()));
+    assert_eq!(
+        answer(&asks, &image(ALPINE), &registry).await,
+        Ok(DIGEST.into())
+    );
+    assert_eq!((registry.gets(), registry.heads()), (3, 0), "let go: a GET");
+}
+
+#[tokio::test(start_paused = true)]
+async fn beyond_four_thousand_and_ninety_six_names_the_least_lately_used_is_let_go() {
+    let registry = Registry::answering([Answer::Stands(INDEX, DIGEST)]);
+    let asks = Arc::new(Asks::default());
+    let named = |at: usize| image(&format!("registry.test/n{at}:1"));
+    for at in 0..4096 {
+        assert_eq!(
+            answer(&asks, &named(at), &registry).await,
+            Ok(DIGEST.into())
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+    }
+    assert_eq!(answer(&asks, &named(0), &registry).await, Ok(DIGEST.into()));
+    assert_eq!(
+        answer(&asks, &named(4096), &registry).await,
+        Ok(DIGEST.into())
+    );
+    assert_eq!(registry.gets(), 4097, "the first was taken as kept");
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    assert_eq!(answer(&asks, &named(0), &registry).await, Ok(DIGEST.into()));
+    assert_eq!(
+        (registry.gets(), registry.heads()),
+        (4097, 1),
+        "lately used: kept, a HEAD"
+    );
+    assert_eq!(answer(&asks, &named(1), &registry).await, Ok(DIGEST.into()));
+    assert_eq!(
+        (registry.gets(), registry.heads()),
+        (4098, 1),
+        "least lately used: a GET"
+    );
+}

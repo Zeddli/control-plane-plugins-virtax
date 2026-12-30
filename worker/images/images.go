@@ -433,7 +433,9 @@ func virtax_images_resolve(image, username, password, reachText, architecture, k
 // answer gives them without a GET, because the name still stands for
 // knownNamed or now for a single image of its own.
 // A busy registry is the failure; any other failure of the HEAD, or an
-// answer without the digest, leaves it to the GET.
+// answer without the digest, leaves it to the GET. A HEAD is trusted as it
+// answers: one that stays stale on the same index keeps the old digest for
+// as long as it does.
 func headed(ctx context.Context, reference name.Reference, username, password string, r *reach, knownNamed, knownDigest string) (string, string, bool, error) {
 	head, err := remote.Head(reference, asking(ctx, reference, username, password, r)...)
 	switch {

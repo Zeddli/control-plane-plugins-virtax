@@ -7,8 +7,13 @@
 //! same name within it takes that digest and asks nothing; one written with
 //! its digest is asked once. Once the time has passed, the registry is
 //! asked first whether the name still stands for what it did, by a HEAD
-//! where it answers one. A failure is never kept. All of it is in this
-//! program's memory alone.
+//! where it answers one; a HEAD that names the same index keeps the digest
+//! anew from then, so a registry or a pull-through cache whose HEAD stays
+//! stale keeps the old digest for as long as it does, not five minutes
+//! more. A failure is never kept. What is kept is let go
+//! [`KEPT_PAST`] past its time, and the least lately used beyond
+//! [`KEPT_MOST`]: a name let go is asked with a GET where a HEAD would have
+//! done. All of it is in this program's memory alone.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,6 +42,13 @@ pub(super) enum Asked {
 }
 
 const A_NAME_STANDS: Duration = Duration::from_secs(5 * 60);
+
+/// How long past its time what a name stood for is kept for a HEAD to
+/// find it still stands.
+const KEPT_PAST: Duration = Duration::from_secs(3600);
+
+/// The most names kept at once.
+const KEPT_MOST: usize = 4096;
 
 /// How long a digest a registry answered for a name stands on this worker.
 pub(super) fn how_long_a_name_stands() -> Duration {
@@ -106,10 +118,18 @@ pub(super) struct Asks {
     /// What registries answered names stand for, each with when: kept
     /// past its time too, for the registry to be asked whether it still
     /// stands.
-    kept: Mutex<HashMap<Key, (Resolution, Instant)>>,
+    kept: Mutex<HashMap<Key, Kept>>,
     /// Each registry that answered that it is busy, and until when it is
     /// asked nothing.
     held: Mutex<HashMap<String, Instant>>,
+}
+
+/// What a name stood for, when it was answered, and when a disk last
+/// took it.
+struct Kept {
+    resolved: Resolution,
+    at: Instant,
+    used: Instant,
 }
 
 /// How often a question held for its registry looks whether anyone still
@@ -127,6 +147,9 @@ impl Asks {
         longest_pause: Duration,
     ) -> (Arc<Question>, Waiting) {
         let key = Key::of(image);
+        // A disk joins under this lock, and a question is let go under it
+        // only once no disk waits on it: none joins a question let go.
+        let mut under_way = super::lock(&self.under_way);
         if let Some(digest) = self.kept(&key) {
             let question = Arc::new(Question {
                 said: watch::Sender::new(Asked::Answered(Ok(digest))),
@@ -135,13 +158,16 @@ impl Asks {
             let waiting = Waiting(Arc::clone(&question));
             return (question, waiting);
         }
-        let mut under_way = super::lock(&self.under_way);
         let question = match under_way.get(&key) {
-            Some(question) => Arc::clone(question),
+            Some(question) => {
+                question.waiting.fetch_add(1, Ordering::AcqRel);
+                Arc::clone(question)
+            }
             None => {
+                // Its first disk waits on it before it is asked.
                 let question = Arc::new(Question {
                     said: watch::Sender::new(Asked::Asking),
-                    waiting: AtomicUsize::new(0),
+                    waiting: AtomicUsize::new(1),
                 });
                 under_way.insert(key.clone(), Arc::clone(&question));
                 tokio::spawn(Arc::clone(self).ask(
@@ -155,7 +181,6 @@ impl Asks {
                 question
             }
         };
-        question.waiting.fetch_add(1, Ordering::AcqRel);
         let waiting = Waiting(Arc::clone(&question));
         (question, waiting)
     }
@@ -172,19 +197,67 @@ impl Asks {
         }
     }
 
+    /// Lets `question` go as the one under way for `key` when no disk
+    /// waits on it, judged under the lock disks join it under: whether it
+    /// was let go.
+    fn unwaited(&self, key: &Key, question: &Arc<Question>) -> bool {
+        let mut under_way = super::lock(&self.under_way);
+        if question.waiting.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        if under_way
+            .get(key)
+            .is_some_and(|found| Arc::ptr_eq(found, question))
+        {
+            under_way.remove(key);
+        }
+        true
+    }
+
     /// The digest kept for `key`, while it stands.
     fn kept(&self, key: &Key) -> Option<ImageDigest> {
-        super::lock(&self.kept)
-            .get(key)
-            .filter(|(_, at)| key.pinned() || at.elapsed() < how_long_a_name_stands())
-            .map(|(resolved, _)| resolved.digest.clone())
+        let mut kept = super::lock(&self.kept);
+        let found = kept
+            .get_mut(key)
+            .filter(|found| key.pinned() || found.at.elapsed() < how_long_a_name_stands())?;
+        found.used = Instant::now();
+        Some(found.resolved.digest.clone())
+    }
+
+    /// Keeps what `key` stands for from now, after letting go what is kept
+    /// [`KEPT_PAST`] past its time and, beyond [`KEPT_MOST`], what was
+    /// least lately used.
+    fn keep(&self, key: &Key, resolved: Resolution) {
+        let now = Instant::now();
+        let mut kept = super::lock(&self.kept);
+        kept.retain(|key, kept| {
+            key.pinned() || now.duration_since(kept.at) < how_long_a_name_stands() + KEPT_PAST
+        });
+        kept.insert(
+            key.clone(),
+            Kept {
+                resolved,
+                at: now,
+                used: now,
+            },
+        );
+        while kept.len() > KEPT_MOST {
+            let Some(least) = kept
+                .iter()
+                .min_by_key(|(_, kept)| kept.used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            kept.remove(&least);
+        }
     }
 
     /// What `key` stood for when it was last answered, its time passed.
     fn known(&self, key: &Key) -> Option<Resolution> {
         super::lock(&self.kept)
             .get(key)
-            .map(|(resolved, _)| resolved.clone())
+            .map(|kept| kept.resolved.clone())
     }
 
     fn held_until(&self, registry: &str) -> Option<Instant> {
@@ -218,13 +291,13 @@ impl Asks {
             while let Some(until) = self.held_until(&registry)
                 && until > Instant::now()
             {
-                if question.waiting.load(Ordering::Acquire) == 0 {
-                    return self.forget(&key, &question);
+                if self.unwaited(&key, &question) {
+                    return;
                 }
                 tokio::time::sleep_until(until.min(Instant::now() + LOOKED_AGAIN)).await;
             }
-            if question.waiting.load(Ordering::Acquire) == 0 {
-                return self.forget(&key, &question);
+            if self.unwaited(&key, &question) {
+                return;
             }
             let (asking, asked, known) = (Arc::clone(&maker), image.clone(), self.known(&key));
             let resolved =
@@ -246,15 +319,10 @@ impl Asks {
                     pause = (pause * 2).min(longest_pause);
                 }
                 resolved => {
-                    {
-                        let mut kept = super::lock(&self.kept);
-                        match &resolved {
-                            Ok(resolved) => {
-                                kept.insert(key.clone(), (resolved.clone(), Instant::now()));
-                            }
-                            Err(_) => {
-                                kept.remove(&key);
-                            }
+                    match &resolved {
+                        Ok(resolved) => self.keep(&key, resolved.clone()),
+                        Err(_) => {
+                            super::lock(&self.kept).remove(&key);
                         }
                     }
                     self.forget(&key, &question);
