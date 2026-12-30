@@ -221,6 +221,7 @@ ids! {
     plugin::GetRequest => plugin;
     plugin::UpdateRequest => plugin;
     plugin::EnableRequest => plugin;
+    plugin::ShadowRequest => plugin;
     plugin::DisableRequest => plugin;
     plugin::RemoveRequest => plugin;
     machine::GetRequest => machine;

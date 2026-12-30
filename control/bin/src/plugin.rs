@@ -20,7 +20,7 @@ use virtax_control_api::plugin::plugin_server::Plugin as Service;
 use virtax_control_api::plugin::{
     CallAnswer, CallRequest, CallSeen, ConfigureRequest, DisableRequest, EnableRequest, GetRequest,
     HookSeen, InstallRequest, ListAnswer, ListRequest, Mode, NoSuchLayer, PluginSeen, RemoveAnswer,
-    RemoveRequest, Row, UpdateRequest, UpgradeRequest, Value,
+    RemoveRequest, Row, ShadowRequest, ShadowSeen, UpdateRequest, UpgradeRequest, Value,
 };
 use virtax_machine::proto::{Described, Labels, Tags};
 
@@ -92,6 +92,12 @@ pub fn seen(plugin: &KeptPlugin) -> PluginSeen {
                 missed_since: time(health.missed_since),
             })
             .collect(),
+        shadow: plugin.in_shadow.as_ref().map(|noted| ShadowSeen {
+            since: time(noted.since),
+            refused: noted.refused,
+            why: noted.why.clone(),
+            elsewhere: noted.elsewhere,
+        }),
         installed: time(plugin.installed),
         rows: plugin.rows,
         row_bytes: plugin.row_bytes,
@@ -183,6 +189,7 @@ pub(crate) async fn installed(
     have_plugins(&agrees.state(), controls)?;
     let mode = match Mode::try_from(request.mode) {
         Ok(Mode::On) => PluginMode::On.into(),
+        Ok(Mode::Shadow) => PluginMode::Shadow.into(),
         Ok(Mode::Off) => PluginMode::Off.into(),
         // The cluster says which there are.
         Err(_) => i32::MAX,
@@ -391,6 +398,15 @@ impl Service for Api {
     ) -> Result<Response<PluginSeen>, Status> {
         let request = request.into_inner().checked()?;
         self.plugin_changed(&request.plugin, |plugin| turned(plugin, PluginMode::On))
+            .await
+    }
+
+    async fn shadow(
+        &self,
+        request: Request<ShadowRequest>,
+    ) -> Result<Response<PluginSeen>, Status> {
+        let request = request.into_inner().checked()?;
+        self.plugin_changed(&request.plugin, |plugin| turned(plugin, PluginMode::Shadow))
             .await
     }
 

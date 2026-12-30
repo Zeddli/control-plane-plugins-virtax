@@ -1465,6 +1465,7 @@ canned!(api::plugin::plugin_server::Plugin, "Plugin" => {
     upgrade(api::plugin::UpgradeRequest) -> api::plugin::PluginSeen, "Upgrade";
     configure(api::plugin::ConfigureRequest) -> api::plugin::PluginSeen, "Configure";
     enable(api::plugin::EnableRequest) -> api::plugin::PluginSeen, "Enable";
+    shadow(api::plugin::ShadowRequest) -> api::plugin::PluginSeen, "Shadow";
     disable(api::plugin::DisableRequest) -> api::plugin::PluginSeen, "Disable";
     remove(api::plugin::RemoveRequest) -> api::plugin::RemoveAnswer, "Remove";
     call(api::plugin::CallRequest) -> api::plugin::CallAnswer, "Call";

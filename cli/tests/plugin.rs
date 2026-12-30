@@ -138,6 +138,7 @@ impl p::plugin_server::Plugin for Fake {
             id: format!("plg_{}", kept.len() + 1),
             layer: request.layer.clone(),
             enabled: request.mode() == p::Mode::On,
+            shadow: (request.mode() == p::Mode::Shadow).then(p::ShadowSeen::default),
             config: request.config,
             described: Some(Described {
                 name: Some(given.name.unwrap_or_else(|| "quota".to_owned())),
@@ -228,7 +229,18 @@ impl p::plugin_server::Plugin for Fake {
     ) -> Result<Response<p::PluginSeen>, Status> {
         self.changed(&request.into_inner().plugin, |plugin| {
             plugin.enabled = true;
+            plugin.shadow = None;
             plugin.health.clear();
+        })
+    }
+
+    async fn shadow(
+        &self,
+        request: Request<p::ShadowRequest>,
+    ) -> Result<Response<p::PluginSeen>, Status> {
+        self.changed(&request.into_inner().plugin, |plugin| {
+            plugin.enabled = false;
+            plugin.shadow = Some(p::ShadowSeen::default());
         })
     }
 
@@ -238,6 +250,7 @@ impl p::plugin_server::Plugin for Fake {
     ) -> Result<Response<p::PluginSeen>, Status> {
         self.changed(&request.into_inner().plugin, |plugin| {
             plugin.enabled = false;
+            plugin.shadow = None;
         })
     }
 

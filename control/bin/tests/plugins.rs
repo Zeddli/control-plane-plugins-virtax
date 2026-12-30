@@ -195,6 +195,31 @@ async fn what_an_operator_changes_about_a_plugin_holds_for_the_next_machine() {
     let refused = cluster.create(0, "blue", fourth.clone()).await;
     refused_by_quota(&refused.expect_err("it counts all there are"));
 
+    // In shadow it stands in nobody's way, and every node says the same of
+    // what it would have done.
+    let shadow = plugin::ShadowRequest { plugin: named() };
+    let shadow = ask!(cluster.plugins(2), shadow, shadow)
+        .await
+        .expect("it is put in shadow");
+    let noted = shadow.shadow.expect("it is in shadow");
+    assert_eq!((shadow.enabled, noted.refused), (false, 0));
+    let made = cluster.create(0, "blue", fourth).await;
+    made.expect("it only would have refused it");
+    for through in 0..usize::from(NODES) {
+        let noted = until("the node notes it", || async {
+            let of = plugin::GetRequest { plugin: named() };
+            let seen = cluster.plugins(through).get(of).await.ok()?;
+            seen.into_inner().shadow.filter(|noted| noted.refused > 0)
+        })
+        .await;
+        let why = "the plugin quota refused it: team blue would have 4 machines, and may have 2";
+        assert_eq!((noted.refused, noted.why.as_str()), (1, why));
+    }
+    let on = plugin::EnableRequest { plugin: named() };
+    let on = ask!(cluster.plugins(0), enable, on).await;
+    assert_eq!(on.expect("it is turned on").shadow, None);
+    let fifth = disk();
+
     // Another module is not another version of this one, and no other plugin
     // is asked in its place.
     let version = |module: &[u8]| plugin::UpgradeRequest {
@@ -208,7 +233,7 @@ async fn what_an_operator_changes_about_a_plugin_holds_for_the_next_machine() {
     ask!(cluster.plugins(2), upgrade, version(QUOTA))
         .await
         .expect("the same version again");
-    let refused = cluster.create(1, "blue", fourth.clone()).await;
+    let refused = cluster.create(1, "blue", fifth.clone()).await;
     refused_by_quota(&refused.expect_err("with the settings it had"));
 
     let gone = plugin::RemoveRequest { plugin: named() };
@@ -216,7 +241,7 @@ async fn what_an_operator_changes_about_a_plugin_holds_for_the_next_machine() {
         .await
         .expect("it is removed");
     assert_eq!(gone.removed, raised.id);
-    cluster.create(1, "blue", fourth).await.expect("it is gone");
+    cluster.create(1, "blue", fifth).await.expect("it is gone");
     let missing = cluster
         .plugins(0)
         .get(plugin::GetRequest { plugin: named() })

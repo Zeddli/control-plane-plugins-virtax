@@ -19,6 +19,9 @@ service Plugin {
   rpc Upgrade(UpgradeRequest) returns (PluginSeen);
   rpc Configure(ConfigureRequest) returns (PluginSeen);
   rpc Enable(EnableRequest) returns (PluginSeen);
+  // Puts a plugin in shadow, to try it: it is asked as one that is on, and
+  // what it answers is noted (PluginSeen.shadow) and does not count.
+  rpc Shadow(ShadowRequest) returns (PluginSeen);
   rpc Disable(DisableRequest) returns (PluginSeen);
   rpc Remove(RemoveRequest) returns (RemoveAnswer);
   // Calls a plugin for something it says it can be called for
@@ -31,9 +34,8 @@ service Plugin {
 
 enum Mode {
   MODE_ON = 0;
-  // One that is asked and whose answers do not count.
-  reserved 1;
-  reserved "MODE_SHADOW";
+  // It is asked as one that is on, and what it answers does not count.
+  MODE_SHADOW = 1;
   MODE_OFF = 2;
 }
 
@@ -68,6 +70,21 @@ message HookSeen {
   google.protobuf.Timestamp missed_since = 6;
 }
 
+// What a plugin in shadow would have made different, had it been on.
+message ShadowSeen {
+  // Since when that is noted: since it was put in shadow, or had its settings
+  // or its module changed there.
+  google.protobuf.Timestamp since = 1;
+  // How many changes were made that it would have refused, or that would have
+  // been refused because it failed.
+  uint64 refused = 2;
+  // What the caller of the last of them would have read.
+  string why = 3;
+  // How many times a machine was given another worker than the one it would
+  // have chosen.
+  uint64 elsewhere = 4;
+}
+
 // Something a plugin can be called for.
 message CallSeen {
   string name = 1;
@@ -79,6 +96,7 @@ message CallSeen {
 message PluginSeen {
   string id = 1;
   string layer = 2;
+  // Whether it is on: asked, and what it answers counts.
   bool enabled = 3;
   map<string, string> config = 4;
   virtax.machine.Described described = 5;
@@ -97,6 +115,8 @@ message PluginSeen {
   uint32 rows = 12;
   uint64 row_bytes = 13;
   repeated CallSeen calls = 14;
+  // Of one in shadow. One that is neither on nor in shadow is off.
+  ShadowSeen shadow = 15;
 }
 
 message GetRequest {
@@ -133,6 +153,10 @@ message ConfigureRequest {
 }
 
 message EnableRequest {
+  string plugin = 1;
+}
+
+message ShadowRequest {
   string plugin = 1;
 }
 

@@ -58,6 +58,7 @@ fn quota() -> p::PluginSeen {
         about: "Limits each team".into(),
         rows: 3,
         row_bytes: 70,
+        shadow: None,
     }
 }
 
