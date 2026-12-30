@@ -3676,15 +3676,6 @@ fn its_own(id: &MachineId, region: &HeldRegion, listed: &crate::memory::Listed) 
     listed.own == region.own || listed.memory.as_deref() == Some(memory_name(id).as_str())
 }
 
-/// The name of the layer a merge of `run`, layers of a region of `id`,
-/// makes: named for the machine the run's top layer was made for, so that a
-/// merge inside a copy's base keeps the base's name and one that reaches the
-/// machine's own layers takes the machine's. No layer named for `id` then
-/// lies under another machine's, as a start reads a chain ([`uncertain`]).
-fn merged_name(id: &MachineId, run: &[MemoryLayerName]) -> MemoryLayerName {
-    MemoryLayerName::from(fresh(run.last().and_then(made_for).unwrap_or(&id.0)))
-}
-
 /// The machine a layer of memory named `layer` was made for: the name's part
 /// before its last dot, as the worker names every layer it makes (the
 /// machine's id, a dot, a stamp: [`fresh`]); none for a name with no such
@@ -10759,7 +10750,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             return Ok(());
         };
         let run = self.without_its_base(run).await;
-        let merged = merged_name(id, &run);
+        let merged = MemoryLayerName::from(fresh(&id.0));
         let made = {
             let (name, run, merged) = (region.name.clone(), run.clone(), merged.clone());
             self.with_memory(move |memory| memory.merge(&name, &run, &merged))

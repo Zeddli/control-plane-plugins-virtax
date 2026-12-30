@@ -3,7 +3,7 @@
 //! wake from it makes one region for that place, the point's own machine's
 //! made last; never another machine's.
 
-use super::super::{Chains, fresh, made_for, mergeable, merged_name, one_per_place};
+use super::super::{Chains, fresh, mergeable, one_per_place};
 use crate::names::{MachineId, MemoryLayerName};
 use crate::state::Region;
 
@@ -410,39 +410,4 @@ fn a_copy_an_older_build_merged_wakes_and_moves_from_its_own_point() {
     let kept =
         started("copy", regions.clone(), &[], &[("copy", running)]).expect("it wakes and moves");
     assert_eq!(kept, regions);
-}
-
-/// A merge inside a copy's base (a line of copies merges the layers its
-/// sources left) names the merged layer for the machine the run's top was
-/// made for, so the chain still reads as a copy's: its points start, and so
-/// does a point of the source above it.
-#[test]
-fn a_merge_inside_a_copy_s_base_keeps_the_base_s_name_and_the_copy_still_starts() {
-    let copy = MachineId::from("s-m32");
-    let run = layers(&["s-m30.0a", "s-m31.0b"]);
-    let merged = merged_name(&copy, &run);
-    assert_eq!(made_for(&merged), Some("s-m31"));
-    let reaching = merged_name(&copy, &layers(&["s-m31.0c", "s-m32.0d"]));
-    assert_eq!(made_for(&reaching), Some("s-m32"));
-    let after = vec![merged.0.as_str(), "s-m31.0c", "s-m32.0d", "s-m32.0e"];
-    let parent: &[&str] = &["s-m30.0a", "s-m31.0b", "s-m31.0c"];
-    assert!(
-        started("s-m32", vec![region(0, &after)], &[], &[]).is_ok(),
-        "the copy's point starts after its merge"
-    );
-    assert!(
-        started("s-m31", vec![region(0, parent)], &[], &[("s-m32", &after)]).is_ok(),
-        "the source's point still starts beside the merged copy"
-    );
-    let named_for_the_copy = vec!["s-m32.09", "s-m31.0c", "s-m32.0d"];
-    assert!(
-        started(
-            "s-m31",
-            vec![region(0, parent)],
-            &[],
-            &[("s-m32", &named_for_the_copy)]
-        )
-        .is_ok(),
-        "beside a copy an older build merged (its merged layer named for the copy), the source's point starts"
-    );
 }
