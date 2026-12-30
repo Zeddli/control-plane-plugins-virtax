@@ -54,11 +54,22 @@ jobs:
         with:
           persist-credentials: false
 
-      # The programs stay as they are while only the lab or a page changes.
+      # The programs stay as they are while only the lab, a page or a test
+      # changes. The tools are made of an example and of what tests share, too,
+      # and the id by which nodes know each other's build counts every file of
+      # the folders cluster/build_id.rs names.
       - name: Tell these sources from others
         id: sources
         run: |
-          git ls-files -s -- ':!plugins/lab' ':!.github' ':!*.md' | sha256sum | sed 's/ .*//; s/^/are=/' >>"$GITHUB_OUTPUT"
+          set -euo pipefail
+          not=(':!plugins/lab' ':!.github' ':!*.md')
+          if [ "$MATRIX_PART" != tools ]; then
+            not+=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/examples/**')
+          fi
+          { git ls-files -s -- "${not[@]}"; git ls-files -s -- cluster/src machine/src; } |
+            sha256sum | sed 's/ .*//; s/^/are=/' >>"$GITHUB_OUTPUT"
+        env:
+          MATRIX_PART: ${{ matrix.part }}
 
       - name: Look for programs built from the same sources
         id: built
