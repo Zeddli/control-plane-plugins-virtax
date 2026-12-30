@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""meter: three teams start and stop machines for a minute, and the control
+node that leads is killed twice meanwhile. What the plugin `meter` then says
+each team used is asked of every control node, and counted a second time from
+the log of each by a program that knows nothing of the plugin's.
+
+usage: LAB=... plugins/lab/meter
+"""
+
+import itertools
+import random
+import subprocess
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from lab import (CONTROLS, IDLE, LAB, Refused, clear, disks, ends, install, leader, machines, plugins, say, ssh, table,
+                 until, vx)
+
+SECONDS = 60
+KILLED_AFTER = (12, 36)
+TEAMS = {
+    "blue": ("--cpus", 1, "--memory", "256M"),
+    "green": ("--cpus", 2, "--memory", "256M"),
+    "red": ("--cpus", 1, "--memory", "384M"),
+}
+
+
+def asked(first, do):
+    """Does `do` through the node `first`, or through the next that answers:
+    one of them may just have been killed, or not know yet who leads."""
+    at, end = CONTROLS.index(first), time.monotonic() + 90
+    for node in itertools.cycle(CONTROLS[at:] + CONTROLS[:at]):
+        try:
+            return do(node)
+        except Refused:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.2)
+
+
+def churn(team, node, spare, end):
+    """Has two machines of a team run, and stops the older of them again and
+    again. Some are started a second time in place of a new one. Gives how
+    many starts and stops that was."""
+    up, stopped, did = [], [], 0
+
+    def create(disk, at):
+        # One that was made though the call failed has the disk.
+        there = machines("--disk", disk, at=at)
+        made = there[0] if there else vx("machine", "create", disk, "--label", f"team={team}", *TEAMS[team], *IDLE, at=at)
+        return made["id"]
+
+    def start(machine, at):
+        if vx("machine", "get", machine, at=at)["wanted"] != "running":
+            vx("machine", "start", machine, at=at)
+
+    while time.monotonic() < end:
+        if len(up) == 2:
+            machine = up.pop(0)
+            asked(node, lambda at: vx("machine", "stop", machine, "--force", "--wait", at=at))
+            stopped.append(machine)
+        else:
+            if stopped and (did % 3 == 0 or not spare):
+                machine = stopped.pop()
+                asked(node, lambda at: start(machine, at))
+            else:
+                disk = spare.pop()
+                machine = asked(node, lambda at: create(disk, at))
+            asked(node, lambda at: vx("machine", "wait", machine, "running", at=at))
+            up.append(machine)
+        did += 1
+        time.sleep(random.uniform(0.1, 1))
+    return did
+
+
+def leader_after(killed):
+    leads = leader([node for node in CONTROLS if node != killed])
+    return None if leads == killed else leads
+
+
+def used(at):
+    rows = vx("plugin", "call", "meter", "usage", "exact=yes", at=at)["rows"]
+    return {row["team"]: (int(row["mib_ms"]), int(row["cpu_ms"])) for row in rows}
+
+
+def counted(at):
+    """The same from the log of a control node: a copy of it, applied from its
+    first change on by plugins' own example `metered`."""
+    log = ssh(at, "sudo tar -C /var/lib/virtax/control -cf - log")
+    with tempfile.TemporaryDirectory() as copy:
+        subprocess.run(["tar", "-xf", "-", "-C", copy], input=log, check=True)
+        count = subprocess.run([LAB / "bin/metered", copy, "meter"], capture_output=True, text=True)
+    if count.returncode:
+        say(count.stdout, count.stderr)
+    return {team: (int(memory), int(cpus)) for team, memory, cpus in map(str.split, count.stdout.splitlines())}
+
+
+clear()
+if "meter" not in plugins():
+    install("meter")
+spare = {team: disks(40) for team in TEAMS}
+say(f"Three teams start and stop machines for {SECONDS} s, each through a control node of its own.")
+began = time.monotonic()
+with ThreadPoolExecutor(len(TEAMS)) as pool:
+    teams = [
+        pool.submit(churn, team, node, spare[team], began + SECONDS) for team, node in zip(TEAMS, CONTROLS, strict=True)
+    ]
+    for after in KILLED_AFTER:
+        time.sleep(max(0, began + after - time.monotonic()))
+        leads = until("a node leads", leader)
+        # Started again at once it could lead again, and nothing would have
+        # changed hands: so it stays away until another node leads.
+        ssh(leads, "sudo systemctl kill --signal=KILL virtax-control; sudo systemctl stop virtax-control")
+        killed = time.monotonic()
+        now = until("another node leads", lambda: leader_after(leads))
+        took = time.monotonic() - killed
+        ssh(leads, "sudo systemctl start virtax-control")
+        say(f"  after {killed - began:.0f} s {leads}, which leads, is killed; {now} leads {took:.1f} s later")
+    did = sum(team.result() for team in teams)
+clear()
+say(f"  {did} starts and stops in all", "")
+
+# Nothing runs any longer, so what was used stays as it is.
+first = used(CONTROLS[0])
+until("every control node has the last change", lambda: all(used(at) == first for at in CONTROLS))
+from_log = {at: counted(at) for at in CONTROLS}
+page = table(
+    ["MiB and processors, times ms", *TEAMS],
+    *([f"meter on {at}", *(" ".join(f"{n:,}" for n in used(at)[team]) for team in TEAMS)] for at in CONTROLS),
+    *(
+        [f"the log of {at}", *(" ".join(f"{n:,}" for n in from_log[at].get(team, ())) for team in TEAMS)]
+        for at in CONTROLS
+    ),
+)
+ends(
+    "meter",
+    all(count == first for count in from_log.values()) and set(first) == set(TEAMS),
+    f"after {did} starts and stops and {len(KILLED_AFTER)} killed leaders every control node has the same sums, "
+    "and they are those counted from each node's log",
+    page,
+)

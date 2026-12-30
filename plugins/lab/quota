@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""quota: a hundred creates at once through three control nodes, for a team
+that may have ten machines. First each caller is a script that counts the
+team's machines and creates one when there are fewer than ten, as one would
+without a plugin. Then the plugin `quota` has the limit.
+
+usage: LAB=... plugins/lab/quota
+"""
+
+import itertools
+
+from lab import CONTROLS, IDLE, SMALL, Refused, at_once, clear, disks, ends, install, machines, plugins, say, table, vx
+
+LIMIT, CREATES = 10, 100
+BLUE = ("--label", "team=blue")
+
+
+def create(asked):
+    disk, at = asked
+    return vx("machine", "create", disk, *BLUE, *SMALL, *IDLE, at=at)
+
+
+def count_then_create(asked):
+    if len(machines(*BLUE, at=asked[1])) >= LIMIT:
+        raise Refused({"failure": "counted", "reason": f"there are {LIMIT} already"})
+    return create(asked)
+
+
+def round_of(do):
+    """A hundred at once: the machines made, by the node that was asked, why
+    the rest were not, and how many machines each node then has."""
+    asked = list(zip(disks(CREATES), itertools.cycle(CONTROLS)))
+    answers = at_once(asked, do)
+    made = [(at, answer) for (_, at), answer in zip(asked, answers) if not isinstance(answer, Refused)]
+    refused = [answer for answer in answers if isinstance(answer, Refused)]
+    there = {at: {machine["id"] for machine in machines(*BLUE, at=at)} for at in CONTROLS}
+    for (disk, _), answer in zip(asked, answers):
+        if isinstance(answer, Refused):
+            vx("disk", "remove", disk)
+    return made, refused, there
+
+
+clear()
+if "quota" in plugins():
+    vx("plugin", "remove", "quota")
+say(f"Team blue may have {LIMIT} machines. {CREATES} creates at once, through {len(CONTROLS)} control nodes.", "")
+
+say("Each caller counts first, and creates when there are fewer than ten:")
+made, refused, there = round_of(count_then_create)
+raced = len(there[CONTROLS[0]])
+full = sum(refusal.kind == "exhausted" for refusal in refused)
+say(f"  {raced} machines" + (f", and {full} more had they had room" if full else ""), "")
+clear()
+
+say(f"The plugin quota, with team.blue.machines={LIMIT}:")
+install("quota", f"team.blue.machines={LIMIT}")
+made, refused, there = round_of(create)
+by_quota = [refusal for refusal in refused if refusal.kind == "forbidden"]
+page = table(
+    ["control node", "creates sent", "made", "machines it has at the end"],
+    *(
+        [at, len(range(n, CREATES, len(CONTROLS))), sum(at == through for through, _ in made), len(there[at])]
+        for n, at in enumerate(CONTROLS)
+    ),
+)
+if by_quota:
+    say("", f"  {by_quota[0]}")
+same = all(ids == there[CONTROLS[0]] for ids in there.values())
+ends(
+    "quota",
+    len(made) == LIMIT and len(by_quota) == CREATES - LIMIT and same and len(there[CONTROLS[0]]) == LIMIT,
+    f"with the plugin {len(there[CONTROLS[0]])} machines, the same on every control node, and {len(by_quota)} "
+    f"creates refused; with scripts that count first {raced} machines",
+    page,
+)

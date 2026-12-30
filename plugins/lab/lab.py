@@ -1,0 +1,177 @@
+"""What the demos share: the cluster that plugins/lab/up made, vx, and how a
+demo says what it found.
+
+LAB is the folder `up` was given. MODULES is where the example plugins are,
+when they are not where cargo puts them, and IMAGE what machines are made of.
+"""
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+LAB = pathlib.Path(os.environ.get("LAB") or sys.exit("LAB is not set: it is the folder plugins/lab/up made")).resolve()
+EXAMPLES = pathlib.Path(__file__).resolve().parent.parent / "examples"
+MODULES = pathlib.Path(os.environ.get("MODULES", EXAMPLES / "target/wasm32v1-none/release"))
+IMAGE = os.environ.get("IMAGE", "docker.io/library/busybox:1.37")
+
+NODES = dict(line.split() for line in (LAB / "nodes").read_text().splitlines())
+CONTROLS = [name for name in NODES if name.startswith("ctl-")]
+WORKERS = [name for name in NODES if name.startswith("worker-")]
+# What a machine runs and has, when a demo asks for nothing else.
+SMALL = ("--cpus", 1, "--memory", "256M")
+IDLE = ("--", "sleep", "infinity")
+
+
+class Refused(Exception):
+    """A call of vx that failed. `kind` is vx's word for it, such as forbidden,
+    exhausted or unavailable."""
+
+    def __init__(self, said):
+        super().__init__(said.get("reason") or str(said))
+        self.kind = said.get("failure", "")
+
+
+def surroundings(at):
+    key = (LAB / ".virtax-state/api-key").read_text().strip()
+    return {**os.environ, "VIRTAX_API": NODES[at], "VIRTAX_API_KEY": key}
+
+
+def vx(*words, at=CONTROLS[0], seconds=180):
+    """What vx answers through the control node `at`."""
+    call = [LAB / "bin/vx", "--json", *map(str, words)]
+    try:
+        done = subprocess.run(call, env=surroundings(at), capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        raise Refused({"failure": "late", "reason": f"no answer in {seconds} s: vx {' '.join(call[2:])}"}) from None
+    if done.returncode == 0:
+        return json.loads(done.stdout) if done.stdout.strip() else {}
+    last = (done.stderr.strip() or f"vx ended with {done.returncode}").splitlines()[-1]
+    raise Refused(json.loads(last) if last.startswith("{") else {"reason": last})
+
+
+def ssh(node, command, **more):
+    call = [LAB / "bin/ssh", NODES[node], command]
+    return subprocess.run(call, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=120, **more).stdout
+
+
+def at_once(things, do):
+    """What `do` gives for each of the things, all begun at the same moment.
+    A Refused is an answer like any other."""
+    begin = threading.Barrier(len(things))
+
+    def one(thing):
+        begin.wait()
+        try:
+            return do(thing)
+        except Refused as refused:
+            return refused
+
+    with ThreadPoolExecutor(len(things)) as pool:
+        return list(pool.map(one, things))
+
+
+def until(what, holds, seconds=90):
+    """Looks again and again until `holds` gives something, and gives that."""
+    end = time.monotonic() + seconds
+    while True:
+        found = holds()
+        if found:
+            return found
+        if time.monotonic() > end:
+            sys.exit(f"FAIL: after {seconds} s still not: {what}")
+        time.sleep(0.2)
+
+
+def leader(asked=CONTROLS):
+    """The control node that leads, as one of those asked knows it."""
+    for at in asked:
+        # vx goes on to say who leads next, so its first line is all of it.
+        call = [LAB / "bin/vx", "--json", "cluster", "leader"]
+        with subprocess.Popen(call, env=surroundings(at), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as asking:
+            late = threading.Timer(5, asking.kill)
+            late.start()
+            said = asking.stdout.readline()
+            late.cancel()
+            asking.kill()
+        if said:
+            return json.loads(said)["leader"]["name"]
+    return None
+
+
+def disks(count):
+    """That many disks of the image, each for one machine to start from."""
+    kept = vx("disk", "list", "--name", "lab-image")["disks"]
+    image = (kept[0] if kept else vx("disk", "from-image", IMAGE, "--name", "lab-image"))["id"]
+    vx("disk", "wait", image)
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(lambda _: vx("disk", "copy", image)["id"], range(count)))
+
+
+def machines(*of, at=CONTROLS[0]):
+    return vx("machine", "list", *of, at=at)["machines"]
+
+
+def remove(machine):
+    """Ends a machine and removes it with its disks, whichever node answers."""
+    def gone():
+        for at in CONTROLS:
+            try:
+                vx("machine", "stop", machine, "--force", "--wait", at=at)
+                vx("machine", "remove", machine, "--disks", "all", at=at)
+                return True
+            except Refused as refused:
+                if refused.kind == "missing":
+                    return True
+        return False
+
+    until(f"{machine} is removed", gone)
+
+
+def clear():
+    """Removes every machine."""
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(remove, [machine["id"] for machine in machines()]))
+
+
+def plugins():
+    return {plugin["name"] for plugin in vx("plugin", "list")["plugins"]}
+
+
+def install(plugin, *settings):
+    """Installs an example plugin, in place of the one there may be of an
+    earlier try."""
+    if plugin in plugins():
+        vx("plugin", "remove", plugin)
+    more = [word for setting in settings for word in ("--set", setting)]
+    vx("plugin", "install", "--file", MODULES / f"{plugin}.wasm", *more)
+
+
+def say(*lines):
+    print(*lines, sep="\n", flush=True)
+
+
+def table(head, *rows):
+    """Says a table, and gives it as one of a page."""
+    rows = [[str(cell) for cell in row] for row in rows]
+    wide = [max(map(len, column)) for column in zip(head, *rows, strict=True)]
+    for row in (head, *rows):
+        say("  " + "   ".join(cell.ljust(width) for cell, width in zip(row, wide, strict=True)).rstrip())
+    return "\n".join("| " + " | ".join(row) + " |" for row in (head, ["---"] * len(head), *rows))
+
+
+def ends(demo, holds, found, page):
+    """Ends a demo with whether what it is to show holds, in a sentence. A run
+    on GitHub shows the sentence and the page, too."""
+    word = "PASS" if holds else "FAIL"
+    say("", f"{word}: {found}")
+    (LAB / f"{demo}.json").write_text(json.dumps({"demo": demo, "holds": holds, "found": found, "page": page}))
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as to:
+            to.write(f"### {demo}: {word}\n\n{found}\n\n{page}\n\n")
+        print(f"::{'notice' if holds else 'error'} title={demo}::{found}", flush=True)
+    sys.exit(not holds)
