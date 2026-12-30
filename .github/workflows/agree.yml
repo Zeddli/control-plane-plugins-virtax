@@ -1,0 +1,137 @@
+# Lockstep's proof that nodes of different builds agree: the same logs, with
+# plugins in them (plugins/), applied on both kinds of processor, optimised
+# and not. Every build has to come to the same state after every change.
+#
+# It runs when its branch is pushed to, and by hand. It holds to the rules
+# release.yml begins with: it reads the repository, publishes nothing and has
+# no secret, and every action is pinned by commit.
+name: Agree
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lockstep]
+    paths-ignore: ["**.md", "plugins/lab/**", ".github/workflows/lab.yml"]
+
+concurrency:
+  group: agree-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # Once for all of them: another computer's compiler might make other bytes
+  # of the plugins that are in the logs.
+  logs:
+    name: Write the logs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --locked --profile test --package virtax-cluster --example one_log
+
+      - name: Write
+        run: target/debug/examples/one_log write logs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs
+          path: logs
+          retention-days: 7
+          if-no-files-found: error
+
+  builds:
+    name: ${{ matrix.build }}
+    needs: logs
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: x86-64, optimised
+            on: ubuntu-24.04
+            profile: release
+            in: release
+          - build: x86-64, with its checks
+            on: ubuntu-24.04
+            profile: test
+            in: debug
+          - build: arm64, optimised
+            on: ubuntu-24.04-arm
+            profile: release
+            in: release
+          - build: arm64, with its checks
+            on: ubuntu-24.04-arm
+            profile: test
+            in: debug
+    env:
+      PROFILE: ${{ matrix.profile }}
+      IN: ${{ matrix.in }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # What a plugin may do and what stops it, in the build nodes run.
+      - name: Test what runs the plugins
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo test --locked --profile "$PROFILE" --package lockstep-host
+
+      - name: Build
+        run: cargo build --locked --profile "$PROFILE" --package virtax-cluster --example one_log
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: logs
+          path: logs
+
+      - name: Apply the logs
+        run: |
+          set -euo pipefail
+          mkdir came
+          lscpu | sed -n 's/^Model name: *//p' | tee came/said
+          "target/$IN/examples/one_log" apply logs came/came | tee -a came/said "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: came-${{ strategy.job-index }}
+          path: came
+          retention-days: 14
+          if-no-files-found: error
+
+  agree:
+    name: Every build came to the same
+    needs: builds
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: came-*
+          path: came
+      - run: |
+          set -euo pipefail
+          cd came
+          builds=0
+          for build in came-*; do
+            cat "$build/said"
+            if ! cmp -s came-0/came "$build/came"; then
+              echo "::error title=agree::$(grep '^for ' "$build/said") parts from $(grep '^for ' came-0/said) at $(diff came-0/came "$build/came" | sed -n '2s/^[<>] //p')"
+              exit 1
+            fi
+            builds=$((builds + 1))
+          done
+          [ "$builds" = 4 ]
+          echo "::notice title=agree::$builds builds came to the same after each of $(wc -l <came-0/came) changes"
