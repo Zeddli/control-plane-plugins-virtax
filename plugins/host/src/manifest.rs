@@ -4,14 +4,8 @@
 use lockstep_types::Value;
 use serde::Deserialize;
 
-use crate::limits;
+use crate::limits::{self, ABOUT, NAME};
 use crate::module::Unfit;
-
-/// The longest name of a plugin or of one of its calls, and the longest
-/// version: names are typed on a command line and stand in refusals.
-const NAME: usize = 63;
-/// The longest words about a plugin, a setting or a call.
-const ABOUT: usize = 1 << 10;
 
 /// Where virtax asks a plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]

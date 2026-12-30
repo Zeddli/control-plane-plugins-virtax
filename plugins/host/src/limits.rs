@@ -1,6 +1,6 @@
 //! What a plugin may use. Each of these decides an outcome: a node with
 //! another value would come to another state, so a change of one is a change
-//! of the rules.
+//! of the rules. They are frozen, which `tests/frozen.rs` holds.
 
 /// The plugins a cluster has at most: each adds work to every change.
 pub const PLUGINS: usize = 16;
@@ -14,8 +14,21 @@ pub const MEMORY: usize = 4 << 20;
 /// The entries of a module's one table, which its indirect calls go through.
 pub const TABLE: usize = 10_000;
 
+/// How deep a plugin's calls go, by count and by the stack they take, which
+/// is set aside before the first: a plugin that goes deeper is stopped at the
+/// same call everywhere.
+pub const CALLS_DEEP: usize = 256;
+pub const STACK: usize = 256 << 10;
+
 /// The bytes of a manifest.
 pub const MANIFEST: usize = 64 << 10;
+
+/// The longest name of a plugin or of one of its calls, and the longest
+/// version: names are typed on a command line and stand in refusals.
+pub const NAME: usize = 63;
+
+/// The longest words about a plugin, a setting or a call.
+pub const ABOUT: usize = 1 << 10;
 
 /// The bytes of a setting's key and of its value.
 pub const SETTING_KEY: usize = 256;

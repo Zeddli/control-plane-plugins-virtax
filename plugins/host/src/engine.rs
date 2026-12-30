@@ -2,11 +2,7 @@
 
 use wasmi::{CompilationMode, Config, EnforcedLimits, Engine};
 
-/// How deep a plugin's calls go, by count and by the stack they take, which
-/// is set aside before the first: a plugin that goes deeper is stopped at the
-/// same call everywhere.
-const CALLS_DEEP: usize = 256;
-const STACK: usize = 256 << 10;
+use crate::limits::{CALLS_DEEP, STACK};
 
 /// WebAssembly 1.0 with globals that change, which is what Rust's
 /// `wasm32v1-none` makes, and nothing else the engine offers: whatever is not
