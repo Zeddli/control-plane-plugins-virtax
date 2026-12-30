@@ -212,6 +212,8 @@ What one node does for each of these machines, which start from one point. Every
 | `meter` | 349 µs | 654 µs | 405 µs | 782 µs |
 | All three | 431 µs | 723 µs | 543 µs | 938 µs |
 
+Three more runs on AMD processors, of [184](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52768053253), [281](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770152470) and [382 µs](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502142) without a plugin, came to the same shares: `near` adds an eighth, `quota` a quarter, `meter` a little more, and all three together a little over a half. On the Intel processor each of them adds a half or more.
+
 What 16 clients see that make machines at once, through three control nodes on that one computer. These share no memory, so `near` looks at every worker and leaves the choice to virtax. Machines a second are the middle of 15 rounds, with the slowest and the fastest of them:
 
 | | AMD: machines a second | Half take, the slowest 1 % from | Intel: machines a second | Half take, the slowest 1 % from |
