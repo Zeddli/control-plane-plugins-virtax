@@ -396,3 +396,20 @@ fn every_other_machine_is_said() {
     both.sort();
     assert_eq!(runs(&state, A), Some((both, Role::RunsOnOthers)));
 }
+
+/// A worker of an older build keeps the lender's live region in the
+/// borrower's row beside its own: one newest layer in two machines' rows,
+/// whatever it is named. Neither is told to stop or to run on its own: both
+/// are said to share it, each naming the other.
+#[test]
+fn one_newest_layer_two_machines_rows_have_is_said_as_shared() {
+    for live in [own(B, "b1"), own(A, "a9")] {
+        let mut state = State::default();
+        let b0 = own(B, "b0");
+        region(&mut state, A, 0, &[&own(A, "a0"), &own(A, "a1")]);
+        region(&mut state, A, 1, &[&b0, &live]);
+        region(&mut state, B, 0, &[&b0, &live]);
+        assert_eq!(runs(&state, A), Some((of(&[B]), Role::Shares)), "{live}");
+        assert_eq!(runs(&state, B), Some((of(&[A]), Role::Shares)), "{live}");
+    }
+}

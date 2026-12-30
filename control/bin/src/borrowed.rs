@@ -183,6 +183,9 @@ pub enum Role {
     RunsOnOthers,
     /// The other machine holds a copy of its memory; it runs on its own.
     Copied,
+    /// It and the other machine have one newest layer in their rows: which
+    /// of the two the region was made for is not in the record.
+    Shares,
 }
 
 /// A machine that runs, or is paused, and whose memory and another's are
@@ -217,7 +220,8 @@ fn other_than<'a>(layer: &'a str, machine: &str) -> Option<&'a str> {
 ///   whatever the name.
 ///
 /// A machine that runs on another's memory is said so; one only another
-/// runs on is said to run on its own.
+/// runs on is said to run on its own; and a newest layer two machines' rows
+/// both have makes neither role, but has both said to share it.
 pub fn running_over(state: &State) -> Vec<Running> {
     let mut chains: Vec<(&str, &[String])> = Vec::new();
     let mut current: BTreeMap<&str, Vec<&[String]>> = BTreeMap::new();
@@ -238,6 +242,24 @@ pub fn running_over(state: &State) -> Vec<Running> {
     }
     // Who runs on whose memory: (the one on it, the one whose it is).
     let mut on: BTreeSet<(String, String)> = BTreeSet::new();
+    // A newest layer two machines' rows both have: the region of one of
+    // them in the other's record too, as a worker of an older build keeps
+    // it; whose it is cannot be read from the rows, and no role is drawn
+    // through it.
+    let mut newest_in: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (machine, regions) in &current {
+        for newest in regions.iter().filter_map(|layers| layers.last()) {
+            newest_in
+                .entry(newest.as_str())
+                .or_default()
+                .insert(*machine);
+        }
+    }
+    let shared: BTreeMap<&str, &BTreeSet<&str>> = newest_in
+        .iter()
+        .filter(|(_, machines)| machines.len() > 1)
+        .map(|(layer, machines)| (*layer, machines))
+        .collect();
     for (owner, layers) in &chains {
         let Some(lowest_own) = layers
             .iter()
@@ -246,6 +268,9 @@ pub fn running_over(state: &State) -> Vec<Running> {
             continue;
         };
         for layer in &layers[lowest_own..] {
+            if shared.contains_key(layer.as_str()) {
+                continue;
+            }
             if let Some(other) = other_than(layer, owner) {
                 on.insert((other.to_owned(), (*owner).to_owned()));
             }
@@ -259,13 +284,11 @@ pub fn running_over(state: &State) -> Vec<Running> {
             layers.extend(region.layers.iter().map(String::as_str));
         }
     }
-    let runs_on: BTreeMap<&str, &str> = current
+    let runs_on: BTreeMap<&str, &str> = newest_in
         .iter()
-        .flat_map(|(machine, layers)| {
-            layers
-                .iter()
-                .filter_map(|layers| layers.last())
-                .map(|newest| (newest.as_str(), *machine))
+        .filter_map(|(layer, machines)| match machines.len() {
+            1 => machines.first().map(|machine| (*layer, *machine)),
+            _ => None,
         })
         .collect();
     for (machine, regions) in &current {
@@ -295,10 +318,20 @@ pub fn running_over(state: &State) -> Vec<Running> {
             .filter(|(_, whose)| whose == machine)
             .map(|(runner, _)| runner.clone())
             .collect();
-        let (role, others) = match (whose.is_empty(), holders.is_empty()) {
-            (false, _) => (Role::RunsOnOthers, whose),
-            (true, false) => (Role::Copied, holders),
-            (true, true) => continue,
+        let sharing: Vec<String> = shared
+            .values()
+            .filter(|machines| machines.contains(machine))
+            .flat_map(|machines| machines.iter())
+            .filter(|other| *other != machine)
+            .map(|other| (*other).to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (role, others) = match (whose.is_empty(), holders.is_empty(), sharing.is_empty()) {
+            (false, _, _) => (Role::RunsOnOthers, whose),
+            (true, false, _) => (Role::Copied, holders),
+            (true, true, false) => (Role::Shares, sharing),
+            (true, true, true) => continue,
         };
         found.push(Running {
             machine: (*machine).to_owned(),
@@ -326,6 +359,11 @@ pub fn say_running(said: &mut BTreeMap<String, Instant>, found: &[Running], now:
                 machine = found.machine,
                 others,
                 "this machine runs on memory of other machines, taken with it after a host restart: stop it, which boots it from its disks"
+            ),
+            Role::Shares => tracing::warn!(
+                machine = found.machine,
+                others,
+                "this machine and another share one region of memory in the record, left by a host restart under an older build: which of the two it belongs to cannot be told here. Take no point of either until their worker runs this release, which lets go of the region that is not the machine's own"
             ),
             Role::Copied => tracing::warn!(
                 machine = found.machine,
