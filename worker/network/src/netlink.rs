@@ -14,6 +14,7 @@ use netlink_packet_route::link::{
 use netlink_packet_route::route::{
     RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteScope, RouteType,
 };
+use netlink_packet_route::tc::{TcAttribute, TcHandle, TcMessage};
 use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 use netlink_sys::protocols::NETLINK_ROUTE;
 use netlink_sys::{Socket, SocketAddr};
@@ -397,6 +398,21 @@ impl Netlink {
             || format!("setting {change:?} on device {index}"),
             RouteNetlinkMessage::SetLink(link),
             0,
+        )
+    }
+
+    /// Puts noqueue at the root of device `index`, in place of whatever
+    /// the kernel gave it: a frame for the device goes straight to its
+    /// driver, and no queue discipline of the kernel's holds memory for it.
+    pub(crate) fn no_queue(&mut self, index: u32) -> Result<(), Error> {
+        let mut root = TcMessage::with_index(i32::try_from(index).unwrap_or(i32::MAX));
+        root.header.parent = TcHandle::ROOT;
+        root.attributes
+            .push(TcAttribute::Kind("noqueue".to_owned()));
+        self.ack(
+            || format!("putting noqueue at the root of device {index}"),
+            RouteNetlinkMessage::NewQueueDiscipline(root),
+            NLM_F_CREATE | NLM_F_REPLACE,
         )
     }
 

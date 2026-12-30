@@ -1265,6 +1265,13 @@ impl Network {
         )?;
         self.netlink.set(index, Change::Mtu(self.settings.mtu))?;
         quiet(&mut self.netlink, index);
+        // A multi-queue tap has 256 queues, whatever a machine uses, and at
+        // its up the kernel would give each a queue discipline of its own,
+        // which never holds a frame: tun never stops a queue, it drops what
+        // its own ring of the queue cannot hold, and that ring follows the
+        // tap's queue length whatever the root. Before the up, so that none
+        // is ever made; on a tap already up, in place of what it has.
+        self.netlink.no_queue(index)?;
         self.netlink.set(index, Change::Up)?;
         self.look_soon(name.as_str(), index);
         let set = started.elapsed();
