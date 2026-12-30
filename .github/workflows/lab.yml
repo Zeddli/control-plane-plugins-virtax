@@ -225,6 +225,11 @@ jobs:
         timeout-minutes: 12
         run: script -qefc plugins/lab/quota -O said/quota -T said/quota.timing
 
+      - name: shadow
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        timeout-minutes: 12
+        run: script -qefc plugins/lab/shadow -O said/shadow -T said/shadow.timing
+
       - name: typescript
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         timeout-minutes: 12
@@ -261,12 +266,13 @@ jobs:
           pattern: demos-*
           path: demos
       - run: |
-          tries=0 held=0 stock=0 typescript=0
+          tries=0 held=0 stock=0 typescript=0 shadow=0
           while read -r up; do
             tries=$((tries + 1)) try=$(dirname "$up")
             if [ "$(cat "$try"/{near,quota,meter}.json | grep -c '"holds": true')" = 3 ]; then held=$((held + 1)); fi
             if grep -q '"holds": true' "$try/stock.json"; then stock=$((stock + 1)); fi
+            if grep -q '"holds": true' "$try/shadow.json"; then shadow=$((shadow + 1)); fi
             if grep -q '"holds": true' "$try/typescript.json"; then typescript=$((typescript + 1)); fi
           done < <(find demos -name up)
-          said="$tries of 16 runners had a processor that fits; on $held of them all three demos held, on $typescript the TypeScript SDK did, and on $stock a stock node was refused"
-          if [ "$held" -gt 0 ] && [ "$typescript" -gt 0 ] && [ "$stock" -gt 0 ]; then echo "::notice title=shown::$said"; else echo "::error title=shown::$said"; exit 1; fi
+          said="$tries of 16 runners had a processor that fits; on $held of them all three demos held, on $shadow a plugin was tried in shadow, on $typescript the TypeScript SDK had plugins, and on $stock a stock node was refused"
+          if [ "$held" -gt 0 ] && [ "$shadow" -gt 0 ] && [ "$typescript" -gt 0 ] && [ "$stock" -gt 0 ]; then echo "::notice title=shown::$said"; else echo "::error title=shown::$said"; exit 1; fi

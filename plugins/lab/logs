@@ -25,12 +25,12 @@ if grep -q 'the cluster is up$' "$out/up" 2>/dev/null; then
 fi
 
 # And each demo as it went.
-for demo in meter near quota typescript stock; do
+for demo in meter near quota shadow typescript stock; do
     [ ! -s "$out/$demo.timing" ] || "${0%/*}/session" "$out/$demo" | annotate "how $demo went" notice
 done
 
 [ -n "${FAILED:-}" ] || exit 0
-for step in up meter near quota typescript stock; do
+for step in up meter near quota shadow typescript stock; do
     [ ! -f "$out/$step" ] || plain "$out/$step" | annotate "the end of $step"
 done
 for journal in "$out"/*.journal; do
