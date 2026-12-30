@@ -8,16 +8,16 @@ A plugin is one small WebAssembly file that takes part in virtax's control plane
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
-Three come with it. This is what they did on 20 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
+Three come with it. This is what they did on 35 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
-| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 473 to 480 MiB held. With `near` all are on one worker, which loads it once: **255 to 262 MiB** |
-| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 85 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 480 MiB held. With `near` all are on one worker, which loads it once: **255 to 262 MiB** |
+| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 82 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
 | [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | Up to 126 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
 
 - **A node of virtax's own 0.1.25 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
-- **What it costs:** a node needs 184 to 382 µs to make a machine on GitHub's AMD processors, and each of the three plugins adds 12 to 31 % to that. On an Intel one it needs 251 µs, and each adds 51 to 61 %. [The figures](plugins/README.md#what-it-costs).
+- **What it costs:** a node needs 184 to 393 µs to make a machine on GitHub's AMD processors, and each of the three plugins adds 11 to 31 % to that. On an Intel one it needs 251 µs, and each adds 51 to 61 %. [The figures](plugins/README.md#what-it-costs).
 - **A plugin can be tried first.** In shadow it is asked like any other, and its answers do not count: `vx plugin get` says [what it would have refused](plugins/README.md#trying-one).
 - **Programs use them, too:** `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate.
 - **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage).
