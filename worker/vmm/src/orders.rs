@@ -141,7 +141,14 @@ async fn msrs_asked(asked: bool, read: impl FnOnce() -> Vec<u32> + Send + 'stati
 
 /// Says `msrs` with how a machine that runs is built, and, for one shown
 /// VMX, the VMX capabilities of this host by value; nothing else gains them.
-fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
+/// Says, with how a running machine is built, the MSRs its state carries,
+/// its VMX capabilities where it is shown VMX, and the newest version its
+/// state may be saved in: 2 once its processors were `seen` to hold a
+/// hypervisor it runs itself, 1 otherwise. That one is decided by what was
+/// seen, not by what it is shown: nearly every x86-64 machine of a host with
+/// nesting on is shown VMX or SVM, and only those that use it hold anything
+/// a vmm of a build before could not take.
+fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>, seen: bool) {
     if let Some(proto::holding_answer::Holding::Busy(busy)) = &mut answered.holding
         && let Some(built) = busy.built.as_mut()
         && !built.shown.is_empty()
@@ -154,8 +161,7 @@ fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
         {
             built.vmx = crate::vm::arch::vmx_capabilities();
         }
-        built.saved_in =
-            crate::saved::saved_in(shown.as_ref().is_some_and(crate::vm::arch::Shown::may_nest));
+        built.saved_in = crate::saved::saved_in(seen);
     }
 }
 
@@ -1216,8 +1222,14 @@ impl vmm_server::Vmm for Orders {
         })
         .await;
         self.blocking(move |shared| {
-            let mut answered = answer(&lock(&shared.holding));
-            with_msrs(&mut answered, msrs);
+            let holding = lock(&shared.holding);
+            let mut answered = answer(&holding);
+            let seen = match &*holding {
+                Holding::Busy(held) => held.vm.as_ref().is_some_and(Vm::hypervisor_seen),
+                _ => false,
+            };
+            drop(holding);
+            with_msrs(&mut answered, msrs, seen);
             Ok(Response::new(answered))
         })
         .await

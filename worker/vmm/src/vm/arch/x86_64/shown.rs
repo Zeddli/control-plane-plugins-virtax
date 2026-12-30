@@ -50,20 +50,6 @@ impl Shown {
             .is_some_and(|bits| bits & (1 << 5) != 0)
     }
 
-    /// Whether the machine is shown SVM (CPUID leaf 0x80000001, ECX bit 2):
-    /// a hypervisor it runs itself may run a guest of its own under VMRUN.
-    pub fn shows_svm(&self) -> bool {
-        self.0
-            .get(&(0x8000_0001, 0, Register::Ecx))
-            .is_some_and(|bits| bits & (1 << 2) != 0)
-    }
-
-    /// Whether the machine's processors may hold the nested state of a
-    /// hypervisor it runs itself: it is shown VMX or SVM.
-    pub fn may_nest(&self) -> bool {
-        self.shows_vmx() || self.shows_svm()
-    }
-
     /// All a host whose KVM supports `supported` can show a machine.
     pub fn of_host(supported: &CpuId) -> Self {
         let mut shown = BTreeMap::new();

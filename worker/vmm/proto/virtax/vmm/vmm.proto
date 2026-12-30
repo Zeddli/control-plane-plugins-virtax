@@ -112,10 +112,10 @@ message AsBuilt {
   // vmm that does not say, and on arm64.
   repeated virtax.vmm.saved.Msr vmx = 11;
   // The newest version of the saved state the machine's state may be saved
-  // in: 2 where its processors may hold the nested state of a hypervisor it
-  // runs itself (x86-64, shown VMX or SVM), 1 otherwise. A worker whose vmm
-  // reads only older versions cannot take it. Said with `msrs`; 0 from a vmm
-  // that does not say, read as 1.
+  // in: 2 once its processors were seen to hold a hypervisor it runs itself
+  // (x86-64; sampled as they run, and kept with the machine wherever it runs
+  // on), 1 otherwise. A worker whose vmm reads only older versions cannot
+  // take it. Said with `msrs`; 0 from a vmm that does not say, read as 1.
   uint32 saved_in = 12;
 }
 

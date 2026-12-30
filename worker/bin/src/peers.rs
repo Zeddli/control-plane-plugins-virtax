@@ -253,7 +253,7 @@ pub(crate) fn newer_than_read(saved_in: u32, reads: u32) -> Option<String> {
     );
     (saved_in > reads).then(|| {
         format!(
-            "its vmm reads a machine's saved state only up to version {reads}, and this machine's may be saved in version {saved_in}: it is shown VMX or SVM, and its processors may hold a hypervisor it runs itself, which a vmm reading only version {reads} does not take"
+            "its vmm reads a machine's saved state only up to version {reads}, and this machine's may be saved in version {saved_in}: its processors were seen to hold a hypervisor it runs itself, whose nested state a vmm reading only version {reads} does not take"
         )
     })
 }

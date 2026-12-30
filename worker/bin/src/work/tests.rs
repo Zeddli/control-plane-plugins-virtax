@@ -383,6 +383,13 @@ impl crate::proto::workers_server::Workers for TakesPages {
                 "what was sent of it is not here any more: this worker started again",
             ));
         }
+        // A worker of a build before, given a state of version 2: its vmm's
+        // restore refuses it in its own words.
+        if machine.contains("never-runs-version-two") {
+            return Err(Status::unavailable(
+                "the machine cannot start: its state cannot be read: it was saved in version 2 of the state, and this vmm reads only version 1",
+            ));
+        }
         if machine.contains("never-runs") && !RUNS_NOW.lock().unwrap().contains(&machine) {
             return Err(Status::unavailable("this worker cannot run the machine"));
         }

@@ -22,6 +22,12 @@ message State {
   // The slots whose device was taken away before the machine let go of it,
   // and whose eject it still owes: none from a build before.
   repeated uint32 owed = 13;
+  // x86-64: the machine's processors were seen to hold a hypervisor it runs
+  // itself, now or before (sampled as they ran, or a processor saved with
+  // its nested state): kept by the machine wherever it runs on, so that a
+  // move of it to a worker whose vmm cannot read the nested state is
+  // refused before it is held. False from a build before.
+  bool hypervisor_seen = 14;
 }
 
 enum Architecture {

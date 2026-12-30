@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kvm_ioctls::Kvm;
+use zerocopy::IntoBytes;
 
 use super::*;
 use crate::vm::bus::{Device, shared};
@@ -127,6 +128,7 @@ fn a_split_access_and_a_rep_string_held_at_their_first_part_give_each_byte_once(
         memory: Bus::default(),
         psci: super::super::arch::Psci,
         readonly: Vec::new(),
+        hypervisor: super::Hypervisor::default(),
     };
     buses.memory.insert(
         DEVICES,
@@ -207,6 +209,7 @@ fn a_start_whose_thread_cannot_be_made_ends_the_threads_it_had_made() {
         memory: Bus::default(),
         psci: super::super::arch::Psci,
         readonly: Vec::new(),
+        hypervisor: super::Hypervisor::default(),
     };
     let (endings, _ended) = tokio::sync::mpsc::unbounded_channel();
     SPAWNED.with(|spawned| spawned.set(0));
@@ -221,4 +224,99 @@ fn a_start_whose_thread_cannot_be_made_ends_the_threads_it_had_made() {
         "none of the threads it made is left parked"
     );
     assert_eq!(gate.wanted(), Wanted::Stop);
+}
+
+/// A machine whose processor, as it runs, holds a hypervisor its machine
+/// runs itself (SVM on and its global interrupt flag clear, as between its
+/// CLGI and its STGI) is seen to by the processor's own thread at an exit it
+/// handles, and kept so; one whose processor holds none is not.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
+    const LOOP: u64 = 0x1000;
+    const EFER_SVME: u64 = 1 << 12;
+    let kvm = Kvm::new().expect("KVM");
+    let supported = kvm
+        .get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)
+        .expect("this host's CPUID");
+    let svm = supported
+        .as_slice()
+        .iter()
+        .any(|entry| entry.function == 0x8000_0001 && entry.ecx & (1 << 2) != 0);
+    if !svm || kvm.check_extension_int(kvm_ioctls::Cap::NestedState) <= 0 {
+        println!("virtax-try: this host's KVM gives no SVM: nothing to try here");
+        return;
+    }
+    let seen = |gif_clear: bool| {
+        let vm = kvm.create_vm().expect("a VM");
+        // SAFETY: an anonymous private mapping of SIZE bytes, unmapped below.
+        let memory = unsafe {
+            libc::mmap(
+                null_mut(),
+                SIZE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(memory, libc::MAP_FAILED);
+        // out 0x80, al; jmp back: an exit to this vmm each turn.
+        for (at, byte) in [0xe6u8, 0x80, 0xeb, 0xfc].into_iter().enumerate() {
+            // SAFETY: inside the mapping.
+            unsafe { memory.cast::<u8>().add(LOOP as usize + at).write(byte) };
+        }
+        let region = kvm_bindings::kvm_userspace_memory_region {
+            slot: 0,
+            flags: 0,
+            guest_phys_addr: 0,
+            memory_size: SIZE as u64,
+            userspace_addr: memory as u64,
+        };
+        // SAFETY: the mapping outlives the VM.
+        unsafe { vm.set_user_memory_region(region) }.expect("its memory");
+        let vcpu = vm.create_vcpu(0).expect("a processor");
+        vcpu.set_cpuid2(&supported).expect("KVM takes it");
+        let mut sregs = vcpu.get_sregs().expect("its special registers");
+        sregs.cs.base = 0;
+        sregs.cs.selector = 0;
+        sregs.efer |= EFER_SVME;
+        vcpu.set_sregs(&sregs).expect("set");
+        let mut regs = vcpu.get_regs().expect("its registers");
+        regs.rip = LOOP;
+        regs.rflags = 2;
+        vcpu.set_regs(&regs).expect("set");
+        if gif_clear {
+            let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+            let header = buffer.as_mut_bytes();
+            header[..8].fill(0);
+            header[2..4].copy_from_slice(&1u16.to_le_bytes());
+            header[4..8].copy_from_slice(&136u32.to_le_bytes());
+            vcpu.set_nested_state(&buffer)
+                .expect("its global interrupt flag clear");
+        }
+        let gate = Arc::new(Gate::new(Wanted::Run, vec![true]));
+        let buses = Arc::new(Buses {
+            ports: Bus::default(),
+            memory: Bus::default(),
+            psci: super::super::arch::Psci,
+            readonly: Vec::new(),
+            hypervisor: super::Hypervisor::new(true, false),
+        });
+        let (endings, _ended) = tokio::sync::mpsc::unbounded_channel();
+        let processors =
+            Processors::start(gate, vec![vcpu], Arc::clone(&buses), endings).expect("started");
+        let until = std::time::Instant::now() + Duration::from_millis(500);
+        while !buses.hypervisor.seen() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let seen = buses.hypervisor.seen();
+        drop(processors);
+        drop(vm);
+        // SAFETY: the mapping made above, no VM using it any more.
+        unsafe { libc::munmap(memory, SIZE) };
+        seen
+    };
+    assert!(!seen(false), "a processor holding none is not seen to");
+    assert!(seen(true), "its thread sees it at an exit, at once");
 }

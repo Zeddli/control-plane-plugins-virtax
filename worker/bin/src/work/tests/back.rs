@@ -60,6 +60,50 @@ async fn a_machine_the_other_worker_does_not_run_is_asked_back_and_runs_on_here(
     );
 }
 
+/// A machine that took up a hypervisor of its own after its processors were
+/// last looked at says version 1 before the move, and goes to a worker of a
+/// build before; its state, saved with the nested state, is of version 2,
+/// which that worker's vmm refuses at the restore: the machine is asked
+/// back, and runs on here, its disks this worker's again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_whose_state_of_version_two_a_worker_before_refuses_is_asked_back_and_runs_on_here()
+ {
+    let name = "prepared-never-runs-version-two-reads-unsaid-back";
+    let handed = hand_over_ending(
+        name,
+        Some(vmm::AsBuilt {
+            saved_in: 1,
+            ..built()
+        }),
+        "worker-0",
+    )
+    .await;
+    assert_eq!(handed.pauses, 1, "it was held still for the move");
+    assert_eq!(asked_back(name), 1, "asked back once");
+    assert_eq!(
+        handed.phases,
+        vec![i32::from(machine::Phase::Running)],
+        "it runs on here"
+    );
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(
+        machine.on,
+        Some("worker-0".into()),
+        "the cluster has it here"
+    );
+    let volume = format!("{name}.root");
+    assert!(
+        !handed
+            .here
+            .lock()
+            .unwrap()
+            .disks
+            .iter()
+            .any(|(what, of)| *what == "give up" && *of == volume),
+        "its disks are never given up here: they are this worker's again"
+    );
+}
+
 /// A machine wanted hibernated by the time it is brought back is hibernated
 /// from the copy this worker holds, not let run.
 #[tokio::test(flavor = "multi_thread")]

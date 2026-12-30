@@ -257,6 +257,67 @@ pub struct Buses {
     /// What the machine is shown read-only (its assets), by guest address:
     /// cache maintenance there is stepped over on arm64 (arch's abort.rs).
     pub readonly: Vec<std::ops::Range<u64>>,
+    /// Whether the machine was seen to run a hypervisor of its own.
+    pub hypervisor: Hypervisor,
+}
+
+/// How long a processor's thread lets pass between two looks at whether its
+/// processor holds a hypervisor the machine runs itself.
+pub const SAMPLED_EVERY: Duration = Duration::from_secs(1);
+
+/// Whether the machine's processors were seen to hold a hypervisor it runs
+/// itself (VMX on or SVM's guest running, as KVM keeps it: see the arch's
+/// `holds_a_hypervisor_now`), kept once seen for as long as the machine
+/// runs on, wherever: it is saved with its state and set again from it.
+///
+/// Each processor's thread looks, at most once every [`SAMPLED_EVERY`],
+/// when it is out of KVM_RUN already for an exit it handles: the look is an
+/// ioctl on its own thread between two runs (KVM_GET_NESTED_STATE, a copy of
+/// a few KiB that reads and changes nothing the processor runs on), and adds
+/// no exit. A processor that never leaves KVM_RUN for this vmm is not looked
+/// at; a machine that takes up a hypervisor after the last look is seen at
+/// its save, whose nested state then says so (and a worker that cannot read
+/// it refuses it at the restore). Every machine of a host whose KVM keeps
+/// nested state is watched, whatever its kind: an oci machine's kernel loads
+/// modules and kexecs, so code of its own may enter VMX or SVM.
+#[derive(Debug, Default)]
+pub struct Hypervisor {
+    seen: std::sync::atomic::AtomicBool,
+    watched: bool,
+}
+
+impl Hypervisor {
+    /// A machine whose processors are looked at where `watched` (the host's
+    /// KVM keeps nested state), and `seen` already where its state says so.
+    pub fn new(watched: bool, seen: bool) -> Self {
+        Self {
+            seen: std::sync::atomic::AtomicBool::new(seen),
+            watched,
+        }
+    }
+
+    pub fn seen(&self) -> bool {
+        self.seen.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Keeps that a hypervisor was seen, where `seen`.
+    pub fn saw(&self, seen: bool) {
+        if seen && !self.seen.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!(
+                "the machine runs a hypervisor of its own: it is kept so, and moves only to a worker whose vmm reads its nested state"
+            );
+        }
+    }
+
+    /// Looks at `vcpu`, where it is watched and none was seen yet, when
+    /// [`SAMPLED_EVERY`] passed since `last`.
+    fn sample(&self, vcpu: &VcpuFd, last: &mut Option<Instant>) {
+        if !self.watched || self.seen() || last.is_some_and(|at| at.elapsed() < SAMPLED_EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
+        self.saw(super::arch::holds_a_hypervisor_now(vcpu));
+    }
 }
 
 /// Interrupts processor thread `thread` out of KVM_RUN.
@@ -573,6 +634,7 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
     RUN.with(|run| run.set(lock(&cell).get_kvm_run()));
     // SAFETY: pthread_self has no preconditions.
     buses.psci.here(id, unsafe { libc::pthread_self() });
+    let mut looked = None;
     let ending = loop {
         match gate.wanted_by(id) {
             Wanted::Run => {}
@@ -584,6 +646,7 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
                 if let Some(ending) = settle(id, &mut vcpu, buses) {
                     break Some(ending);
                 }
+                buses.hypervisor.sample(&vcpu, &mut looked);
                 drop(vcpu);
                 match gate.park(id) {
                     Wanted::Stop => break None,
@@ -599,6 +662,7 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
             Step::Interrupted => vcpu.set_kvm_immediate_exit(0),
             Step::Ended(ending) => break Some(ending),
         }
+        buses.hypervisor.sample(&vcpu, &mut looked);
     };
     RUN.with(|run| run.set(null_mut()));
     tracing::debug!(?ending, "a processor stops");

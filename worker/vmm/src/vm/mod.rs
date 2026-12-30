@@ -145,7 +145,7 @@ pub struct Vm {
     serial: Arc<Mutex<serial::Port>>,
     clock: Arc<Mutex<arch::Clock>>,
     timer: Arc<Mutex<arch::Timer>>,
-    _buses: Arc<Buses>,
+    buses: Arc<Buses>,
     _routes: Arc<Routes>,
     vm: Arc<VmFd>,
     irqchip: arch::Irqchip,
@@ -1373,6 +1373,7 @@ impl Built {
             memory: mmio,
             psci: arch::Psci::new(&vm, room.cpus, presence.clone())?,
             readonly,
+            hypervisor: vcpu::Hypervisor::new(host.watches_hypervisors(), false),
         });
 
         steps.mark("devices");
@@ -1422,6 +1423,10 @@ impl Built {
     /// Sets the machine's devices, interrupt controllers, clock, serial port
     /// and processors from `state`.
     fn set(&mut self, state: &saved::State) -> anyhow::Result<()> {
+        // What the machine was seen to run goes with it.
+        self.buses
+            .hypervisor
+            .saw(crate::saved::hypervisor_seen(state));
         let legacy = state
             .legacy
             .as_ref()
@@ -1672,7 +1677,7 @@ impl Built {
             serial,
             clock,
             timer,
-            _buses: buses,
+            buses,
             _routes: routes,
             vm,
             irqchip,
@@ -2201,6 +2206,14 @@ impl Vm {
             let clock = lock(&self.clock);
             (u32::from(clock.index()), clock.setting())
         };
+        // A processor saved with its nested state is seen to hold a
+        // hypervisor, as a look of its thread would have seen it.
+        self.buses.hypervisor.saw(
+            processors
+                .iter()
+                .any(|processor| !processor.nested.is_empty()),
+        );
+        let hypervisor_seen = self.buses.hypervisor.seen();
         let state = saved::State {
             architecture: arch::ARCHITECTURE.into(),
             cpus: u32::try_from(processors.len())?,
@@ -2226,9 +2239,16 @@ impl Vm {
             devices,
             assets: String::new(),
             owed,
+            hypervisor_seen,
         };
         drop(serial);
         Ok((state, steps))
+    }
+
+    /// Whether the machine's processors were seen to hold a hypervisor it
+    /// runs itself, here or wherever it ran before.
+    pub fn hypervisor_seen(&self) -> bool {
+        self.buses.hypervisor.seen()
     }
 
     pub fn connector(&self) -> virtio::vsock::Connector {

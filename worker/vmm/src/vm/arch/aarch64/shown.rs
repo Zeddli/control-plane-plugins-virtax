@@ -102,12 +102,6 @@ impl Shown {
         false
     }
 
-    /// No arm64 machine's processors hold the nested state of a hypervisor
-    /// of its own: this vmm asks for no EL2.
-    pub fn may_nest(&self) -> bool {
-        false
-    }
-
     /// Each thing this shows that `host` cannot, named so that a person can
     /// look it up; empty when `host` can show all of it.
     pub fn lacks(&self, host: &Self) -> Vec<String> {

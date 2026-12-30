@@ -25,6 +25,19 @@ pub struct Host {
 }
 
 impl Host {
+    /// No arm64 machine is looked at for a hypervisor of its own: KVM keeps
+    /// no nested state here, and this vmm asks for no EL2.
+    pub fn watches_hypervisors(&self) -> bool {
+        false
+    }
+}
+
+/// An arm64 processor never holds a hypervisor its machine runs itself.
+pub fn holds_a_hypervisor_now(_vcpu: &kvm_ioctls::VcpuFd) -> bool {
+    false
+}
+
+impl Host {
     pub fn new(kvm: &Kvm) -> anyhow::Result<Self> {
         Ok(Self {
             shown: offered(kvm)?,

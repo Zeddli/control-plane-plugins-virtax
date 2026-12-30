@@ -43,13 +43,24 @@ pub fn reads(version: u32) -> bool {
 }
 
 /// The newest version a machine's state may be saved in: [`VERSION`] where
-/// its processors `may_nest` (they may hold the nested state of a hypervisor
-/// it runs itself), and the version before it otherwise.
-pub fn saved_in(may_nest: bool) -> u32 {
-    match may_nest {
+/// its processors were `seen` to hold a hypervisor it runs itself, and the
+/// version before it otherwise.
+pub fn saved_in(seen: bool) -> u32 {
+    match seen {
         true => VERSION,
         false => WITHOUT_NESTED,
     }
+}
+
+/// Whether the machine whose state is `state` was seen to hold a hypervisor
+/// it runs itself: its state says it was, here or where it ran before, or a
+/// processor of it was saved with its nested state.
+pub fn hypervisor_seen(state: &State) -> bool {
+    state.hypervisor_seen
+        || state
+            .processors
+            .iter()
+            .any(|processor| !processor.nested.is_empty())
 }
 
 /// The newest version of the saved state a worker reads, from what it said:
@@ -209,6 +220,34 @@ mod tests {
         assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
         assert_eq!(read_by_a_build_before(&bytes), Ok(state.clone()));
         assert_eq!(decode(&bytes), Ok(state));
+    }
+
+    /// A machine seen to hold a hypervisor it runs itself keeps that in its
+    /// state, wherever the state goes (a move, a hibernation, a point), and
+    /// the vmm it is restored by is told it again; a state that says only
+    /// that, its processors holding none now, stays of version 1, which a
+    /// vmm of the build before reads (it knows no such field, and leaves it).
+    #[test]
+    fn a_machine_seen_with_a_hypervisor_keeps_it_in_its_state() {
+        let seen = State {
+            cpus: 1,
+            processors: vec![crate::proto::saved::Processor::default()],
+            hypervisor_seen: true,
+            ..State::default()
+        };
+        let bytes = encode(&seen);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
+        let read = decode(&bytes).expect("read");
+        assert!(hypervisor_seen(&read), "kept through its state");
+        let holding = State {
+            processors: vec![crate::proto::saved::Processor {
+                nested: vec![1],
+                ..Default::default()
+            }],
+            ..State::default()
+        };
+        assert!(hypervisor_seen(&holding), "a processor saved with one");
+        assert!(!hypervisor_seen(&State::default()), "one never seen");
     }
 
     /// A state one of whose processors holds a hypervisor's state of its

@@ -918,24 +918,24 @@ fn the_msrs_are_said_only_with_a_running_machine_s_build() {
         _ => None,
     };
     let mut plain = busy("leaf 0x7.0 Ebx 0x1");
-    with_msrs(&mut plain, Vec::new());
+    with_msrs(&mut plain, Vec::new(), false);
     assert_eq!(msrs(&plain), Some(Vec::new()));
     let mut moving = busy("leaf 0x7.0 Ebx 0x1");
-    with_msrs(&mut moving, vec![0x1db]);
+    with_msrs(&mut moving, vec![0x1db], false);
     assert_eq!(msrs(&moving), Some(vec![0x1db]));
     let mut taken = busy("");
-    with_msrs(&mut taken, vec![0x1db]);
+    with_msrs(&mut taken, vec![0x1db], false);
     assert_eq!(msrs(&taken), Some(Vec::new()));
 }
 
 /// With how a running machine is built, the vmm says the newest version its
-/// state may be saved in: 2 for one shown SVM or VMX, whose processors may
-/// hold a hypervisor it runs itself, 1 for any other; nothing (0) for one
-/// built without processors yet.
-#[cfg(not(target_arch = "aarch64"))]
+/// state may be saved in: 2 once its processors were seen to hold a
+/// hypervisor it runs itself, 1 for any other, whatever it is shown (a
+/// machine shown VMX or SVM that never used it among them); nothing (0) for
+/// one built without processors yet.
 #[test]
-fn a_machine_shown_svm_or_vmx_is_said_to_be_saved_in_the_version_with_its_hypervisor() {
-    let saved_in = |shown: &str| {
+fn a_machine_is_said_to_be_saved_in_the_version_with_its_hypervisor_once_one_was_seen() {
+    let saved_in = |shown: &str, seen: bool| {
         let mut answered = proto::HoldingAnswer {
             holding: Some(proto::holding_answer::Holding::Busy(Box::new(
                 proto::Busy {
@@ -947,7 +947,7 @@ fn a_machine_shown_svm_or_vmx_is_said_to_be_saved_in_the_version_with_its_hyperv
                 },
             ))),
         };
-        with_msrs(&mut answered, Vec::new());
+        with_msrs(&mut answered, Vec::new(), seen);
         match answered.holding {
             Some(proto::holding_answer::Holding::Busy(busy)) => {
                 busy.built.map_or(u32::MAX, |built| built.saved_in)
@@ -955,10 +955,18 @@ fn a_machine_shown_svm_or_vmx_is_said_to_be_saved_in_the_version_with_its_hyperv
             _ => u32::MAX,
         }
     };
-    assert_eq!(saved_in("leaf 0x80000001.0 Ecx 0x4"), 2, "shown SVM");
-    assert_eq!(saved_in("leaf 0x1.0 Ecx 0x20"), 2, "shown VMX");
-    assert_eq!(saved_in("leaf 0x7.0 Ebx 0x1"), 1, "shown neither");
-    assert_eq!(saved_in(""), 0, "built without processors yet");
+    assert_eq!(saved_in("leaf 0x80000001.0 Ecx 0x4", true), 2, "seen");
+    assert_eq!(
+        saved_in("leaf 0x80000001.0 Ecx 0x4", false),
+        1,
+        "shown SVM, never seen"
+    );
+    assert_eq!(
+        saved_in("leaf 0x1.0 Ecx 0x20", false),
+        1,
+        "shown VMX, never seen"
+    );
+    assert_eq!(saved_in("", true), 0, "built without processors yet");
 }
 
 /// How a stream this vmm answers (Console, Changes) ends when the vmm stops:

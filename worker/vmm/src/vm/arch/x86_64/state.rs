@@ -82,6 +82,37 @@ impl Host {
             nested,
         })
     }
+
+    /// Whether a machine's processors are looked at for a hypervisor it
+    /// runs itself: where this host's KVM keeps nested state.
+    pub fn watches_hypervisors(&self) -> bool {
+        self.nested
+    }
+}
+
+/// Whether `vcpu`, out of KVM_RUN on its own thread, holds a hypervisor its
+/// machine runs itself now, as [`holds_a_hypervisor`] says of the nested
+/// state KVM gives: a state larger than kvm-ioctls keeps (E2BIG) holds one.
+/// Read while an access the processor left for is still to be completed at
+/// its next run, which changes nothing of it: KVM gives the state as it
+/// stands (on VMX syncing its vmcs12 from the processor's own VMCS, as every
+/// exit of its guest does).
+pub fn holds_a_hypervisor_now(vcpu: &VcpuFd) -> bool {
+    let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
+    match vcpu.nested_state(&mut buffer) {
+        Ok(_) => holds_a_hypervisor(kept(buffer.as_bytes())),
+        Err(error) => error.errno() == libc::E2BIG,
+    }
+}
+
+/// The bytes of a kvm_nested_state that its header says are its own.
+fn kept(bytes: &[u8]) -> &[u8] {
+    let size = usize::try_from(u32::from_le_bytes(
+        bytes[4..8].try_into().expect("four bytes"),
+    ))
+    .unwrap_or(usize::MAX)
+    .min(bytes.len());
+    &bytes[..size]
 }
 
 /// The MSRs this host's KVM takes: those a machine's state carries can be set
@@ -325,14 +356,9 @@ fn nested_state(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<Vec<u8>> {
     let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
     vcpu.nested_state(&mut buffer)
         .context("cannot read what the processor holds of the machine's own hypervisor")?;
-    let bytes = buffer.as_bytes();
-    let size = usize::try_from(u32::from_le_bytes(
-        bytes[4..8].try_into().expect("four bytes"),
-    ))
-    .unwrap_or(usize::MAX)
-    .min(bytes.len());
-    Ok(match holds_a_hypervisor(&bytes[..size]) {
-        true => bytes[..size].to_vec(),
+    let state = kept(buffer.as_bytes());
+    Ok(match holds_a_hypervisor(state) {
+        true => state.to_vec(),
         false => Vec::new(),
     })
 }
