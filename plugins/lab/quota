@@ -48,8 +48,10 @@ say(f"Team blue may have {LIMIT} machines. {CREATES} creates at once, through {l
 say("Each caller counts first, and creates when there are fewer than ten:")
 made, refused, there = round_of(count_then_create)
 raced = len(there[CONTROLS[0]])
+# Those that wanted one machine too many as well, but found the workers full.
 full = sum(refusal.kind == "exhausted" for refusal in refused)
-say(f"  {raced} machines" + (f", and {full} more had they had room" if full else ""), "")
+until_full = " before the workers were full" if full else ""
+say(f"  {raced + full} of them went ahead, and made {raced} machines{until_full}", "")
 clear()
 
 say(f"The plugin quota, with team.blue.machines={LIMIT}:")
@@ -73,6 +75,6 @@ ends(
     "quota",
     len(there[CONTROLS[0]]) == LIMIT and same and by_quota,
     f"with the plugin {len(there[CONTROLS[0]])} machines, the same on every control node, and {len(by_quota)} "
-    f"creates refused; with scripts that count first {raced} machines",
+    f"creates refused; of the scripts that count first {raced + full} went ahead, and made {raced} machines{until_full}",
     page,
 )
