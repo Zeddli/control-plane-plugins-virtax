@@ -103,7 +103,10 @@ jobs:
           passed=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9]*\) passed.*/\1/p' "$said" | awk '{ n += $1 } END { print n + 0 }')
           echo "::notice title=$PART::$passed tests passed"
           failed=$(grep -E '^test .* \.\.\. FAILED$|^error' "$said" | sort -u | head -n 30)
-          [ -z "$failed" ] || echo "::error title=$PART failed::$(printf '%s\n' "$failed" "" "$(tail -n 40 "$said")" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
+          [ -n "$failed" ] || { df -h / | tail -n 1; exit 0; }
+          # What the first few of them said, where they stopped.
+          why=$(awk '/^---- .* stdout ----$/ { said = 0; print "" ; print } / panicked at / { said = 4 } said > 0 { print substr($0, 1, 400); said-- }' "$said" | head -n 60)
+          echo "::error title=$PART failed::$(printf '%s\n' "$failed" "$why" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
           df -h / | tail -n 1
 
   lint:
