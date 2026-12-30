@@ -665,9 +665,15 @@ impl Talk {
         for (link, up) in self.sessions.seen(&links, &held, Instant::now()) {
             match up {
                 true => {
-                    tracing::info!(link, "the link's session to its switch is up, and has held")
+                    tracing::info!(
+                        link,
+                        "the link carries: its session to its switch is up, and has held"
+                    )
                 }
-                false => tracing::warn!(link, "the link's session to its switch is not up"),
+                false => tracing::warn!(
+                    link,
+                    "the link carries nothing: its session to its switch is not up, or the session's check (BFD) has not passed"
+                ),
             }
         }
         let links: Vec<virtax_cluster::proto::LinkSeen> = self

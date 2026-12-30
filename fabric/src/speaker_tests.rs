@@ -102,7 +102,15 @@ fn connected(network: &str, vni: u32, range: &str, nets: &[&str]) -> Connected {
     }
 }
 
+/// The session on up1 comes up, its check passing at once, as a link's does
+/// where BFD does not run.
 fn up(bench: &mut Bench) {
+    session_up(bench);
+    bench.core.link(&Link::new("up1"), LinkEvent::Passes(true));
+}
+
+/// The session on up1 comes up, its check not yet said.
+fn session_up(bench: &mut Bench) {
     let agreed = Agreed {
         peer_as: AsNumber::new(NonZeroU32::new(65201).expect("not zero")),
         peer_id: Ipv4Addr::new(10, 255, 1, 1),
@@ -409,7 +417,7 @@ async fn seen_says_each_link_and_what_each_network_learned_and_announces() {
 }
 
 #[tokio::test]
-async fn the_switchs_admin_down_leaves_the_link_and_a_failed_check_takes_it_out() {
+async fn a_check_that_does_not_pass_takes_the_link_out_and_one_that_passes_puts_it_back() {
     let table = Fake::default();
     let dir = tempfile::tempdir().expect("a directory");
     let (to_up1, _up1) = mpsc::unbounded_channel();
@@ -439,9 +447,6 @@ async fn the_switchs_admin_down_leaves_the_link_and_a_failed_check_takes_it_out(
     up(&mut bench);
     let up1 = Link::new("up1");
     let far: Ipv4Net = "10.255.0.1/32".parse().expect("a block");
-    bench
-        .core
-        .link(&up1, LinkEvent::Checked(crate::bfd::Change::Up));
     bench.core.link(
         &up1,
         LinkEvent::Heard(crate::wire::Heard::Changes(vec![
@@ -455,23 +460,15 @@ async fn the_switchs_admin_down_leaves_the_link_and_a_failed_check_takes_it_out(
         ])),
     );
     assert!(table.held.borrow().contains_key(&far), "the way is kept");
-    bench.core.link(
-        &up1,
-        LinkEvent::Checked(crate::bfd::Change::Down(crate::bfd::Why::PeerAdminDown)),
-    );
-    assert!(
-        table.held.borrow().contains_key(&far),
-        "the switch's admin down is no failure of the path"
-    );
-    bench.core.link(
-        &up1,
-        LinkEvent::Checked(crate::bfd::Change::Down(
-            crate::bfd::Why::DetectionTimeExpired,
-        )),
-    );
+    bench.core.link(&up1, LinkEvent::Passes(false));
     assert!(
         !table.held.borrow().contains_key(&far),
-        "a failed check takes it out"
+        "a check that does not pass takes it out"
+    );
+    bench.core.link(&up1, LinkEvent::Passes(true));
+    assert!(
+        table.held.borrow().contains_key(&far),
+        "and one that passes puts it back"
     );
 }
 
@@ -1195,4 +1192,132 @@ async fn seen_does_not_count_a_route_passed_over_as_another_networks_own() {
         learned,
         [(NetworkId::new("net-a"), 0), (NetworkId::new("net-b"), 0)]
     );
+}
+
+/// A link whose check failed, and whose switch comes back without BFD,
+/// carries the same routes again once its new session has waited for BFD in
+/// vain; one whose switch says its BFD is administratively down, or where
+/// the host cannot run BFD, carries them too. Driven through BFD's own state
+/// machine and the session's check as the link's task drives them.
+#[tokio::test]
+async fn a_session_after_a_failed_check_carries_the_same_route_again() {
+    use crate::bfd::{Bfd, State};
+    use crate::check::{Check, Checker, WAIT};
+    use std::num::NonZeroU32;
+    use tokio::time::Instant;
+    let table = Fake::default();
+    let dir = tempfile::tempdir().expect("a directory");
+    let (to_up1, _up1) = mpsc::unbounded_channel();
+    let (to_up2, _up2) = mpsc::unbounded_channel();
+    let carried = BTreeMap::from([(Link::new("up1"), to_up1), (Link::new("up2"), to_up2)]);
+    let reconciler = Reconciler::new(
+        table.clone(),
+        Fake::default(),
+        Fake::<Ipv4Addr, ()>::default(),
+    )
+    .expect("read back");
+    let mut bench = Bench {
+        core: Core::new(
+            &config(),
+            own(),
+            carried,
+            Record::load(dir.path().join("speaker.json")),
+            reconciler,
+            Gate::Open,
+            &states(),
+        ),
+        up1: mpsc::unbounded_channel().1,
+        _up2: mpsc::unbounded_channel().1,
+        _dir: dir,
+        record: std::path::PathBuf::new(),
+    };
+    let up1 = Link::new("up1");
+    let far: Ipv4Net = "10.255.0.1/32".parse().expect("a block");
+    let told = || {
+        LinkEvent::Heard(crate::wire::Heard::Changes(vec![
+            crate::wire::Change::Endpoint {
+                block: far,
+                way: Some(crate::wire::Way {
+                    next_hop: "fe80::9".parse().expect("an address"),
+                    path_length: 1,
+                }),
+            },
+        ]))
+    };
+    let say = |bench: &mut Bench, passes: Option<bool>| {
+        if let Some(passes) = passes {
+            bench
+                .core
+                .link(&Link::new("up1"), LinkEvent::Passes(passes));
+        }
+    };
+    let held = || table.held.borrow().contains_key(&far);
+    let now = Instant::now();
+    let mut ours = Bfd::new(NonZeroU32::new(1).expect("not zero"));
+    let mut switch = Bfd::new(NonZeroU32::new(9).expect("not zero"));
+    let mut checker = Checker::default();
+
+    // The session comes up and BFD with it: the route is carried.
+    session_up(&mut bench);
+    say(&mut bench, checker.session_up(false, true, now));
+    bench.core.link(&up1, told());
+    assert!(!held(), "nothing is carried before BFD is heard");
+    for _ in 0..3 {
+        let to_us = switch.packet();
+        let change = ours.received(&to_us, now);
+        say(&mut bench, checker.heard(to_us.state));
+        if let Some(change) = change {
+            say(&mut bench, checker.changed(change));
+        }
+        let to_switch = ours.packet();
+        switch.received(&to_switch, now);
+    }
+    assert_eq!((ours.state(), checker.check()), (State::Up, Check::Up));
+    assert!(held(), "carried once BFD is up");
+
+    // The switch falls silent: BFD expires, the session ends.
+    let expiry = ours.deadline().expect("a deadline while up");
+    let change = ours.expired(expiry).expect("the check fails");
+    say(&mut bench, checker.changed(change));
+    assert!(!held(), "a failed check takes the route out");
+    bench
+        .core
+        .link(&up1, LinkEvent::Down(crate::session::Ended::CheckFailed));
+    checker.session_down();
+
+    // The switch comes back without BFD: the same route, told again, is
+    // carried once the new session has waited for BFD in vain.
+    let back = expiry + Duration::from_secs(60);
+    session_up(&mut bench);
+    say(
+        &mut bench,
+        checker.session_up(ours.state() == State::Up, true, back),
+    );
+    bench.core.link(&up1, told());
+    assert!(!held(), "not while the session waits for BFD");
+    say(&mut bench, checker.waited(back + WAIT));
+    assert!(held(), "the same route is carried again");
+
+    // A switch that says its BFD is administratively down, and a host that
+    // cannot run BFD: carried too.
+    for (step, what) in [(0, "an admin down"), (1, "a host that cannot run BFD")] {
+        bench
+            .core
+            .link(&up1, LinkEvent::Down(crate::session::Ended::Closed));
+        checker.session_down();
+        session_up(&mut bench);
+        say(&mut bench, checker.session_up(false, true, back));
+        bench.core.link(&up1, told());
+        assert!(!held(), "{what}: not while the session waits for BFD");
+        let passes = match step {
+            0 => {
+                let mut down = switch.packet();
+                down.state = State::AdminDown;
+                checker.heard(down.state)
+            }
+            _ => checker.cannot_run(),
+        };
+        say(&mut bench, passes);
+        assert!(held(), "{what}: carried");
+    }
 }

@@ -66,6 +66,9 @@ pub enum Refused {
 pub struct LinkState {
     pub link: Link,
     pub up: bool,
+    /// Whether it carries routes now: its session up, its carrier there and
+    /// its check passed.
+    pub carries: bool,
     pub passed_over: usize,
     /// How long its session has been up without a break, while it is.
     pub held: Option<std::time::Duration>,
@@ -557,13 +560,12 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
                     self.rib.carrier(link, index, up);
                 }
             }
-            LinkEvent::Checked(change) => {
-                let up = match change {
-                    crate::bfd::Change::Up => Some(true),
-                    crate::bfd::Change::Down(why) => why.is_path_failure().then_some(false),
-                };
-                if let (Some(index), Some(up)) = (self.index(link), up) {
-                    self.rib.checked(link, index, up);
+            // BFD's own change is the link's to weigh: the speaker carries
+            // by what the link says of the session's check.
+            LinkEvent::Checked(_) => {}
+            LinkEvent::Passes(passes) => {
+                if let Some(index) = self.index(link) {
+                    self.rib.checked(link, index, passes);
                 }
             }
         }
@@ -655,6 +657,7 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
             .map(|link| LinkState {
                 link: link.clone(),
                 up: self.up.contains_key(link),
+                carries: self.rib.carries(link),
                 passed_over: self.rib.passed_over(link),
                 held: self.up_since.get(link).map(Instant::elapsed),
             })
