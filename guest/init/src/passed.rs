@@ -133,8 +133,8 @@ where
 pub struct Failing<A> {
     answers: Pin<Box<dyn Stream<Item = Result<A, Status>> + Send>>,
     failed: Option<oneshot::Receiver<Status>>,
-    /// Told once the answers have ended: the passing on then ends the
-    /// request it passes to.
+    /// Told once the answers have ended, at their end or at an error: the
+    /// passing on then ends the request it passes to.
     answered: Option<oneshot::Sender<()>>,
     done: bool,
 }
@@ -157,7 +157,9 @@ impl<A> Stream for Failing<A> {
             }
         }
         let answer = self.answers.as_mut().poll_next(cx);
-        if let Poll::Ready(None) = answer
+        // An error is an end too: tonic sends it as the trailers and never
+        // asks for more.
+        if let Poll::Ready(None | Some(Err(_))) = answer
             && let Some(answered) = self.answered.take()
         {
             let _ = answered.send(());
@@ -543,6 +545,30 @@ mod tests {
             .await
             .expect("the next call's request ends");
         assert!(ended.is_none(), "nothing sent after the end is passed on");
+    }
+
+    /// An answer that is an error is the call's end too: tonic sends it as
+    /// the trailers and never asks the answers for more, so the stream is
+    /// ended there, and what the caller sends after is not passed on.
+    #[tokio::test]
+    async fn a_stream_passed_on_ends_once_the_call_it_goes_to_has_answered_an_error() {
+        let (caller, mut next, failed) = passing_on();
+        caller.send(Ok(1)).await.expect("sent");
+        assert!(matches!(next.recv().await, Some(Passed::Message(1))));
+        let mut answers = failing(
+            tokio_stream::iter([Err::<(), _>(Status::unavailable("the tunnel broke"))]),
+            failed,
+        );
+        assert!(
+            matches!(answers.next().await, Some(Err(_))),
+            "the error is answered"
+        );
+        drop(answers);
+        let _ = caller.send(Ok(2)).await;
+        let ended = tokio::time::timeout(Duration::from_secs(5), next.recv())
+            .await
+            .expect("the next call's request ends");
+        assert!(ended.is_none(), "nothing sent after the error is passed on");
     }
 
     /// Answers let go before their end (the caller gone) end nothing: the

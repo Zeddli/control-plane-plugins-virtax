@@ -129,8 +129,8 @@ where
 pub struct Failing<A> {
     answers: Pin<Box<dyn Stream<Item = Result<A, Status>> + Send>>,
     failed: Option<oneshot::Receiver<Status>>,
-    /// Told once the answers have ended: the passing on then ends the
-    /// request it passes to.
+    /// Told once the answers have ended, at their end or at an error: the
+    /// passing on then ends the request it passes to.
     answered: Option<oneshot::Sender<()>>,
     done: bool,
 }
@@ -153,7 +153,9 @@ impl<A> Stream for Failing<A> {
             }
         }
         let answer = self.answers.as_mut().poll_next(cx);
-        if let Poll::Ready(None) = answer
+        // An error is an end too: tonic sends it as the trailers and never
+        // asks for more.
+        if let Poll::Ready(None | Some(Err(_))) = answer
             && let Some(answered) = self.answered.take()
         {
             let _ = answered.send(());
