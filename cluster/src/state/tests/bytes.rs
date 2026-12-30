@@ -139,6 +139,8 @@ fn with_every_field_filled_each_is_written_once_in_number_order() {
         rules: 5,
         id: vec![7; 16],
         license: String::from("virtax-lic1_text"),
+        plugin_clock: 1_767_225_600_000,
+        plugins_off_from: 9,
     };
     let entries = [
         (

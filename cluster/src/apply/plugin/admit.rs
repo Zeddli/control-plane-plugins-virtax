@@ -7,15 +7,19 @@
 //! one refuses, the state from before the change is put back.
 
 use lockstep_host::{Hook, limits};
-use lockstep_types::{Action, Admit, DiskAltered, Kind, MachineAltered, PointAltered};
+use lockstep_types::{
+    Action, Admit, Disk, DiskAltered, Kind, Machine, MachineAltered, Point, PointAltered,
+    WorkerNode,
+};
 use prost::Message;
 
 use super::super::{Outcome, Refusal, State};
 use super::{Asking, seen};
+use crate::asked::Envelope;
 use crate::proto;
 use crate::proto::PluginHook;
 use crate::proto::change::Change;
-use crate::state::{Disks, Held, Machines, Points, Rows, Table};
+use crate::state::{Disks, Held, Machines, Members, Points, Rows, Table, is_worker};
 
 /// What a change that plugins may refuse is about.
 pub(super) struct About {
@@ -67,12 +71,19 @@ impl About {
         })
     }
 
-    /// What the plugins are told of the change that made `after` of
-    /// `before`: the thing it is about, whatever became of it, and of the
-    /// others those it altered in anything a plugin sees.
-    pub(super) fn told(&self, before: &State, after: &State) -> Admit {
+    /// The id of the thing it is about, when that is of `kind`.
+    pub(super) fn of_kind(&self, kind: Kind) -> Option<&str> {
+        (self.kind == kind).then_some(self.id.as_str())
+    }
+
+    /// What the plugins are told of the change that came as `by` and made
+    /// `after` of `before`: the thing it is about, whatever became of it, and
+    /// of the others those it altered in anything a plugin sees.
+    pub(super) fn told(&self, by: &Envelope, before: &State, after: &State) -> Admit {
         let mut told = Admit {
             action: self.action.into(),
+            at: by.at,
+            caller: super::caller_of(by),
             ..Admit::default()
         };
         let mut left = limits::ALTERED;
@@ -84,28 +95,21 @@ impl About {
             }
             left > 0
         };
-        let about = |kind: Kind| (self.kind == kind).then_some(self.id.as_str());
-        for (is_it, before, after) in
-            altered::<Machines, _>(before, after, about(Kind::Machine), seen::machine)
-        {
+        for (is_it, before, after) in machines(before, after, self.of_kind(Kind::Machine)) {
             let altered = MachineAltered { before, after };
-            if is_it || fits(altered.encoded_len(), &mut told) {
+            if is_it || fits(length(&altered), &mut told) {
                 told.machines.push(altered);
             }
         }
-        for (is_it, before, after) in
-            altered::<Disks, _>(before, after, about(Kind::Disk), seen::disk)
-        {
+        for (is_it, before, after) in disks(before, after, self.of_kind(Kind::Disk)) {
             let altered = DiskAltered { before, after };
-            if is_it || fits(altered.encoded_len(), &mut told) {
+            if is_it || fits(length(&altered), &mut told) {
                 told.disks.push(altered);
             }
         }
-        for (is_it, before, after) in
-            altered::<Points, _>(before, after, about(Kind::Point), seen::point)
-        {
+        for (is_it, before, after) in points(before, after, self.of_kind(Kind::Point)) {
             let altered = PointAltered { before, after };
-            if is_it || fits(altered.encoded_len(), &mut told) {
+            if is_it || fits(length(&altered), &mut told) {
                 told.points.push(altered);
             }
         }
@@ -113,20 +117,57 @@ impl About {
     }
 }
 
+/// The bytes that telling of `altered` takes among others: the number of its
+/// field, which is one byte, its length and itself.
+pub(super) fn length(altered: &impl Message) -> usize {
+    let length = altered.encoded_len();
+    1 + prost::length_delimiter_len(length) + length
+}
+
+/// What [`altered`] gives of a kind plugins see as `V`.
+type Altered<V> = Vec<(bool, Option<V>, Option<V>)>;
+
+pub(super) fn machines(before: &State, after: &State, about: Option<&str>) -> Altered<Machine> {
+    altered::<Machines, _>(before, after, about, |_, row| Some(seen::machine(row)))
+}
+
+pub(super) fn disks(before: &State, after: &State, about: Option<&str>) -> Altered<Disk> {
+    altered::<Disks, _>(before, after, about, |_, row| Some(seen::disk(row)))
+}
+
+pub(super) fn points(before: &State, after: &State, about: Option<&str>) -> Altered<Point> {
+    altered::<Points, _>(before, after, about, |_, row| Some(seen::point(row)))
+}
+
+/// The workers whose own row was written, as another change of the same kind
+/// finds them: what the machines there come to alters none by itself.
+pub(super) fn workers(before: &State, after: &State) -> Altered<WorkerNode> {
+    altered::<Members, _>(before, after, None, |state, row| {
+        is_worker(row).then(|| seen::worker(state, row))
+    })
+}
+
 /// The things of one kind that differ between `before` and `after` as a
 /// plugin sees them, by id, and first of all the one the change is `about`,
-/// differing or not: each with whether it is that one.
+/// differing or not: each with whether it is that one. `see` is what a plugin
+/// sees of a row in a state, if anything.
 fn altered<K, V>(
     before: &State,
     after: &State,
     about: Option<&str>,
-    see: impl Fn(&K::Row) -> V,
-) -> Vec<(bool, Option<V>, Option<V>)>
+    see: impl Fn(&State, &K::Row) -> Option<V>,
+) -> Altered<V>
 where
     K: Held<Key = String>,
     V: PartialEq,
 {
     let (was, is) = (before.table::<K>(), after.table::<K>());
+    let see = |rows: (Option<&K::Row>, Option<&K::Row>)| {
+        (
+            rows.0.and_then(|row| see(before, row)),
+            rows.1.and_then(|row| see(after, row)),
+        )
+    };
     // A node that took its state in whole just before this change noted no
     // single row of it, and has to come to the same list as the others.
     let pairs = match after.touched().of::<K>() {
@@ -141,20 +182,20 @@ where
     let mut others: Vec<_> = pairs
         .changed
         .into_iter()
-        .map(|(id, before, after)| (id, before, Some(after)))
+        .map(|(id, was, is)| (id, was, Some(is)))
         .chain(gone)
         .filter(|(id, ..)| Some(id.as_str()) != about)
         .collect();
     others.sort_unstable_by_key(|(id, ..)| *id);
     let first = about.and_then(|id| {
         let id = String::from(id);
-        let rows = (was.get(&id), is.get(&id));
-        (rows.0.is_some() || rows.1.is_some()).then(|| (true, rows.0.map(&see), rows.1.map(&see)))
+        let (was, is) = see((was.get(&id), is.get(&id)));
+        (was.is_some() || is.is_some()).then_some((true, was, is))
     });
-    let others = others
-        .into_iter()
-        .map(|(_, before, after)| (false, before.map(&see), after.map(&see)))
-        .filter(|(_, before, after)| before != after);
+    let others = others.into_iter().filter_map(|(_, was, is)| {
+        let (was, is) = see((was, is));
+        (was != is).then_some((false, was, is))
+    });
     first.into_iter().chain(others).collect()
 }
 
@@ -171,7 +212,7 @@ pub(super) fn judge(
     let plugins = super::on_at(state, PluginHook::Admit);
     let mut allowed = Ok(Vec::new());
     if !plugins.is_empty() {
-        let question = about.told(before, state).encode_to_vec();
+        let question = about.told(&asking.by, before, state).encode_to_vec();
         allowed = plugins
             .into_iter()
             .map(|plugin| {

@@ -93,6 +93,9 @@ message ProposeRequest {
   string from = 1;
   Change change = 2;
   optional TraceContext trace = 3;
+  // Who asked the node that proposes it for the change: none when the node
+  // itself did.
+  Caller caller = 1001;
 }
 
 message ProposeAnswer {

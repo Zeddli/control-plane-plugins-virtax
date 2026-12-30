@@ -28,6 +28,8 @@ pub mod metrics {
 
     pub fn plugin_asked(_: &str, _: &'static str, _: &'static str, _: u64, _: std::time::Duration) {
     }
+
+    pub fn plugin_missed(_: &str) {}
 }
 mod network;
 #[cfg(test)]
@@ -277,17 +279,59 @@ pub(crate) async fn replay_applying(
     })
 }
 
+/// Every change that the log in a COPY of a node's keep has agreed, in the
+/// log's order, each as the nodes apply it. It refuses a log that was cut at
+/// its beginning, as one is whose node has kept a state meanwhile that makes
+/// the oldest entries superfluous. Never point it at a keep a node uses.
+pub async fn agreed(keep: &Path) -> std::io::Result<Vec<crate::proto::Change>> {
+    use openraft::storage::RaftLogStorage;
+    use openraft::{EntryPayload, RaftLogReader};
+    use prost::Message;
+    let mut log = Log::open(&keep.join("log"))?;
+    if let Some(purged) = log.get_log_state().await?.last_purged_log_id {
+        return Err(std::io::Error::other(format!(
+            "the log has no entry before {}: it was cut there",
+            purged.index + 1
+        )));
+    }
+    let committed = log.read_committed().await?;
+    let end = committed.map_or(0, |committed| committed.index + 1);
+    let mut changes = Vec::new();
+    // An entry can hold a megabyte, so they are not all read at once.
+    for from in (0..end).step_by(256) {
+        for entry in log.try_get_log_entries(from..end.min(from + 256)).await? {
+            if let EntryPayload::Normal(proposal) = entry.payload {
+                let change = crate::proto::Change::decode(proposal.change.as_slice());
+                changes.push(change.map_err(std::io::Error::other)?);
+            }
+        }
+    }
+    Ok(changes)
+}
+
 /// `start`, for a build that applies `applies`.
-///
-/// Its work is boxed here, so that a caller's future holds a pointer to it
-/// and no caller has to box it to fit a thread's stack.
 pub(crate) async fn start_applying(
     name: &NodeName,
     keep: &Path,
     network: Network,
     applies: crate::proto::Applies,
 ) -> Result<(Raft, Arc<Shared>), Unstarted> {
-    Box::pin(started(name, keep, network, applies)).await
+    start_with_plugins_off(name, keep, network, applies, None).await
+}
+
+/// `start`, for a build that applies `applies`, and with every plugin off from
+/// the log position `plugins_off_from` on, when there is one.
+///
+/// Its work is boxed here, so that a caller's future holds a pointer to it
+/// and no caller has to box it to fit a thread's stack.
+pub(crate) async fn start_with_plugins_off(
+    name: &NodeName,
+    keep: &Path,
+    network: Network,
+    applies: crate::proto::Applies,
+    plugins_off_from: Option<u64>,
+) -> Result<(Raft, Arc<Shared>), Unstarted> {
+    Box::pin(started(name, keep, network, applies, plugins_off_from)).await
 }
 
 async fn started(
@@ -295,6 +339,7 @@ async fn started(
     keep: &Path,
     network: Network,
     applies: crate::proto::Applies,
+    plugins_off_from: Option<u64>,
 ) -> Result<(Raft, Arc<Shared>), Unstarted> {
     if let Some(why) = older_keep(keep, applies).map_err(Unstarted::State)? {
         return Err(Unstarted::State(std::io::Error::other(why)));
@@ -303,7 +348,9 @@ async fn started(
         return Err(Unstarted::State(std::io::Error::other(why)));
     }
     std::fs::create_dir_all(keep).map_err(Unstarted::Log)?;
-    let mut log = Log::open(&keep.join("log")).map_err(Unstarted::Log)?;
+    let mut log = Log::open(&keep.join("log"))
+        .map_err(Unstarted::Log)?
+        .with_plugins_off(plugins_off_from);
     let machine = Box::pin(Machine::open_applying(
         &keep.join("state.sqlite"),
         &mut log,

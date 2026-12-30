@@ -24,11 +24,16 @@ enum PluginHook {
   PLUGIN_HOOK_UNSPECIFIED = 0;
   // A worker is chosen for a machine.
   PLUGIN_HOOK_PLACE = 1;
-  // The plugin is installed, upgraded or configured: it may refuse.
+  // The plugin is installed, upgraded, configured or turned on: it may
+  // refuse.
   PLUGIN_HOOK_INIT = 2;
   // A change somebody asked for is made and does not count yet: the plugin
   // may refuse it.
   PLUGIN_HOOK_ADMIT = 3;
+  // A change was made that altered something: the plugin is told.
+  PLUGIN_HOOK_EVENT = 4;
+  // Somebody called the plugin.
+  PLUGIN_HOOK_CALL = 5;
 }
 
 // Why a plugin gave no usable answer. Its module and what it was asked alone
@@ -61,16 +66,25 @@ message PluginManifest {
     string key = 1;
     string about = 2;
   }
+  // Something the plugin can be called for.
+  message Call {
+    string name = 1;
+    // It may write the plugin's rows, and is a change in the log. One that is
+    // not only looks, and is answered by the control node it reaches.
+    bool command = 2;
+    string about = 3;
+  }
   uint32 abi = 1;
   string name = 2;
   string version = 3;
   string about = 4;
   repeated PluginHook hooks = 5;
   repeated Setting settings = 6;
+  repeated Call calls = 7;
 }
 
 // How a hook of a plugin does, kept from its first failure on until it answers
-// again.
+// again; and one that is told of changes, for as long as it lacks any.
 message HookHealth {
   PluginHook hook = 1;
   // How many times in a row it failed.
@@ -80,6 +94,12 @@ message HookHealth {
   bool set_aside = 3;
   // Why it failed last.
   PluginFailure last = 4;
+  // How many changes it should have been told of and does not know, since the
+  // plugin was turned on: it failed over them, was set aside, or the change's
+  // other plugins had used up what they may use together.
+  uint64 missed = 5;
+  // When the first of those was made, in the log's own time.
+  uint64 missed_since = 6;
 }
 
 message KeptPlugin {
@@ -98,12 +118,16 @@ message KeptPlugin {
   // Plugins are asked in this order, the lowest first: the order they were
   // installed in.
   uint64 order = 9;
-  // By hook, those that failed when they were last asked.
+  // When it was installed, in the log's own time.
+  uint64 installed = 10;
+  // By hook, those that failed when they were last asked or lack a change.
   repeated HookHealth health = 11;
   // How many rows it keeps (plugin_rows), and the bytes of their keys and
   // values together.
   uint32 rows = 12;
   uint64 row_bytes = 13;
+  // When it was last turned on or off, in the log's own time.
+  uint64 turned = 14;
 }
 
 // A row a plugin keeps, which it alone reads and writes: gone with it.
@@ -158,7 +182,8 @@ message ConfigurePlugin {
 }
 
 // Turns a plugin on or off. Turning it on forgets how often its hooks failed,
-// so that one that was set aside is asked again.
+// so that one that was set aside is asked again, and tells the plugin what it
+// lacks: nothing is changed when it refuses.
 message SetPluginMode {
   string plugin = 1;
   PluginMode mode = 2;
@@ -170,8 +195,46 @@ message RemovePlugin {
   string plugin = 1;
 }
 
+// A named value a plugin is given with a call, or answers one with.
+message PluginValue {
+  string name = 1;
+  string value = 2;
+}
+
+// Calls a plugin for one of its commands, which may write its rows. Nothing is
+// changed when it refuses or fails. The answer is a PluginAnswer.
+message CallPlugin {
+  string plugin = 1;
+  string call = 2;
+  repeated PluginValue args = 3;
+}
+
+// What a plugin answers when it is called.
+message PluginAnswer {
+  message Row {
+    // In the order the plugin gave them.
+    repeated PluginValue values = 1;
+  }
+  repeated Row rows = 1;
+}
+
 // No plugin that is installed has this id.
 message NoSuchPlugin {
+  string plugin = 1;
+}
+
+// The plugin has nothing of this name to be called for.
+message NoSuchPluginCall {
+  // Its name.
+  string plugin = 1;
+  string call = 2;
+  // What it can be called for.
+  repeated string has = 3;
+}
+
+// The plugin is off, and is called for nothing until it is turned on.
+message PluginIsOff {
+  // Its name.
   string plugin = 1;
 }
 

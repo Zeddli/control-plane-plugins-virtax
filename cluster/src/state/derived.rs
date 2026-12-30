@@ -355,6 +355,15 @@ impl<V: Ord + Clone> Summed<V> {
             .map_or(0, |(sum, _)| u64::try_from(*sum).unwrap_or(u64::MAX))
     }
 
+    /// The values some row adds to, from `from` on and in their order, each
+    /// with what [`Summed::sum`] and [`Summed::rows`] say of it.
+    pub fn from(&self, from: std::ops::Bound<V>) -> impl Iterator<Item = (&V, u64, u64)> {
+        self.sums
+            .range((from, std::ops::Bound::Unbounded))
+            .map(|(value, (sum, rows))| (value, u64::try_from(*sum).unwrap_or(u64::MAX), *rows))
+            .inspect(|_| super::table::tally(1, 0, 0))
+    }
+
     /// How many rows add to `value`.
     pub fn rows(&self, value: &V) -> u64 {
         super::table::tally(1, 0, 0);
@@ -688,6 +697,27 @@ impl Derived {
         let label = (key.to_owned(), value.to_owned());
         let Labelled { memory, cpus } = &self.labelled;
         (memory.rows(&label), cpus.sum(&label), memory.sum(&label))
+    }
+
+    /// What [`Derived::labelled`] says of each value of the label `key` that
+    /// such a machine has and that comes after `after`, in their order.
+    pub fn labelled_by<'a>(
+        &'a self,
+        key: &'a str,
+        after: Option<&str>,
+    ) -> impl Iterator<Item = (&'a str, (u64, u64, u64))> {
+        use std::ops::Bound::{Excluded, Included};
+        let Labelled { memory, cpus } = &self.labelled;
+        let from = match after {
+            Some(after) => Excluded((key.to_owned(), after.to_owned())),
+            None => Included((key.to_owned(), String::new())),
+        };
+        memory
+            .from(from)
+            .take_while(move |(label, ..)| label.0 == key)
+            .map(|(label, memory, machines)| {
+                (label.1.as_str(), (machines, cpus.sum(label), memory))
+            })
     }
 
     /// What was taken of points that have no row of their own.

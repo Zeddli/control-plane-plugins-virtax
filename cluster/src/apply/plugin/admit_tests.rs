@@ -2,7 +2,7 @@
 //! counts. What it refuses leaves nothing behind but how the plugins did.
 
 use lockstep_built::QUOTA;
-use lockstep_host::limits;
+use lockstep_host::limits::{self, fuel};
 use lockstep_types::{Action, Admit, Kind, MachineAltered, Phase as Seen};
 use prost::Message;
 
@@ -11,13 +11,15 @@ use super::super::plugin_tests::{
 };
 use super::super::*;
 use super::admit::About;
+use crate::asked::Envelope;
 use crate::proto::{PluginFailure, PluginHook, PluginMode, PluginRefused};
 use crate::state::{Disks, PluginRows};
 
 const GIB: u64 = 1 << 30;
 
 /// A plugin `name` of `version` that has `hooks`, each a function whose input
-/// is at local 0 and local 1 long, beside the `rest` of the module.
+/// is at local 0 and local 1 long, beside the `rest` of the module. One that
+/// can be called has the query `look` and the command `write`.
 pub(super) fn written(name: &str, version: &str, hooks: &[(&str, &str)], rest: &str) -> Vec<u8> {
     let named: Vec<String> = hooks
         .iter()
@@ -26,11 +28,22 @@ pub(super) fn written(name: &str, version: &str, hooks: &[(&str, &str)], rest: &
     let bodies: String = hooks
         .iter()
         .map(|(hook, body)| {
+            let answers = match *hook {
+                "event" => "",
+                "place" => "(result i32)",
+                _ => "(result i64)",
+            };
             format!(
-                "(func (export \"vx_{hook}\") (param i32 i32) (result i64) (local i32 i32) {body})"
+                "(func (export \"vx_{hook}\") (param i32 i32) {answers} (local i32 i32) {body})"
             )
         })
         .collect();
+    let calls = match hooks.iter().any(|(hook, _)| *hook == "call") {
+        true => {
+            r#"{\"name\":\"look\",\"kind\":\"query\"},{\"name\":\"write\",\"kind\":\"command\"}"#
+        }
+        false => "",
+    };
     wat::parse_str(format!(
         r#"(module
             (import "virtax" "kv_get" (func $kv_get (param i32 i32 i32 i32) (result i32)))
@@ -38,7 +51,7 @@ pub(super) fn written(name: &str, version: &str, hooks: &[(&str, &str)], rest: &
             (memory (export "memory") 2 2)
             (func (export "vx_alloc") (param i32) (result i32) i32.const 0x10000)
             {rest} {bodies}
-            (@custom "virtax.plugin" "{{\"abi\":1,\"name\":\"{name}\",\"version\":\"{version}\",\"hooks\":[{}]}}"))"#,
+            (@custom "virtax.plugin" "{{\"abi\":1,\"name\":\"{name}\",\"version\":\"{version}\",\"hooks\":[{}],\"calls\":[{calls}]}}"))"#,
         named.join(",")
     ))
     .expect("it is written right")
@@ -98,7 +111,7 @@ pub(super) fn told<M: Message + Default>(outcome: &Outcome) -> M {
     M::decode(input.as_slice()).expect("a message")
 }
 
-fn installed(state: &mut State, name: &str, hooks: &[(&str, &str)]) {
+pub(super) fn installed(state: &mut State, name: &str, hooks: &[(&str, &str)]) {
     done::<proto::KeptPlugin>(install(
         state,
         installed_by(name, written(name, "1", hooks, DIGIT)),
@@ -120,7 +133,7 @@ fn described_as(state: &mut State, id: &str, name: &str, team: Option<&str>) -> 
     apply_to(state, described_change(id, name, team))
 }
 
-fn described_change(id: &str, name: &str, team: Option<&str>) -> proto::Change {
+pub(super) fn described_change(id: &str, name: &str, team: Option<&str>) -> proto::Change {
     change(Change::UpdateMachine(proto::UpdateMachine {
         machine: String::from(id),
         described: Some(model::Described {
@@ -154,7 +167,7 @@ fn limited(limits: &[(&str, &str)]) -> State {
 
 /// A machine of 1 GiB for `team`, wanted `wanted`, that was there before
 /// anybody asked: on the first worker while it runs.
-fn there(state: &mut State, id: &str, team: &str, wanted: Phase) {
+pub(super) fn there(state: &mut State, id: &str, team: &str, wanted: Phase) {
     let mut machine = proto::Placed {
         id: String::from(id),
         shape: Some(model::Shape {
@@ -432,8 +445,8 @@ fn a_plugin_that_fails_refuses_and_is_asked_again_every_time() {
             plugin.health = vec![proto::HookHealth {
                 hook: PluginHook::Admit.into(),
                 failures,
-                set_aside: false,
                 last: PluginFailure::Stopped.into(),
+                ..Default::default()
             }];
         });
     }
@@ -565,7 +578,7 @@ fn a_change_that_alters_a_great_deal_is_told_in_part_and_stands() {
     // end; taken in whole, as here, all of it is looked at.
     let after = State::decode(&after.encode()).expect("it reads");
     let about = About::of(&asked).expect("a change plugins are asked about");
-    let told = about.told(&before, &after);
+    let told = about.told(&Envelope::default(), &before, &after);
     assert_eq!(told.machines[0].after.as_ref().unwrap().id, "runs");
     let (others, left_out) = (told.machines.len() - 1, told.left_out as usize);
     assert_eq!(others + left_out, count);
@@ -573,7 +586,7 @@ fn a_change_that_alters_a_great_deal_is_told_in_part_and_stands() {
         others > 50 && left_out > 100,
         "{others} told, {left_out} not"
     );
-    let others: usize = told.machines[1..].iter().map(Message::encoded_len).sum();
+    let others: usize = told.machines[1..].iter().map(super::admit::length).sum();
     assert!(others <= limits::ALTERED);
     let ids: Vec<&str> = told.machines[1..]
         .iter()
@@ -622,7 +635,13 @@ fn plugins_that_choose_workers_leave_fuel_for_those_that_may_refuse() {
         .flat_map(|id| &plugin_at(&state, id).health)
         .map(|health| health.failures)
         .sum();
-    assert_eq!(calls, 20, "what is not theirs is left");
+    // Each of them uses all it may, so this is how many there can be.
+    let theirs = fuel::CHANGE - fuel::NOT_FOR_PLACE;
+    assert_eq!(
+        u64::from(calls),
+        theirs / fuel::PLACE,
+        "what is not theirs is left"
+    );
 }
 
 /// Everything there is to ask about is about something, and every kind of

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use lockstep_host::{Digest, Hook, Unfit, Wrote, limits};
+use lockstep_host::{CallKind, Digest, Hook, Unfit, Wrote, limits};
 use lockstep_types::{Init, Label, Step};
 use prost::Message;
 
@@ -13,8 +13,10 @@ use super::super::{
     Answer, Applied, Class, Named, Refusal, State, described, fresh_id, malformed, model, removed,
     within_limits,
 };
-use super::{ASKING, ON_FAILURE, has, keep, unapplied};
+use super::{ASKING, ON_FAILURE, caller_of, has, keep, unapplied};
+use crate::asked::Envelope;
 use crate::proto;
+use crate::proto::change::Change;
 use crate::proto::{PluginHook, PluginMode};
 use crate::state::{PluginModules, PluginRows, Plugins};
 
@@ -27,8 +29,22 @@ fn agreed(state: &State) -> Result<(), Refusal> {
     }
 }
 
+/// Whether `change` is about a plugin, and may run it to be made.
+pub(super) fn runs_one(change: &proto::Change) -> bool {
+    match &change.change {
+        Some(
+            Change::InstallPlugin(_)
+            | Change::UpgradePlugin(_)
+            | Change::ConfigurePlugin(_)
+            | Change::CallPlugin(_),
+        ) => true,
+        Some(Change::SetPluginMode(set)) => set.mode() == PluginMode::On,
+        _ => false,
+    }
+}
+
 /// The plugin `id`, as it is before the change.
-fn installed(state: &State, id: &String) -> Result<proto::KeptPlugin, Refusal> {
+pub(super) fn installed(state: &State, id: &String) -> Result<proto::KeptPlugin, Refusal> {
     agreed(state)?;
     match state.table::<Plugins>().get(id) {
         Some(plugin) => Ok(plugin.clone()),
@@ -54,6 +70,7 @@ pub fn install(state: &mut State, change: proto::InstallPlugin) -> Applied {
     let settings = settings_of(change.settings)?;
     let (digest, module) = checked(&change.module)?;
     let manifest = manifest_of(module.manifest());
+    let at = by_whom().at;
     let mut plugin = proto::KeptPlugin {
         id: change.id,
         name: manifest.name.clone(),
@@ -67,10 +84,16 @@ pub fn install(state: &mut State, change: proto::InstallPlugin) -> Applied {
             .map(|plugin| plugin.order)
             .max()
             .map_or(1, |last| last.saturating_add(1)),
+        installed: at,
+        turned: at,
         ..Default::default()
     };
     named(state, &mut plugin, by)?;
-    let wrote = asked(state, &plugin, &module, Step::Installed, None)?;
+    let told = Init {
+        step: Step::Installed.into(),
+        ..Init::default()
+    };
+    let wrote = asked(state, &plugin, &module, told)?;
     keep_module(state, &plugin.module, change.module);
     done(state, plugin, wrote)
 }
@@ -90,11 +113,16 @@ pub fn upgrade(state: &mut State, change: proto::UpgradePlugin) -> Applied {
             ),
         ));
     }
+    let told = Init {
+        step: Step::Upgraded.into(),
+        from: Some(was.version),
+        ..lacks(&plugin)
+    };
     let old = std::mem::replace(&mut plugin.module, digest.to_vec());
     plugin.manifest = Some(manifest);
     // How the old module did says nothing of this one.
     plugin.health.clear();
-    let wrote = asked(state, &plugin, &module, Step::Upgraded, Some(was.version))?;
+    let wrote = asked(state, &plugin, &module, told)?;
     keep_module(state, &plugin.module, change.module);
     let answer = done(state, plugin, wrote);
     forget_module(state, &old);
@@ -129,26 +157,64 @@ pub fn configure(state: &mut State, change: proto::ConfigurePlugin) -> Applied {
     });
     plugin.settings.extend(set);
     plugin.settings = settings_of(plugin.settings)?;
-    let wrote = match has(&plugin, PluginHook::Init) {
-        true => {
-            let module = super::compiled(state, &plugin).map_err(broken)?;
-            asked(state, &plugin, &module, Step::Configured, None)?
-        }
-        false => Wrote::default(),
+    if !has(&plugin, PluginHook::Init) {
+        return done(state, plugin, Wrote::default());
+    }
+    let told = Init {
+        step: Step::Configured.into(),
+        ..lacks(&plugin)
     };
+    // It is told what it missed, so that counts no more, and how often it
+    // failed still does.
+    for known in &mut plugin.health {
+        (known.missed, known.missed_since) = (0, 0);
+    }
+    plugin.health.retain(|known| known.failures > 0);
+    let wrote = asked_anew(state, &plugin, told)?;
     done(state, plugin, wrote)
 }
 
 /// Turns a plugin on or off. One turned on starts with no failure counted, so
-/// that a hook that was set aside is asked again.
+/// that a hook that was set aside is asked again, and is told what it lacks.
 pub fn set_mode(state: &mut State, change: &proto::SetPluginMode) -> Applied {
     let mut plugin = installed(state, &change.plugin)?;
     let mode = mode_of(change.mode)?;
-    plugin.set_mode(mode);
-    if mode == PluginMode::On {
-        plugin.health.clear();
+    let told = Init {
+        step: Step::TurnedOn.into(),
+        ..lacks(&plugin)
+    };
+    if plugin.mode() != mode {
+        plugin.set_mode(mode);
+        plugin.turned = by_whom().at;
     }
-    done(state, plugin, Wrote::default())
+    let wrote = match mode {
+        PluginMode::Off => Wrote::default(),
+        PluginMode::On => {
+            plugin.health.clear();
+            asked_anew(state, &plugin, told)?
+        }
+    };
+    done(state, plugin, wrote)
+}
+
+/// What a plugin is told it lacks: since when it is off, and since when it
+/// missed what happened.
+fn lacks(plugin: &proto::KeptPlugin) -> Init {
+    let missed = plugin.health.iter().find(|known| known.missed > 0);
+    Init {
+        off_since: (plugin.mode() == PluginMode::Off).then_some(plugin.turned),
+        missed_since: missed.map(|known| known.missed_since),
+        ..Init::default()
+    }
+}
+
+/// When the change that is applied was put to the log, and by whom.
+fn by_whom() -> Envelope {
+    ASKING.with_borrow(|asking| {
+        asking
+            .as_ref()
+            .map_or_else(Envelope::default, |asking| asking.by.clone())
+    })
 }
 
 /// Removes a plugin with its rows, and its module when no other plugin has
@@ -191,7 +257,7 @@ fn checked(module: &[u8]) -> Result<(Digest, Arc<lockstep_host::Plugin>), Refusa
 
 /// Notes that this node cannot run a plugin, so that it applies nothing more,
 /// and gives how the change is answered here.
-fn broken(why: lockstep_host::Broken) -> Refusal {
+pub(super) fn broken(why: lockstep_host::Broken) -> Refusal {
     let refusal = unapplied(&why);
     ASKING.with_borrow_mut(|asking| {
         asking.get_or_insert_default().broken = Some(why);
@@ -199,21 +265,31 @@ fn broken(why: lockstep_host::Broken) -> Refusal {
     refusal
 }
 
+/// As [`asked`], for a plugin whose module the state has.
+fn asked_anew(state: &State, plugin: &proto::KeptPlugin, told: Init) -> Result<Wrote, Refusal> {
+    if !has(plugin, PluginHook::Init) {
+        return Ok(Wrote::default());
+    }
+    let module = super::compiled(state, plugin).map_err(broken)?;
+    asked(state, plugin, &module, told)
+}
+
 /// Asks `plugin`, as it is to be, whether it can go by its settings, and
-/// gives what it wrote to its rows: nothing when it has no such hook.
+/// gives what it wrote to its rows: nothing when it has no such hook. `told`
+/// is what it is told of the step alone.
 fn asked(
     state: &State,
     plugin: &proto::KeptPlugin,
     module: &lockstep_host::Plugin,
-    step: Step,
-    from: Option<String>,
+    told: Init,
 ) -> Result<Wrote, Refusal> {
     if !has(plugin, PluginHook::Init) {
         return Ok(Wrote::default());
     }
+    let by = by_whom();
     let init = Init {
-        step: step.into(),
-        from,
+        at: by.at,
+        caller: caller_of(&by),
         settings: plugin
             .settings
             .iter()
@@ -223,6 +299,7 @@ fn asked(
                 value: setting.value.clone(),
             })
             .collect(),
+        ..told
     }
     .encode_to_vec();
     let ran = ASKING.with_borrow_mut(|asking| {
@@ -284,10 +361,11 @@ fn forget_module(state: &mut State, digest: &Vec<u8>) {
 /// What a refusal says the cluster does not take.
 const PLUGIN: &str = "this plugin";
 const SETTINGS: &str = "these settings";
+pub(super) const ARGUMENTS: &str = "these arguments";
 
-/// The refusal of a module, settings or a name that no plugin can have here,
-/// in words for whoever gave it.
-fn not_taken(what: &str, why: String) -> Refusal {
+/// The refusal of a module, settings, arguments or a name that no plugin can
+/// have here, in words for whoever gave it.
+pub(super) fn not_taken(what: &str, why: String) -> Refusal {
     Refusal {
         code: Class::Invalid.code() as i32,
         reason: format!("the cluster does not take {what}: {why}"),
@@ -345,13 +423,12 @@ fn manifest_of(manifest: &lockstep_host::Manifest) -> proto::PluginManifest {
         hooks: manifest
             .hooks
             .iter()
-            .filter_map(|hook| match hook {
-                Hook::Init => Some(PluginHook::Init.into()),
-                Hook::Place => Some(PluginHook::Place.into()),
-                Hook::Admit => Some(PluginHook::Admit.into()),
-                // No module that has one of these passes yet
-                // ([`Hook::ASKED`]).
-                Hook::Event | Hook::Call => None,
+            .map(|hook| match hook {
+                Hook::Init => PluginHook::Init.into(),
+                Hook::Place => PluginHook::Place.into(),
+                Hook::Admit => PluginHook::Admit.into(),
+                Hook::Event => PluginHook::Event.into(),
+                Hook::Call => PluginHook::Call.into(),
             })
             .collect(),
         settings: manifest
@@ -360,6 +437,15 @@ fn manifest_of(manifest: &lockstep_host::Manifest) -> proto::PluginManifest {
             .map(|setting| proto::plugin_manifest::Setting {
                 key: setting.key.clone(),
                 about: setting.about.clone(),
+            })
+            .collect(),
+        calls: manifest
+            .calls
+            .iter()
+            .map(|call| proto::plugin_manifest::Call {
+                name: call.name.clone(),
+                command: call.kind == CallKind::Command,
+                about: call.about.clone(),
             })
             .collect(),
     }

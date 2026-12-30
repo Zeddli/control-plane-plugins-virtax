@@ -5,12 +5,14 @@
 use lockstep_built::QUOTA;
 use lockstep_host::limits;
 use lockstep_types::{Init, Step};
+use prost::Message;
 
 use super::super::plugin_tests::{
-    change, cluster, done, install, installed_by, not_taken, plugin_at, set_mode,
+    change, cluster, done, install, installed_by, not_taken, plugin_at, set_mode, worker,
 };
 use super::super::*;
 use super::admit_tests::{ALLOWS, DIGIT, TELLS, refused_by, told, written};
+use super::event_tests::{COUNT, KEEPS, asked};
 use crate::proto::{PluginFailure, PluginHook, PluginMode};
 use crate::state::{PluginModules, PluginRows};
 
@@ -254,8 +256,8 @@ fn another_version_takes_over_what_the_plugin_has() {
         plugin.health = vec![proto::HookHealth {
             hook: PluginHook::Admit.into(),
             failures: 3,
-            set_aside: false,
             last: PluginFailure::Fuel.into(),
+            ..Default::default()
         }];
     });
     let now: proto::KeptPlugin = done(upgrade(&mut state, "plg-1", keeps("2")));
@@ -330,4 +332,254 @@ fn a_plugin_is_named_anew_unless_another_has_the_name() {
         };
         assert_eq!(refusal.reason, "no such plugin");
     }
+}
+
+/// `change` as somebody's that was put to the log at `at`.
+fn at(state: &mut State, at: u64, change: Change) -> proto::KeptPlugin {
+    let change = proto::Change {
+        change: Some(change),
+    };
+    done(apply_to(state, asked(at, change)))
+}
+
+fn mode(mode: PluginMode) -> Change {
+    Change::SetPluginMode(proto::SetPluginMode {
+        plugin: String::from("keeps"),
+        mode: mode.into(),
+    })
+}
+
+fn to(version: &str, event: &str) -> Change {
+    Change::UpgradePlugin(proto::UpgradePlugin {
+        plugin: String::from("keeps"),
+        module: keeps_init(version, event),
+    })
+}
+
+fn set(key: &str) -> Change {
+    Change::ConfigurePlugin(proto::ConfigurePlugin {
+        plugin: String::from("keeps"),
+        set: settings(&[(key, "1")]),
+        unset: Vec::new(),
+    })
+}
+
+/// Keeps what it is told at every `init`, and does `event` at each change.
+fn keeps_init(version: &str, event: &str) -> Vec<u8> {
+    let init = format!("{KEEPS} {ALLOWS}");
+    written(
+        "keeps",
+        version,
+        &[("init", &init), ("event", event)],
+        COUNT,
+    )
+}
+
+/// What [`keeps_init`] was told last.
+fn last_init(state: &State) -> Init {
+    let rows = state.table::<PluginRows>().scan(..);
+    let last = rows.last().expect("it kept something");
+    Init::decode(last.value.as_slice()).expect("an input")
+}
+
+/// A plugin that adds something up from what it is told of each change has to
+/// know, whenever it is asked anew, what it was not told of and since when.
+#[test]
+fn a_plugin_is_told_at_every_step_when_it_is_and_what_it_lacks() {
+    let mut state = cluster();
+    let first = installed_by("keeps", keeps_init("1", ""));
+    let kept = at(&mut state, 100, Change::InstallPlugin(first));
+    assert_eq!((kept.installed, kept.turned), (100, 100));
+    let expect = |state: &State, step, at, lacks: (Option<u64>, Option<u64>)| {
+        let init = last_init(state);
+        assert_eq!((init.step(), init.at), (step, at));
+        assert_eq!(
+            (init.off_since, init.missed_since),
+            lacks,
+            "{step:?} at {at}"
+        );
+        assert_eq!(init.caller.expect("somebody asked").person, "ada");
+        init.from
+    };
+    expect(&state, Step::Installed, 100, (None, None));
+
+    let off = at(&mut state, 200, mode(PluginMode::Off));
+    assert_eq!((off.installed, off.turned), (100, 200));
+    // What is off is told of nothing, and that is no fault of its own.
+    worker(&mut state, "fourth", 1 << 40);
+    let on = at(&mut state, 300, mode(PluginMode::On));
+    assert_eq!((on.turned, on.health), (300, Vec::new()));
+    expect(&state, Step::TurnedOn, 300, (Some(200), None));
+    let on = at(&mut state, 400, mode(PluginMode::On));
+    assert_eq!(on.turned, 300, "it was on");
+    expect(&state, Step::TurnedOn, 400, (None, None));
+
+    at(&mut state, 500, to("2", "unreachable"));
+    let from = expect(&state, Step::Upgraded, 500, (None, None));
+    assert_eq!(from.as_deref(), Some("1"));
+    // Two workers come, and it fails over each.
+    comes(&mut state, 600, "fifth");
+    comes(&mut state, 650, "sixth");
+    let health = &plugin_at(&state, "keeps").health;
+    assert_eq!((health[0].failures, health[0].missed), (2, 2));
+    assert_eq!(health[0].missed_since, 600);
+    let told = at(&mut state, 700, set("a"));
+    expect(&state, Step::Configured, 700, (None, Some(600)));
+    assert_eq!((told.health[0].failures, told.health[0].missed), (2, 0));
+
+    comes(&mut state, 800, "seventh");
+    at(&mut state, 900, to("3", ""));
+    let from = expect(&state, Step::Upgraded, 900, (None, Some(800)));
+    assert_eq!(from.as_deref(), Some("2"));
+    at(&mut state, 950, mode(PluginMode::Off));
+    at(&mut state, 960, set("b"));
+    expect(&state, Step::Configured, 960, (Some(950), None));
+    let on = at(&mut state, 970, mode(PluginMode::On));
+    expect(&state, Step::TurnedOn, 970, (Some(950), None));
+    assert_eq!((on.installed, on.turned), (100, 970));
+    assert_eq!(on.health, []);
+}
+
+/// A worker comes at `at`, which every plugin with `event` is told of.
+fn comes(state: &mut State, at: u64, name: &str) {
+    let joins = change(Change::Join(proto::JoinNode {
+        name: String::from(name),
+        at: String::from("10.0.0.9"),
+        kind: proto::NodeKind::Worker.into(),
+        applies: Some(crate::APPLIES),
+        has: None,
+    }));
+    done::<proto::Member>(apply_to(state, asked(at, joins)));
+}
+
+/// It may find that it cannot go on from what it kept: then it stays off, and
+/// says why.
+#[test]
+fn a_plugin_that_refuses_to_be_turned_on_stays_off() {
+    let mut state = cluster();
+    // An input begins with the step, unless that is the first.
+    let refuses = "(select (i64.const 0x4000000007) (i64.const 0)
+        (i32.eq (i32.load16_u (local.get 0)) (i32.const 0x0308)))";
+    let words = "(data (i32.const 64) \"\\0a\\05never\")";
+    let module = written("wary", "1", &[("init", refuses), ("admit", ALLOWS)], words);
+    let off = proto::InstallPlugin {
+        mode: PluginMode::Off.into(),
+        ..installed_by("wary", module)
+    };
+    done::<proto::KeptPlugin>(install(&mut state, off));
+    let before = state.clone();
+    let refused = set_mode(&mut state, "wary", PluginMode::On);
+    assert_eq!(refused_by(&refused, "wary"), (String::from("never"), false));
+    assert!(state == before);
+    assert_eq!(plugin_at(&state, "wary").mode(), PluginMode::Off);
+}
+
+/// `change` as the first from log position 9 on, from which the operator has
+/// every plugin off.
+fn with_all_off(at: u64, change: proto::Change) -> proto::Change {
+    let (by, change) = crate::asked::opened(asked(at, change));
+    let by = crate::asked::Envelope {
+        plugins_off_from: 9,
+        ..by.expect("somebody asked")
+    };
+    crate::asked::enclosed(change, by)
+}
+
+/// Whatever the change is that stopped every node: none of them runs a plugin
+/// for it now, and what is not about running one is done.
+#[test]
+fn every_plugin_is_off_before_the_change_the_operator_names() {
+    let mut state = cluster();
+    done::<proto::KeptPlugin>(install(
+        &mut state,
+        installed_with("quota", QUOTA.to_vec(), &[("team.blue.machines", "0")]),
+    ));
+    let stops = written("stops", "1", &[("admit", "unreachable")], "");
+    let off = proto::InstallPlugin {
+        mode: PluginMode::Off.into(),
+        ..installed_by("off", keeps("1"))
+    };
+    done::<proto::KeptPlugin>(install(&mut state, off));
+    done::<proto::KeptPlugin>(install(&mut state, installed_by("stops", stops)));
+    let named = |state: &State| -> Vec<(String, PluginMode, u64)> {
+        let plugins = state.table::<Plugins>().in_order();
+        plugins
+            .map(|plugin| (plugin.id.clone(), plugin.mode(), plugin.turned))
+            .collect()
+    };
+    let all_off = [("off", 0), ("quota", 70), ("stops", 70)]
+        .map(|(id, turned)| (String::from(id), PluginMode::Off, turned));
+    let blue = super::admit_tests::described_change("there-before-last", "it", Some("blue"));
+    let raise = change(Change::RaiseRules(proto::RaiseRules {
+        to: 5,
+        judged: Vec::new(),
+    }));
+    let of = |plugin: &str| String::from(plugin);
+    let runs_one = [
+        Change::InstallPlugin(installed_by("another", keeps("1"))),
+        Change::UpgradePlugin(proto::UpgradePlugin {
+            plugin: of("quota"),
+            module: QUOTA.to_vec(),
+        }),
+        Change::ConfigurePlugin(proto::ConfigurePlugin {
+            plugin: of("quota"),
+            ..Default::default()
+        }),
+        Change::SetPluginMode(proto::SetPluginMode {
+            plugin: of("off"),
+            mode: PluginMode::On.into(),
+        }),
+        Change::CallPlugin(proto::CallPlugin {
+            plugin: of("quota"),
+            ..Default::default()
+        }),
+    ];
+    let before = state.clone();
+    for (asked, comes_to) in runs_one
+        .into_iter()
+        .map(|change| {
+            let change = proto::Change {
+                change: Some(change),
+            };
+            (change, Some("whoever wants it asks again"))
+        })
+        .chain([
+            (blue, None),
+            (raise, Some("does not carry what applying it needs")),
+        ])
+    {
+        let asked = with_all_off(70, asked);
+        let mut state = before.clone();
+        let noted = apply_noting(&mut state, asked.clone());
+        match (&noted.outcome, comes_to) {
+            (Outcome::Done(_), None) => {}
+            (Outcome::Refused(refusal), Some(why)) => {
+                assert!(refusal.reason.contains(why), "{refusal:?}");
+            }
+            (outcome, _) => panic!("{asked:?}: {outcome:?}"),
+        }
+        assert!(noted.broken.is_none());
+        assert_eq!(named(&state), all_off);
+        assert_eq!(state.plugins_off_from(), 9);
+        let mut spare = before.clone();
+        let _ = apply_again(&mut spare, asked, noted.collected).expect("nothing is run");
+        assert!(spare == state, "a spare copy ends there too");
+    }
+
+    // Removing one runs nothing, and nothing is lost for turning them on.
+    let gone = with_all_off(
+        70,
+        change(Change::RemovePlugin(proto::RemovePlugin {
+            plugin: of("stops"),
+        })),
+    );
+    done::<proto::Removed>(apply_to(&mut state, gone));
+    let on: proto::KeptPlugin = done(set_mode(&mut state, "quota", PluginMode::On));
+    assert_eq!(on.settings, settings(&[("team.blue.machines", "0")]));
+    let blue = super::admit_tests::described_change("there-before-last", "it", Some("blue"));
+    let refused = apply_to(&mut state, blue);
+    assert!(
+        refused_by(&refused, "quota").0.contains("team blue"),
+        "it counts"
+    );
 }

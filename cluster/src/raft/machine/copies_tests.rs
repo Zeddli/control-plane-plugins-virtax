@@ -95,6 +95,7 @@ impl Reference {
                 state
             }),
             touched: Default::default(),
+            plugins_off_from: None,
         })
     }
 

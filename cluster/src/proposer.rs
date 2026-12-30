@@ -12,8 +12,8 @@ use crate::node::NodeName;
 use crate::proof::{Carry, NodeProof};
 use crate::proto::nodes_client::NodesClient;
 use crate::proto::{
-    Change, HereAnswer, HereRequest, ProposeAnswer, ProposeRequest, UsageAnswer, UsageRequest,
-    nodes_server,
+    Caller, Change, HereAnswer, HereRequest, ProposeAnswer, ProposeRequest, UsageAnswer,
+    UsageRequest, nodes_server,
 };
 use crate::raft::{Proposal, Raft, id};
 use crate::sizes::{LARGEST_CHANGE, LARGEST_MESSAGE};
@@ -424,7 +424,9 @@ impl Proposer {
             to = self.applies.to,
             "a new cluster is raised to the newest rules this build applies, by its first change"
         );
-        self.propose_from_traced(from, raise, None).await.map(drop)
+        self.propose_from_traced(from, raise, None, None)
+            .await
+            .map(drop)
     }
 
     pub async fn propose(
@@ -439,7 +441,8 @@ impl Proposer {
         change: Change,
         trace: Option<virtax_program::TraceContext>,
     ) -> Result<(Position, Option<Outcome>), NotProposed> {
-        self.propose_from_traced(self.from.as_str(), change, trace)
+        let caller = crate::asked::caller();
+        self.propose_from_traced(self.from.as_str(), change, trace, caller)
             .await
     }
 
@@ -449,7 +452,22 @@ impl Proposer {
         change: Change,
     ) -> Result<(Position, Option<Outcome>), NotProposed> {
         let trace = crate::traced::current();
-        self.propose_from_traced(from, change, trace).await
+        let caller = crate::asked::caller();
+        self.propose_from_traced(from, change, trace, caller).await
+    }
+
+    /// `change` as the log takes it. It is put in a wrapper last of all, once
+    /// it has waited its turn, so that the times the log says follow its order
+    /// as closely as this leader's clock does.
+    fn enclosed(&self, change: Change, caller: Option<Caller>) -> Change {
+        let travels = self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| crate::asked::travels(&shared.current().state, &change));
+        match travels {
+            true => crate::asked::enclosed(change, crate::asked::Envelope::now(caller)),
+            false => change,
+        }
     }
 
     pub(crate) async fn propose_from_traced(
@@ -457,6 +475,7 @@ impl Proposer {
         from: &str,
         change: Change,
         trace: Option<virtax_program::TraceContext>,
+        caller: Option<Caller>,
     ) -> Result<(Position, Option<Outcome>), NotProposed> {
         let change = stamped(change);
         if let Err(refused) = fits(&change) {
@@ -471,11 +490,6 @@ impl Proposer {
             crate::raft::metrics::proposed("key_too_long");
             return Err(refused);
         }
-        let proposal = Proposal {
-            from: from.to_owned(),
-            change: change.encode_to_vec(),
-            trace: trace.clone().map(Into::into),
-        };
         if let Some(raft) = &self.raft
             && raft.is_leader()
         {
@@ -492,6 +506,11 @@ impl Proposer {
                     crate::raft::metrics::proposed("no_leader");
                     return Err(NotProposed::NoLeader);
                 }
+            };
+            let proposal = Proposal {
+                from: from.to_owned(),
+                change: self.enclosed(change, caller).encode_to_vec(),
+                trace: trace.map(Into::into),
             };
             let put = tokio::time::Instant::now();
             let answered = tokio::select! {
@@ -539,6 +558,7 @@ impl Proposer {
                     traceparent: t.traceparent.clone(),
                     tracestate: t.tracestate.clone(),
                 }),
+                caller: caller.clone(),
             };
             let mut up = up.clone();
             let call = up.propose(request);
@@ -1244,6 +1264,11 @@ impl nodes_server::Nodes for Nodes {
         let change = request
             .change
             .ok_or_else(|| Status::invalid_argument("a proposal carries a change"))?;
+        if matches!(change.change, Some(crate::proto::change::Change::Asked(_))) {
+            return Err(Status::invalid_argument(
+                "only the leader says when a change was put to the log",
+            ));
+        }
         fits(&change).map_err(|refused| {
             tracing::warn!(%refused, from = request.from, "a change too large for the cluster is refused");
             refused.status()
@@ -1329,7 +1354,7 @@ impl nodes_server::Nodes for Nodes {
                     })
                     .or_else(crate::traced::current);
                 self.proposer
-                    .propose_from_traced(&request.from, change, trace)
+                    .propose_from_traced(&request.from, change, trace, request.caller)
                     .await
                     .map_err(|error| error.status())?
             }

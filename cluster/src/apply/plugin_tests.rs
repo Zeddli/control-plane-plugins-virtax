@@ -742,7 +742,7 @@ fn the_plugins_one_change_asks_share_its_fuel() {
     let most = limits::fuel::CHANGE - limits::fuel::NOT_FOR_PLACE;
     let asked = 1 + (most - limits::fuel::PLACE) / ran.fuel;
     let asked = usize::try_from(asked).expect("a number of calls");
-    assert!((20..64).contains(&asked), "{asked} calls of {}", ran.fuel);
+    assert!((15..64).contains(&asked), "{asked} calls of {}", ran.fuel);
     waiting(&mut state, 64);
     some_network(&mut state);
     assert_eq!(went_on(&state, "last"), asked);

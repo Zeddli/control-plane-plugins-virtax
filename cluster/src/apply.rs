@@ -157,6 +157,7 @@ named! {
     proto::KeptPlugin => "virtax.cluster.KeptPlugin",
     proto::PluginNotTaken => "virtax.cluster.PluginNotTaken",
     proto::PluginRefused => "virtax.cluster.PluginRefused",
+    proto::PluginAnswer => "virtax.cluster.PluginAnswer",
 }
 
 failures! {
@@ -266,6 +267,8 @@ failures! {
     proto::NoSuchHostService => "virtax.cluster.NoSuchHostService", Missing, "the configuration has no such host service";
     proto::NoSuchGuestService => "virtax.cluster.NoSuchGuestService", Missing, "the configuration has no such guest service";
     proto::NoSuchPlugin => "virtax.cluster.NoSuchPlugin", Missing, "no such plugin";
+    proto::NoSuchPluginCall => "virtax.cluster.NoSuchPluginCall", Missing, "the plugin has no such call";
+    proto::PluginIsOff => "virtax.cluster.PluginIsOff", Conflict, "the plugin is off";
 }
 
 pub struct Limits {
@@ -463,6 +466,7 @@ fn in_its_words(state: &State, mut refusal: Refusal) -> Refusal {
 /// Applies `change` as [`apply_to`] does, and says what it came to: see
 /// [`Noted`]. A change this node could not apply leaves `state` as it was.
 pub fn apply_noting(state: &mut State, change: proto::Change) -> Noted {
+    plugin::turned_off(state, &change);
     let before = plugin::may_run(state, &change).then(|| state.copy_noting());
     let asks = Asks::All {
         before: before.as_ref(),
@@ -489,9 +493,11 @@ pub fn apply_noting(state: &mut State, change: proto::Change) -> Noted {
 fn looked_at_noting(state: &mut State, change: proto::Change, asks: Asks<'_>) -> Noted {
     let before = keys_looked_at(state, &change).then(|| state.copy_noting());
     let mut noted = applied_noting(state, change, asks);
-    if let Some(before) = before
+    if let Some(mut before) = before
         && let Some(refusal) = key_too_long(state, &noted.touched)
     {
+        // The log's time moves with every change, whatever comes of it.
+        before.move_plugin_clock(state.plugin_clock());
         *state = before;
         noted = Noted {
             outcome: Outcome::Refused(refusal),
@@ -515,7 +521,7 @@ fn looked_at_noting(state: &mut State, change: proto::Change, asks: Asks<'_>) ->
 /// that proposes without the door (0.1.9 and older) could still send one,
 /// and it would hold every node that keeps it.
 fn keys_looked_at(state: &State, change: &proto::Change) -> bool {
-    let long = change.encoded_len() >= crate::proposer::LOOKED_AT_FROM;
+    let long = crate::asked::itself(change).encoded_len() >= crate::proposer::LOOKED_AT_FROM;
     long && crate::rules::sixth(state)
 }
 
@@ -644,6 +650,7 @@ pub fn apply_again(
     change: proto::Change,
     collected: Collected,
 ) -> Result<Outcome, Broken> {
+    plugin::turned_off(state, &change);
     let before = plugin::may_run(state, &change).then(|| state.copy_noting());
     let asks = Asks::All {
         before: before.as_ref(),
@@ -680,7 +687,7 @@ pub fn apply_again(
 
 pub use lockstep_host::Broken;
 pub(crate) use plugin::Asks;
-pub use plugin::{failure_of, tried};
+pub use plugin::{failure_of, no_such_call, queried, tried};
 pub use pool::Collected;
 
 type Pass = fn(&mut State);
@@ -892,6 +899,9 @@ fn applied(state: &mut State, change: Change) -> Applied {
         Change::ConfigurePlugin(configure) => plugin::configure(state, configure),
         Change::SetPluginMode(set) => plugin::set_mode(state, &set),
         Change::RemovePlugin(remove) => plugin::remove(state, &remove),
+        Change::CallPlugin(call) => plugin::command(state, call),
+        // It was taken out of its wrapper already ([`plugin::during`]).
+        Change::Asked(_) => Err(malformed("a change that travels as this one does")),
         Change::Capacity(change) => place::capacity(state, change),
         Change::CreateCredential(change) => registries::create(state, change),
         Change::UpdateCredential(change) => registries::change(state, change),

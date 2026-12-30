@@ -207,6 +207,9 @@ struct Kept {
     /// What the changes applied since the state was last kept touched, laid
     /// over one another: what the next keep into the store writes.
     touched: Touched,
+    /// The entry from which on the operator has every plugin off, until a
+    /// change from there on was applied so.
+    plugins_off_from: Option<u64>,
 }
 
 impl Kept {
@@ -223,8 +226,36 @@ impl Kept {
             membership,
             state: Box::new(state),
             touched,
+            plugins_off_from: None,
         }
     }
+
+    /// `change`, the one of entry `at`, as this node applies it: the first
+    /// from the entry on from which the operator has every plugin off says so
+    /// itself, to whatever applies it.
+    fn as_applied(&mut self, at: u64, change: Change) -> Change {
+        let Some(from) = self.plugins_off_from.take_if(|from| at >= *from) else {
+            return change;
+        };
+        tracing::warn!(
+            at,
+            "every plugin is turned off before this change, as the operator says"
+        );
+        let (asked, change) = crate::asked::opened(change);
+        let envelope = crate::asked::Envelope {
+            plugins_off_from: from,
+            ..asked.unwrap_or_default()
+        };
+        crate::asked::enclosed(change, envelope)
+    }
+}
+
+/// Why a node does not go on that is to have every plugin off from entry
+/// `from` on, and holds a state that is past it and was not made so.
+fn past_with_plugins(from: u64) -> String {
+    format!(
+        "this node was told to have every plugin off from log position {from} on, and its state is past that with the plugins on: it would differ from the nodes that have them off there. With its keep emptied it joins the cluster again; without --plugins-off-from it goes on as it was"
+    )
 }
 
 /// Where a node keeps its state row by row, beside `at`, the file a build
@@ -404,6 +435,8 @@ fn cannot_follow(applies: crate::proto::Applies, rules: u32) -> String {
     )
 }
 
+const UNKNOWN_KIND: &str = "the cluster sent this node a change of a kind its build does not know: it applies nothing more until it is given a build that can";
+
 /// Why this node's build cannot apply `entry` to `state`: it is of a kind
 /// the build does not know, it raises the rules past what the build applies,
 /// or `state` is a new cluster's and it is not the raise that founds it, as
@@ -434,9 +467,15 @@ fn unappliable(
         };
     }
     match change.change {
-        None if !proposal.change.is_empty() => Some(String::from(
-            "the cluster sent this node a change of a kind its build does not know: it applies nothing more until it is given a build that can",
-        )),
+        None if !proposal.change.is_empty() => Some(String::from(UNKNOWN_KIND)),
+        Some(crate::proto::change::Change::Asked(asked))
+            if asked
+                .change
+                .as_ref()
+                .is_none_or(|change| change.change.is_none()) =>
+        {
+            Some(String::from(UNKNOWN_KIND))
+        }
         Some(crate::proto::change::Change::RaiseRules(raise)) => past(applies, raise.to),
         _ => None,
     }
@@ -459,11 +498,40 @@ enum Unapplied {
     Broken(apply::Broken),
 }
 
-/// Why a node applies nothing more that could not run a plugin. Trying again
-/// at once would most likely end the same; the entry is still in the log, and
-/// a node that starts again applies it then.
-fn cannot_run(broken: &apply::Broken) -> String {
-    format!("{broken}: it applies nothing more until it is started again")
+/// Why a node applies nothing from entry `at` on that could not run a plugin.
+/// Trying again at once would most likely end the same; the entry is still in
+/// the log, and a node that starts again applies it then.
+fn cannot_run(broken: &apply::Broken, at: u64) -> String {
+    format!(
+        "{broken}: it applies nothing from log position {at} on until it is started again. Should no node get past that, all of them started with --plugins-off-from {at} do, without plugins"
+    )
+}
+
+/// From which entry on a node that holds `kept` is still to turn every plugin
+/// off, as its operator says: none once it did.
+///
+/// # Errors
+///
+/// When it is past that entry with its plugins on.
+async fn off_from(log: &mut Log, kept: &Kept) -> io::Result<Option<u64>> {
+    let Some(from) = log
+        .plugins_off_from()
+        .filter(|from| kept.state.plugins_off_from() < *from)
+    else {
+        return Ok(None);
+    };
+    let last = kept.applied.as_ref().map_or(0, |applied| applied.index);
+    if last < from {
+        return Ok(Some(from));
+    }
+    // What was no change ran no plugin and says nothing of them being off.
+    let past = log.try_get_log_entries(from..=last).await?;
+    let whole = past.first().is_some_and(|entry| entry.log_id.index == from);
+    let change = |entry: &EntryOf<Types>| matches!(entry.payload, EntryPayload::Normal(_));
+    match whole && !past.iter().any(change) {
+        true => Ok(Some(from)),
+        false => Err(io::Error::other(past_with_plugins(from))),
+    }
 }
 
 /// Applies one entry to `kept`: what it came to and, for a change, how it
@@ -509,15 +577,17 @@ fn applied_one_noting(
             )
         }
         EntryPayload::Normal(proposal) => {
-            let change = Change::decode(proposal.change.as_slice())
+            let logged = Change::decode(proposal.change.as_slice())
                 .map_err(|error| Unapplied::Unread(io(error)))?;
+            let logged = kept.as_applied(at, logged);
+            let (asked, change) = crate::asked::opened(logged.clone());
             let repeats = crate::told::repeats(&kept.state, &change);
             let apply::Noted {
                 outcome,
                 collected,
                 touched,
                 broken,
-            } = apply::apply_noting(&mut kept.state, change.clone());
+            } = apply::apply_noting(&mut kept.state, logged);
             if let Some(broken) = broken {
                 return Err(Unapplied::Broken(broken));
             }
@@ -528,6 +598,7 @@ fn applied_one_noting(
                     change,
                     at: Position(at),
                     trace: proposal.trace.map(Into::into),
+                    asked,
                 }),
                 collected,
                 touched,
@@ -565,6 +636,7 @@ impl Machine {
                     membership: position.membership,
                     state: Box::new(state),
                     touched: Touched::default(),
+                    plugins_off_from: None,
                 }
             }
             Ok(None) => Kept::whole(
@@ -597,6 +669,7 @@ impl Machine {
             }
         }
         let on_disk = if installed_aside { None } else { kept.applied };
+        kept.plugins_off_from = off_from(log, &kept).await?;
         let committed = log.read_committed().await?;
         let told = crate::told::Told::default();
         let mut replayed = 0;
@@ -614,6 +687,7 @@ impl Machine {
         {
             let from = kept.applied.as_ref().map_or(0, |applied| applied.index + 1);
             for entry in log.try_get_log_entries(from..=committed.index).await? {
+                let at = entry.log_id.index;
                 if let Some(why) = unappliable(applies, &kept.state, &entry) {
                     held = Some(why);
                     break;
@@ -622,7 +696,7 @@ impl Machine {
                     Ok(_) => replayed += 1,
                     Err(Unapplied::Unread(error)) => return Err(error),
                     Err(Unapplied::Broken(broken)) => {
-                        held = Some(cannot_run(&broken));
+                        held = Some(cannot_run(&broken, at));
                         break;
                     }
                 }
@@ -1198,7 +1272,7 @@ impl RaftStateMachine<Types> for Machine {
                 Ok(applied) => applied,
                 Err(Unapplied::Unread(error)) => return Err(error),
                 Err(Unapplied::Broken(broken)) => {
-                    self.hold_up(at, cannot_run(&broken));
+                    self.hold_up(at, cannot_run(&broken, at));
                     if let Some(responder) = responder {
                         answers.push((responder, Applied { at, outcome: None }));
                     }
@@ -1206,7 +1280,7 @@ impl RaftStateMachine<Types> for Machine {
                 }
             };
             if let Some(told) = &told {
-                self.unpublished.push((told.change.clone(), collected));
+                self.unpublished.push((told.logged(), collected));
             }
             self.touched.push(touched);
             agreed.extend(told);
@@ -1279,7 +1353,9 @@ impl RaftStateMachine<Types> for Machine {
         if self.set_aside.is_some() {
             self.forget_aside()?;
         }
+        let off = self.kept.plugins_off_from;
         *self.kept = Kept::whole(meta.last_log_id, meta.last_membership.clone(), state);
+        self.kept.plugins_off_from = off.filter(|from| self.kept.state.plugins_off_from() < *from);
         self.store_anew = !received;
         self.behind = false;
         match received {
@@ -1298,6 +1374,10 @@ impl RaftStateMachine<Types> for Machine {
         }
         self.shared.installed.fetch_add(1, Ordering::AcqRel);
         self.publish();
+        let last = meta.last_log_id.as_ref().map_or(0, |last| last.index);
+        if let Some(from) = self.kept.plugins_off_from.filter(|from| last >= *from) {
+            self.hold_up(last, past_with_plugins(from));
+        }
         Ok(())
     }
 
@@ -1342,6 +1422,9 @@ mod versions_tests;
 
 #[cfg(test)]
 mod held_tests;
+
+#[cfg(test)]
+mod off_tests;
 
 #[cfg(test)]
 mod replay_tests;

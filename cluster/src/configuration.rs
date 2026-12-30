@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -514,6 +514,12 @@ pub struct Common {
     /// when not given; no wait at all when zero.
     #[serde(default = "an_hour")]
     pub raise_after: Seconds,
+    /// The log position from which this node has every plugin off. No
+    /// configuration says it: it is an option of the nodes' programs
+    /// (`--plugins-off-from`), given to all of them at once when a change
+    /// that asks a plugin stops them all.
+    #[serde(skip)]
+    pub plugins_off_from: Option<NonZeroU64>,
     /// How long a moving machine is held still for the switch, in seconds
     /// (a fraction, such as 0.05): what the rounds aim at. 50 milliseconds
     /// when not given.

@@ -533,6 +533,28 @@ impl State {
         self
     }
 
+    /// The log's own time, in milliseconds since 1970: the latest its changes
+    /// say they were put there. From rules 1013 on; nought before the first
+    /// that says one.
+    pub fn plugin_clock(&self) -> u64 {
+        self.agreed.plugin_clock
+    }
+
+    /// The log position from which the operator last had every plugin off, and
+    /// nought when that never was.
+    pub fn plugins_off_from(&self) -> u64 {
+        self.agreed.plugins_off_from
+    }
+
+    pub(crate) fn set_plugins_off_from(&mut self, from: u64) {
+        self.agreed.plugins_off_from = from;
+    }
+
+    /// Moves the log's time to `at`, unless it is there or past it.
+    pub(crate) fn move_plugin_clock(&mut self, at: u64) {
+        self.agreed.plugin_clock = self.agreed.plugin_clock.max(at);
+    }
+
     /// The cluster's own id, once it has one: from the sixth rules on.
     pub fn id(&self) -> Option<[u8; 16]> {
         <[u8; 16]>::try_from(self.agreed.id.as_slice()).ok()

@@ -1748,6 +1748,8 @@ const REST: &[(&str, LeftInTheRest)] = &[
     ("rules", LeftInTheRest::OneValue),
     ("id", LeftInTheRest::OneValue),
     ("license", LeftInTheRest::OneValue),
+    ("plugin_clock", LeftInTheRest::OneValue),
+    ("plugins_off_from", LeftInTheRest::OneValue),
 ];
 
 #[test]

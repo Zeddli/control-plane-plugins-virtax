@@ -221,6 +221,8 @@ message Change {
     HasSaid has_said = 121;
     Pin pin = 122;
     PinnedSaid pinned_said = 123;
+    // From rules 1013: what every other change but a raise travels in.
+    Asked asked = 1001;
     // From rules 1013: what is done with the plugins (plugins.proto).
     InstallPlugin install_plugin = 1002;
     UpgradePlugin upgrade_plugin = 1003;
@@ -228,7 +230,33 @@ message Change {
     ConfigurePlugin configure_plugin = 1005;
     SetPluginMode set_plugin_mode = 1006;
     RemovePlugin remove_plugin = 1007;
+    CallPlugin call_plugin = 1008;
   }
+}
+
+// A change with when it was put to the log and who asked for it. From rules
+// 1013 on every change but a raise of the rules travels in one of these. The
+// leader makes it last, once the change has waited its turn, and applying it
+// begins with taking the change out.
+message Asked {
+  // By the leader's clock, in milliseconds since 1970.
+  uint64 at = 1;
+  // None when no caller asked for it: the cluster's own nodes did.
+  Caller caller = 2;
+  // Never another of these, nor a raise of the rules.
+  Change change = 3;
+  // Never in the log. A node that its operator told to have no plugins from a
+  // log position on (--plugins-off-from) puts that position here itself, on
+  // the first change it applies from there on: every plugin is turned off
+  // before that change, which then runs none.
+  uint64 plugins_off_from = 4;
+}
+
+// Whoever calls the cluster, as they proved it.
+message Caller {
+  string person = 1;
+  // The id of the API key they called with: empty for one who signed in.
+  string key = 2;
 }
 
 message TraceContext {
@@ -425,6 +453,13 @@ message State {
   repeated KeptPlugin plugins = 1001;
   repeated KeptModule plugin_modules = 1002;
   repeated PluginRow plugin_rows = 1003;
+  // From rules 1013: the log's own time, in milliseconds since 1970. It is the
+  // latest of those its changes say (Asked), so it never goes back.
+  uint64 plugin_clock = 1004;
+  // The log position from which the operator last had every plugin off: nought
+  // when that never was. It tells a node that did the same from one that went
+  // past that position with its plugins on.
+  uint64 plugins_off_from = 1005;
 }
 
 // A thing of an ordered kind and the number it was taken in under, counted

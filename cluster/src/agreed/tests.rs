@@ -30,6 +30,7 @@ fn change(at: u64, bytes: usize) -> Agreed {
         change,
         at: Position(at),
         trace: None,
+        asked: None,
     }
 }
 

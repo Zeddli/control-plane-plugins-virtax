@@ -140,6 +140,9 @@ pub struct Log {
     rules: Arc<AtomicU32>,
     /// Whether this run of the node has said that it writes entries compact.
     compact_said: Arc<AtomicBool>,
+    /// From which entry on the operator has every plugin off, for a node that
+    /// was started so.
+    plugins_off_from: Option<u64>,
 }
 
 fn after(index: u64) -> u64 {
@@ -167,7 +170,22 @@ impl Log {
             kept: Arc::new(AtomicU64::new(0)),
             rules: Arc::new(AtomicU32::new(0)),
             compact_said: Arc::new(AtomicBool::new(false)),
+            plugins_off_from: None,
         })
+    }
+
+    /// The log for a node whose operator has every plugin off from the entry
+    /// `from` on, when there is one.
+    pub(crate) fn with_plugins_off(self, from: Option<u64>) -> Self {
+        Self {
+            plugins_off_from: from,
+            ..self
+        }
+    }
+
+    /// See [`Log::with_plugins_off`].
+    pub(crate) fn plugins_off_from(&self) -> Option<u64> {
+        self.plugins_off_from
     }
 
     /// Where the state machine tells the rules of the state it applied.

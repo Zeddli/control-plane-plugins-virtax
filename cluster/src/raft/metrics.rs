@@ -127,6 +127,17 @@ pub fn plugin_asked(
     PLUGINS.calls.add(1, &[name, hook, outcome]);
 }
 
+/// A plugin that follows what happens was not told of a change, or not to its
+/// end.
+pub fn plugin_missed(plugin: &str) {
+    let of = [
+        KeyValue::new("virtax.plugin.name", plugin.to_owned()),
+        KeyValue::new("virtax.plugin.hook", "event"),
+        KeyValue::new("virtax.outcome", "missed"),
+    ];
+    PLUGINS.calls.add(1, &of);
+}
+
 pub struct MetricsGuard {
     _term: ObservableGauge<u64>,
     _is_leader: ObservableGauge<u64>,

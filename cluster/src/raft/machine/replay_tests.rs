@@ -72,6 +72,7 @@ fn uncrashed(through: u64) -> (State, StoredMembershipOf<Types>, Option<LogIdOf<
             state
         }),
         touched: Default::default(),
+        plugins_off_from: None,
     };
     for index in 1..=through {
         applied_one(&mut kept, &crate::told::Told::default(), entry(index)).expect("applied");

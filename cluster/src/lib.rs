@@ -18,6 +18,7 @@ pub mod agreed;
 pub mod apply;
 #[cfg(feature = "apply-held")]
 pub mod apply_held;
+pub mod asked;
 pub mod configuration;
 pub mod fabric;
 pub mod figures;
@@ -73,9 +74,23 @@ pub struct Position(pub u64);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Agreed {
+    /// The change itself, out of what it travelled in.
     pub change: proto::Change,
     pub at: Position,
     pub trace: Option<virtax_program::TraceContext>,
+    /// When it was put to the log and who asked for it, as the log says it.
+    pub asked: Option<asked::Envelope>,
+}
+
+impl Agreed {
+    /// The change as the log has it: what applying it again takes.
+    pub fn logged(&self) -> proto::Change {
+        let change = self.change.clone();
+        match &self.asked {
+            Some(envelope) => asked::enclosed(change, envelope.clone()),
+            None => change,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -281,8 +296,9 @@ impl Cluster {
     ) -> Result<Self, Unstarted> {
         let proof = NodeProof::new(Some(&common.node_key))?;
         let network = raft::Network::new(proof.clone());
+        let off = common.plugins_off_from.map(std::num::NonZeroU64::get);
         let (raft, shared) =
-            raft::start_applying(node.name(), keep, network.clone(), applies).await?;
+            raft::start_with_plugins_off(node.name(), keep, network.clone(), applies, off).await?;
         if let Node::Control(_) = node
             && let Some(why) = shared.held()
         {

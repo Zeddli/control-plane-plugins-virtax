@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::ops::Bound;
 
 use lockstep_host::Held as Kept;
-use lockstep_types::{Disk, Kind, Label, Level, Machine, Network, Phase, Point, Total, WorkerNode};
+use lockstep_types::{
+    Disk, Kind, Label, LabelTotal, Level, Machine, Network, Phase, Point, Total, WorkerNode,
+};
 use prost::Message;
 use virtax_machine::proto as model;
 
@@ -43,7 +45,7 @@ fn phase(phase: model::Phase) -> Phase {
     }
 }
 
-fn worker(state: &State, member: &proto::Member) -> WorkerNode {
+pub fn worker(state: &State, member: &proto::Member) -> WorkerNode {
     let name = member_name(member).unwrap_or_default();
     WorkerNode {
         name: String::from(name),
@@ -150,6 +152,8 @@ impl lockstep_host::Cluster for Seen<'_> {
             Kind::Disk => disk(self.state.table::<Disks>().get(id)?).encode_to_vec(),
             Kind::Network => network(self.state.table::<Networks>().get(id)?).encode_to_vec(),
             Kind::Point => point(self.state.table::<Points>().get(id)?).encode_to_vec(),
+            // The host asks for none: they have no id.
+            Kind::LabelTotal => return None,
         })
     }
 
@@ -180,6 +184,19 @@ impl lockstep_host::Cluster for Seen<'_> {
             Kind::Point => each::<Points>(state, after, move |row| {
                 has(&row.labels).then(|| (row.id.clone(), point(row).encode_to_vec()))
             }),
+            Kind::LabelTotal => {
+                let key = label.map_or("", |(key, _)| key);
+                let totals = state.derived().labelled_by(key, after);
+                Box::new(totals.map(|(value, (machines, cpus, memory))| {
+                    let total = LabelTotal {
+                        value: String::from(value),
+                        machines,
+                        cpus,
+                        memory,
+                    };
+                    Some((String::from(value), total.encode_to_vec()))
+                }))
+            }
         }
     }
 
