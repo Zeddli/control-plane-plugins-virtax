@@ -206,11 +206,18 @@ fn region(state: &mut State, machine: &str, ordinal: u64, layers: &[&str]) {
     });
 }
 
-fn runs(state: &State, machine: &str) -> Option<(String, Role)> {
+fn runs(state: &State, machine: &str) -> Option<(Vec<String>, Role)> {
     running_over(state)
         .into_iter()
         .find(|found| found.machine == machine)
-        .map(|found| (found.other, found.role))
+        .map(|found| (found.others, found.role))
+}
+
+fn of(machines: &[&str]) -> Vec<String> {
+    machines
+        .iter()
+        .map(|machine| (*machine).to_owned())
+        .collect()
 }
 
 const C: &str = "mch_00000000000000000c0c";
@@ -235,9 +242,9 @@ fn the_report_s_three_machines_are_each_said_with_their_part() {
         A,
         &[(0, &[&b0, &a_s0]), (0, &[&a0, &a2, &c3])],
     );
-    assert_eq!(runs(&state, A), Some((B.to_owned(), Role::RunsOnOthers)));
-    assert_eq!(runs(&state, C), Some((A.to_owned(), Role::RunsOnOthers)));
-    assert_eq!(runs(&state, B), Some((A.to_owned(), Role::Copied)));
+    assert_eq!(runs(&state, A), Some((of(&[B]), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, C), Some((of(&[A]), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, B), Some((of(&[A]), Role::Copied)));
 }
 
 /// A machine on a layer another runs on now: said to run on the other's
@@ -248,8 +255,8 @@ fn a_machine_on_a_layer_another_runs_on_is_said_with_both_machines() {
     let (b0, b1, a1) = (own(B, "b0"), own(B, "b1"), own(A, "a1"));
     region(&mut state, B, 0, &[&b0, &b1]);
     region(&mut state, A, 0, &[&b0, &b1, &a1]);
-    assert_eq!(runs(&state, A), Some((B.to_owned(), Role::RunsOnOthers)));
-    assert_eq!(runs(&state, B), Some((A.to_owned(), Role::Copied)));
+    assert_eq!(runs(&state, A), Some((of(&[B]), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, B), Some((of(&[A]), Role::Copied)));
 }
 
 /// A copy over its source's point, the source running on past it: silent.
@@ -313,11 +320,79 @@ fn a_layer_another_runs_on_is_found_whatever_its_name_and_the_others_need_own_na
     let mut state = State::default();
     region(&mut state, "m-b", 0, &["b0", "b1"]);
     region(&mut state, A, 0, &["b0", "b1", &own(A, "a1")]);
-    assert_eq!(
-        runs(&state, A),
-        Some((String::from("m-b"), Role::RunsOnOthers))
-    );
+    assert_eq!(runs(&state, A), Some((of(&["m-b"]), Role::RunsOnOthers)));
     let mut state = State::default();
     region(&mut state, A, 0, &[&own(A, "a0"), "b-old", "b-newest"]);
     assert_eq!(running_over(&state), Vec::new());
+}
+
+/// The rows of the worker's own test of the report's three captures (a: rb,
+/// ra; c: ra, rc; a: rb, ra), before any start from them: A runs on B's
+/// memory (B's region, which B runs on, under A's) and on C's (C's live
+/// layer under A's newest), and C on A's (C's layer above A's own in A's
+/// point and region). Every pair is said: A runs on B's and C's, C on A's,
+/// and B runs on its own, A holding a copy.
+#[test]
+fn the_worker_s_three_captures_are_said_pair_by_pair() {
+    let mut state = State::default();
+    let (b_made, a_made, c_made) = (own(B, "01"), own(A, "02"), own(C, "03"));
+    let (a_1, a_2, c_3, c_4, a_5, a_6) = (
+        own(A, "04"),
+        own(A, "05"),
+        own(C, "06"),
+        own(C, "07"),
+        own(A, "08"),
+        own(A, "09"),
+    );
+    taken(&mut state, "pnt_a1", A, &[(0, &[&b_made]), (0, &[&a_made])]);
+    taken(
+        &mut state,
+        "pnt_c",
+        C,
+        &[(0, &[&a_made, &a_2]), (0, &[&c_made])],
+    );
+    taken(
+        &mut state,
+        "pnt_a2",
+        A,
+        &[(0, &[&b_made, &a_1]), (0, &[&a_made, &a_2, &c_3])],
+    );
+    region(&mut state, A, 0, &[&b_made, &a_1, &a_5]);
+    region(&mut state, A, 1, &[&a_made, &a_2, &c_3, &a_6]);
+    region(&mut state, B, 0, &[&b_made]);
+    region(&mut state, C, 0, &[&a_made, &a_2, &c_3]);
+    region(&mut state, C, 1, &[&c_made, &c_4]);
+    let mut both = of(&[B, C]);
+    both.sort();
+    assert_eq!(runs(&state, A), Some((both, Role::RunsOnOthers)));
+    assert_eq!(runs(&state, C), Some((of(&[A]), Role::RunsOnOthers)));
+    assert_eq!(runs(&state, B), Some((of(&[A]), Role::Copied)));
+}
+
+/// A machine copied from a point of its source before the source's row
+/// shows its new live layer: the point's newest is the source's row's
+/// newest still, but the point lists it as frozen, which is all a copy lies
+/// on. Silent.
+#[test]
+fn a_copy_made_before_its_source_s_row_moves_on_is_not_said() {
+    let mut state = State::default();
+    let (b0, b1, a1) = (own(B, "b0"), own(B, "b1"), own(A, "a1"));
+    taken(&mut state, "pnt_b", B, &[(0, &[&b0, &b1])]);
+    region(&mut state, B, 0, &[&b0, &b1]);
+    region(&mut state, A, 0, &[&b0, &b1, &a1]);
+    assert_eq!(running_over(&state), Vec::new());
+}
+
+/// A machine on two others' memory is said with both.
+#[test]
+fn every_other_machine_is_said() {
+    let mut state = State::default();
+    let (b0, c0, a1, a2) = (own(B, "b0"), own(C, "c0"), own(A, "a1"), own(A, "a2"));
+    region(&mut state, B, 0, &[&b0]);
+    region(&mut state, C, 0, &[&c0]);
+    region(&mut state, A, 0, &[&b0, &a1]);
+    region(&mut state, A, 1, &[&c0, &a2]);
+    let mut both = of(&[B, C]);
+    both.sort();
+    assert_eq!(runs(&state, A), Some((both, Role::RunsOnOthers)));
 }

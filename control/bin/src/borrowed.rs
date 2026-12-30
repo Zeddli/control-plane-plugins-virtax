@@ -191,9 +191,9 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
     pub machine: String,
-    /// The other machine: whose memory it runs on, or which holds a copy of
-    /// its own.
-    pub other: String,
+    /// The other machines: whose memory it runs on, or which hold a copy of
+    /// its own; every one, in id order.
+    pub others: Vec<String>,
     pub role: Role,
 }
 
@@ -211,8 +211,10 @@ fn other_than<'a>(layer: &'a str, machine: &str) -> Option<&'a str> {
 ///   anything made from its points since runs, on it. No sound chain is so:
 ///   a copy's own layers lie above its source's, never under them;
 /// - a layer under a machine's newest that another machine's newest is now,
-///   a layer that other runs on: a copy lies only on a point's frozen
-///   layers. Found by the layer's name, whatever the name.
+///   a layer that other runs on, and that no point of that other lists: a
+///   copy lies only on a point's frozen layers, and a point and the row of
+///   the region it froze come in two changes. Found by the layer's name,
+///   whatever the name.
 ///
 /// A machine that runs on another's memory is said so; one only another
 /// runs on is said to run on its own.
@@ -249,6 +251,14 @@ pub fn running_over(state: &State) -> Vec<Running> {
             }
         }
     }
+    // The layers each machine's points list: frozen, what a copy lies on.
+    let mut frozen: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (machine, taken) in &owners {
+        let layers = frozen.entry(machine.as_str()).or_default();
+        for region in taken.taken.iter().flat_map(|of| &of.memory) {
+            layers.extend(region.layers.iter().map(String::as_str));
+        }
+    }
     let runs_on: BTreeMap<&str, &str> = current
         .iter()
         .flat_map(|(machine, layers)| {
@@ -262,10 +272,12 @@ pub fn running_over(state: &State) -> Vec<Running> {
         for layers in regions {
             let under = layers.split_last().map_or(&[][..], |(_, under)| under);
             for layer in under {
-                if let Some(runner) = runs_on
-                    .get(layer.as_str())
-                    .filter(|runner| *runner != machine)
-                {
+                if let Some(runner) = runs_on.get(layer.as_str()).filter(|runner| {
+                    *runner != machine
+                        && !frozen
+                            .get(**runner)
+                            .is_some_and(|layers| layers.contains(layer.as_str()))
+                }) {
                     on.insert(((*machine).to_owned(), (*runner).to_owned()));
                 }
             }
@@ -273,16 +285,24 @@ pub fn running_over(state: &State) -> Vec<Running> {
     }
     let mut found = Vec::new();
     for machine in current.keys() {
-        let runs_over = on.iter().find(|(runner, _)| runner == machine);
-        let copied = on.iter().find(|(_, whose)| whose == machine);
-        let (role, other) = match (runs_over, copied) {
-            (Some((_, whose)), _) => (Role::RunsOnOthers, whose),
-            (None, Some((runner, _))) => (Role::Copied, runner),
-            (None, None) => continue,
+        let whose: Vec<String> = on
+            .iter()
+            .filter(|(runner, _)| runner == machine)
+            .map(|(_, whose)| whose.clone())
+            .collect();
+        let holders: Vec<String> = on
+            .iter()
+            .filter(|(_, whose)| whose == machine)
+            .map(|(runner, _)| runner.clone())
+            .collect();
+        let (role, others) = match (whose.is_empty(), holders.is_empty()) {
+            (false, _) => (Role::RunsOnOthers, whose),
+            (true, false) => (Role::Copied, holders),
+            (true, true) => continue,
         };
         found.push(Running {
             machine: (*machine).to_owned(),
-            other: other.clone(),
+            others,
             role,
         });
     }
@@ -300,17 +320,17 @@ pub fn say_running(said: &mut BTreeMap<String, Instant>, found: &[Running], now:
         }) {
             continue;
         }
-        let other = found.other.as_str();
+        let others = found.others.join(", ");
         match found.role {
             Role::RunsOnOthers => tracing::warn!(
                 machine = found.machine,
-                other,
-                "this machine runs on memory of another machine, taken with it after a host restart: stop it, which boots it from its disks"
+                others,
+                "this machine runs on memory of other machines, taken with it after a host restart: stop it, which boots it from its disks"
             ),
             Role::Copied => tracing::warn!(
                 machine = found.machine,
-                other,
-                "another machine holds a copy of this machine's memory, taken with it after a host restart: stop that machine and remove its points that list this machine's layers; this machine runs on its own memory"
+                others,
+                "other machines hold a copy of this machine's memory, taken with it after a host restart: stop them and remove their points that list this machine's layers; this machine runs on its own memory"
             ),
         }
         said.insert(found.machine.clone(), now);
