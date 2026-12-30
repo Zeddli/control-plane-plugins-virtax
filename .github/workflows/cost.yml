@@ -20,9 +20,10 @@ on:
       - ".github/workflows/agree.yml"
       - ".github/workflows/check.yml"
 
+# A push waits for the run of the one before it, which goes on to its end.
 concurrency:
   group: cost-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions: {}
 
