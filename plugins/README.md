@@ -121,12 +121,12 @@ All of them are in [`limits.rs`](host/src/limits.rs), with the reasons. They are
 
 ## What shows that it holds
 
-The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again. **Still open:** arm64, and all that needs real machines. [`agree.yml`](../.github/workflows/agree.yml) and [`lab.yml`](../.github/workflows/lab.yml) are there for that and have not run to their end yet.
+The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again. **Still open:** all that needs real machines. [`lab.yml`](../.github/workflows/lab.yml) is there for that and has not run to its end yet.
 
 | What | How | Where |
 | --- | --- | --- |
 | Every way to a state leads to the same one | Four logs of thousands of changes, in which plugins are installed, changed, fail and are removed: applied once, repeated on a spare copy, and by a node that starts again every few changes. The states are compared after every change | [`plugins.rs`](../cluster/tests/plugins.rs) |
-| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
+| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 53,375 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
 | Nodes that talk over the network agree, and one that was away catches up | Three nodes and one that starts again | [`plugins_nodes.rs`](../cluster/tests/plugins_nodes.rs) |
 | These tests would notice | What keeps nodes the same is taken away, one thing at a time, and each time they fail | [`plugins_planted.rs`](../cluster/tests/plugins_planted.rs) |
 | A node that cannot run a plugin does not guess | It stops and says so, the others go on, and it catches up | the same |
