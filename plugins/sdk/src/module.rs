@@ -4,10 +4,11 @@
 use alloc::alloc::{GlobalAlloc, Layout};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ffi::c_void;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use lockstep_types::{
-    Admit, Call, Events, Init, Kind, Level, Page, Query, Read, Rows, Scan, Total, names, packed,
+    Admit, Call, Events, Init, Kind, Level, Query, Read, Scan, Total, names, packed,
 };
 use prost::Message;
 
@@ -93,6 +94,89 @@ unsafe impl GlobalAlloc for Bump {
         }
         made
     }
+}
+
+/// Copies `length` bytes, eight at a time wherever they lie, which costs
+/// WebAssembly nothing. What Rust brings for a module goes one by one where
+/// the two do not lie alike, and a plugin pays for each: thirty times as much
+/// for a name.
+///
+/// # Safety
+///
+/// As for the function of this name in C.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn memcpy(to: *mut c_void, from: *const c_void, length: usize) -> *mut c_void {
+    /// Copies the `T` that begins at `at`.
+    ///
+    /// # Safety
+    ///
+    /// All of it lies within what is copied.
+    #[inline(always)]
+    unsafe fn copy<T>(to: *mut u8, from: *const u8, at: usize) {
+        // SAFETY: the caller's promise, and no place need be aligned.
+        unsafe {
+            let part = from.add(at).cast::<T>().read_unaligned();
+            to.add(at).cast::<T>().write_unaligned(part);
+        }
+    }
+    let (into, from) = (to.cast::<u8>(), from.cast::<u8>());
+    // SAFETY: each ends at `length` at the latest. The last of a length that
+    // is no multiple lies over what was copied before it, with the same bytes.
+    unsafe {
+        match length {
+            0 => {}
+            1..4 => {
+                copy::<u8>(into, from, 0);
+                copy::<u8>(into, from, length / 2);
+                copy::<u8>(into, from, length - 1);
+            }
+            4..8 => {
+                copy::<u32>(into, from, 0);
+                copy::<u32>(into, from, length - 4);
+            }
+            _ => {
+                let mut at = 0;
+                while at < length - 8 {
+                    copy::<u64>(into, from, at);
+                    at += 8;
+                }
+                copy::<u64>(into, from, length - 8);
+            }
+        }
+    }
+    to
+}
+
+/// Which of two texts of `length` bytes comes first, eight at a time as
+/// [`memcpy`] goes.
+///
+/// # Safety
+///
+/// As for the function of this name in C.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn memcmp(one: *const c_void, other: *const c_void, length: usize) -> i32 {
+    let (one, other) = (one.cast::<u8>(), other.cast::<u8>());
+    let mut at = 0;
+    while length - at >= 8 {
+        // SAFETY: eight more bytes lie within both.
+        let parts = unsafe {
+            let part = |text: *const u8| text.add(at).cast::<u64>().read_unaligned();
+            (part(one), part(other))
+        };
+        if parts.0 != parts.1 {
+            break;
+        }
+        at += 8;
+    }
+    while at < length {
+        // SAFETY: `at` lies within both.
+        let bytes = unsafe { (*one.add(at), *other.add(at)) };
+        if bytes.0 != bytes.1 {
+            return i32::from(bytes.0) - i32::from(bytes.1);
+        }
+        at += 1;
+    }
+    0
 }
 
 /// A plugin that panics is stopped, and what follows is up to virtax: a
@@ -245,6 +329,34 @@ fn answered(room: usize, ask: impl Fn(*mut u8, usize) -> i32) -> Option<Vec<u8>>
     }
 }
 
+/// Has `ask` write a page into `page`, and into the memory of the page before
+/// it where that was a long one: a list of any length then takes up that of a
+/// few pages.
+fn listed(page: &mut Vec<u8>, ask: impl Fn(*mut u8, usize) -> i32) {
+    page.clear();
+    let mut room = ROOM_OF_A_PAGE;
+    loop {
+        if page.capacity() < room {
+            // Given back first, the new one can have its place.
+            *page = Vec::new();
+            page.reserve_exact(room);
+        }
+        let Ok(length) = usize::try_from(ask(page.as_mut_ptr(), page.capacity())) else {
+            // There always is one, and be it empty.
+            core::arch::wasm32::unreachable()
+        };
+        if length <= page.capacity() {
+            // SAFETY: as in [`answered`].
+            unsafe { page.set_len(length) };
+            if length < room / 4 {
+                page.shrink_to_fit();
+            }
+            return;
+        }
+        room = length;
+    }
+}
+
 /// Room for one thing or one row, and for a page of them, which is as long as
 /// the host makes one but for a last thing that is long itself. An answer
 /// that has too little costs as much as one that fits, and is asked for again.
@@ -291,12 +403,13 @@ impl Cluster {
         })
     }
 
-    pub(crate) fn read_page(&self, kind: Kind, query: &Query) -> Page {
+    /// Writes a [`Page`](lockstep_types::Page) into `page`.
+    pub(crate) fn read_page(&self, kind: Kind, query: &Query, page: &mut Vec<u8>) {
         let query = query.encode_to_vec();
-        decoded(answered(ROOM_OF_A_PAGE, |into, room| {
+        listed(page, |into, room| {
             // SAFETY: as in [`Self::read_setting`].
             unsafe { host::list(kind as i32, query.as_ptr(), query.len(), into, room) }
-        }))
+        });
     }
 
     pub(crate) fn read_row(&self, key: &[u8]) -> Option<Vec<u8>> {
@@ -306,12 +419,13 @@ impl Cluster {
         })
     }
 
-    pub(crate) fn read_rows(&self, scan: &Scan) -> Rows {
+    /// Writes [`Rows`](lockstep_types::Rows) into `page`.
+    pub(crate) fn read_rows(&self, scan: &Scan, page: &mut Vec<u8>) {
         let scan = scan.encode_to_vec();
-        decoded(answered(ROOM_OF_A_PAGE, |into, room| {
+        listed(page, |into, room| {
             // SAFETY: as in [`Self::read_setting`].
             unsafe { host::kv_scan(scan.as_ptr(), scan.len(), into, room) }
-        }))
+        });
     }
 
     pub(crate) fn write_row(&self, key: &[u8], value: &[u8]) -> bool {

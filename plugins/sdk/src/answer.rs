@@ -1,12 +1,18 @@
 //! What a plugin answers when it is called.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use lockstep_types::{Record, Value};
+use prost::Message;
+
+/// The bytes virtax takes of an answer (`lockstep_host::limits::ANSWER`).
+const MOST: usize = 64 << 10;
 
 /// A table: its rows in the order they were added, each some texts by name.
-/// `vx` shows it with the names over the columns. All of it may take up 64 KiB.
+/// `vx` shows it with the names over the columns. All of it may take up 64 KiB:
+/// a call whose answer is longer is refused, and whoever called is told so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answer {
     rows: Vec<Record>,
@@ -43,11 +49,28 @@ impl Answer {
         })
     }
 
+    /// This answer, unless it is longer than virtax takes: why it is not told,
+    /// then.
+    pub(crate) fn fitting(self) -> Result<Self, String> {
+        let told = lockstep_types::Answer {
+            refused: None,
+            rows: self.rows,
+        };
+        let (bytes, rows) = (told.encoded_len(), told.rows);
+        if bytes > MOST {
+            return Err(format!(
+                "the answer has {} rows and {bytes} bytes, and may have {MOST}: ask for less of it",
+                rows.len()
+            ));
+        }
+        Ok(Self { rows })
+    }
+
     /// What a call came to, as virtax reads it. Words that are longer than it
     /// takes are cut.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn told(answered: Result<Self, String>) -> lockstep_types::Answer {
-        match answered {
+        match answered.and_then(Self::fitting) {
             Ok(Self { rows }) => lockstep_types::Answer {
                 refused: None,
                 rows,
@@ -82,5 +105,18 @@ mod tests {
         assert!(told.rows.is_empty());
         let told = Answer::told(Err("é".repeat(2000)));
         assert_eq!(told.refused.map(|words| words.len()), Some(1024));
+    }
+
+    #[test]
+    fn an_answer_that_is_too_long_is_refused_in_words() {
+        let mut answer = Answer::new();
+        while answer.clone().fitting().is_ok() {
+            answer.row(&[("team", &"x".repeat(1000))]);
+        }
+        assert_eq!(answer.rows.len(), 65);
+        let told = Answer::told(Ok(answer));
+        assert!(told.rows.is_empty());
+        let why = told.refused.expect("it is refused");
+        assert!(why.starts_with("the answer has 65 rows and 65"), "{why}");
     }
 }

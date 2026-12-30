@@ -99,6 +99,14 @@ impl Has {
     }
 }
 
+/// How many `most` asks for: all when it is nought.
+fn as_many(most: u32) -> usize {
+    match most {
+        0 => usize::MAX,
+        most => most as usize,
+    }
+}
+
 /// What a cluster answers in a trial: what it was given to have.
 impl Cluster {
     pub(crate) fn read_setting(&self, key: &str) -> Option<String> {
@@ -115,62 +123,68 @@ impl Cluster {
         has.things(kind).remove(id).map(|(_, thing)| thing)
     }
 
-    pub(crate) fn read_page(&self, kind: Kind, query: &Query) -> Page {
+    /// Writes a page of the things into `page`, as a cluster does: at most as
+    /// many as are asked for, and with it whether there are more.
+    pub(crate) fn read_page(&self, kind: Kind, query: &Query, page: &mut Vec<u8>) {
         let has = self.has.borrow();
-        if kind == Kind::LabelTotal {
-            let key = query.label.as_ref().map(|label| label.key.as_str());
-            let totals = has.totals(key.unwrap_or_default());
-            return Page {
-                things: totals
-                    .into_iter()
-                    .map(|(value, total)| LabelTotal {
-                        value: String::from(value),
-                        machines: total.machines,
-                        cpus: total.cpus,
-                        memory: total.memory,
-                    })
-                    .map(|total| total.encode_to_vec())
-                    .collect(),
-                next: None,
+        let key = query.label.as_ref().map(|label| label.key.as_str());
+        let totals = match kind {
+            Kind::LabelTotal => has.totals(key.unwrap_or_default()),
+            _ => BTreeMap::new(),
+        };
+        let totals = totals.into_iter().map(|(value, total)| {
+            let total = LabelTotal {
+                value: String::from(value),
+                machines: total.machines,
+                cpus: total.cpus,
+                memory: total.memory,
             };
-        }
+            (value, total.encode_to_vec())
+        });
+        let has_label = |labels: &[Label]| {
+            let asked = query.label.as_ref();
+            asked.is_none_or(|label| labels.contains(label))
+        };
+        let things = has.things(kind).into_iter();
+        let things = things.filter(|(_, (labels, _))| has_label(labels));
         let after = query.after.as_deref().unwrap_or_default();
-        Page {
-            things: has
-                .things(kind)
-                .into_iter()
-                .filter(|(id, _)| *id > after)
-                .filter(|(_, (labels, _))| {
-                    query
-                        .label
-                        .as_ref()
-                        .is_none_or(|label| labels.contains(label))
-                })
-                .map(|(_, (_, thing))| thing)
-                .collect(),
-            next: None,
+        let mut listed = totals
+            .chain(things.map(|(id, (_, thing))| (id, thing)))
+            .filter(|(id, _)| *id > after)
+            .peekable();
+        let mut made = Page::default();
+        while let Some((id, thing)) = listed.next() {
+            made.things.push(thing);
+            if made.things.len() == as_many(query.most) && listed.peek().is_some() {
+                made.next = Some(String::from(id));
+                break;
+            }
         }
+        *page = made.encode_to_vec();
     }
 
     pub(crate) fn read_row(&self, key: &[u8]) -> Option<Vec<u8>> {
         self.has.borrow().rows.get(key).cloned()
     }
 
-    pub(crate) fn read_rows(&self, scan: &Scan) -> Rows {
+    /// Writes a page of the rows into `page`, as [`Self::read_page`] does.
+    pub(crate) fn read_rows(&self, scan: &Scan, page: &mut Vec<u8>) {
         let has = self.has.borrow();
-        Rows {
-            rows: has
-                .rows
-                .iter()
-                .filter(|(key, _)| key.starts_with(&scan.prefix))
-                .filter(|(key, _)| scan.after.as_ref().is_none_or(|after| *key > after))
-                .map(|(key, value)| Row {
-                    key: key.clone(),
-                    value: value.clone(),
-                })
-                .collect(),
+        let mut rows = has
+            .rows
+            .iter()
+            .filter(|(key, _)| key.starts_with(&scan.prefix))
+            .filter(|(key, _)| scan.after.as_ref().is_none_or(|after| *key > after))
+            .map(|(key, value)| Row {
+                key: key.clone(),
+                value: value.clone(),
+            });
+        let mut made = Rows {
+            rows: rows.by_ref().take(as_many(scan.most)).collect(),
             more: false,
-        }
+        };
+        made.more = rows.next().is_some();
+        *page = made.encode_to_vec();
     }
 
     /// Bounded as each row is in a cluster, but not in how many there are.
@@ -439,6 +453,7 @@ impl<'a> Trial<'a> {
     ) -> Result<Answer, String> {
         self.cluster.has.get_mut().looks = true;
         let answered = call(&self.called(args), &self.cluster);
+        let answered = answered.and_then(Answer::fitting);
         self.cluster.has.get_mut().looks = false;
         answered
     }
@@ -456,7 +471,7 @@ impl<'a> Trial<'a> {
     ) -> Result<Answer, String> {
         let asked = self.called(args);
         self.stands(|cluster| {
-            let answered = call(&asked, cluster);
+            let answered = call(&asked, cluster).and_then(Answer::fitting);
             (answered.is_ok(), answered)
         })
     }

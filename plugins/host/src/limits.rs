@@ -82,8 +82,12 @@ pub mod fuel {
     /// each.
     pub const EVENT: u64 = 5_000_000;
 
-    /// One call of `init`, which an operator asks for and which is rare.
-    pub const INIT: u64 = 20_000_000;
+    /// One call of `init`: as much as all the hooks of another change. An
+    /// operator asks for it, and rarely, and a plugin that keeps books goes
+    /// through all of them when it is turned on again. Were it stopped at
+    /// that, nobody could ever turn it on: the `meter` example needs 21
+    /// million for 750 teams.
+    pub const INIT: u64 = CHANGE;
 
     /// A command somebody calls: a change of its own, as an install is.
     pub const COMMAND: u64 = 20_000_000;

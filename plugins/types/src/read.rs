@@ -43,19 +43,8 @@ pub trait Read: Default {
     /// As for [`read`](Self::read).
     unsafe fn fill(&mut self, mut bytes: &[u8]) -> Option<()> {
         while !bytes.is_empty() {
-            let key = varint(&mut bytes)?;
-            let field = match key & 7 {
-                0 => Kind::Number(varint(&mut bytes)?),
-                2 => {
-                    let length = usize::try_from(varint(&mut bytes)?).ok()?;
-                    let (field, rest) = bytes.split_at_checked(length)?;
-                    bytes = rest;
-                    Kind::Bytes(field)
-                }
-                // virtax writes no field of another kind.
-                _ => return None,
-            };
-            self.take(key >> 3, Field(field))?;
+            let (number, field) = Field::first(&mut bytes)?;
+            self.take(number, field)?;
         }
         Some(())
     }
@@ -90,7 +79,27 @@ trait Holds {
 }
 
 impl<'a> Field<'a> {
-    fn bytes(self) -> Option<&'a [u8]> {
+    /// Takes the first field off the message in `bytes`, with its number: none
+    /// when they begin with nothing that virtax writes.
+    pub fn first(bytes: &mut &'a [u8]) -> Option<(u64, Self)> {
+        let key = varint(bytes)?;
+        let field = match key & 7 {
+            0 => Kind::Number(varint(bytes)?),
+            2 => {
+                let length = usize::try_from(varint(bytes)?).ok()?;
+                let (field, rest) = bytes.split_at_checked(length)?;
+                *bytes = rest;
+                Kind::Bytes(field)
+            }
+            // virtax writes no field of another kind.
+            _ => return None,
+        };
+        Some((key >> 3, Self(field)))
+    }
+
+    /// What a field holds that is a text, bytes or a message.
+    #[must_use]
+    pub fn bytes(self) -> Option<&'a [u8]> {
         match self.0 {
             Kind::Bytes(bytes) => Some(bytes),
             Kind::Number(_) => None,

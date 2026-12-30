@@ -1,12 +1,12 @@
 //! What a plugin may ask of the cluster.
 
 use alloc::string::String;
-use alloc::vec::{self, Vec};
+use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 
 use lockstep_types::{
-    Disk, Kind, Label, LabelTotal, Level, Machine, Network, Point, Query, Read, Row, Rows, Scan,
+    Disk, Field, Kind, Label, LabelTotal, Level, Machine, Network, Point, Query, Read, Row, Scan,
     Total, WorkerNode,
 };
 
@@ -120,26 +120,24 @@ impl Cluster {
             most: FIRST,
             ..Scan::default()
         };
-        let mut page = Rows {
-            more: true,
-            ..Rows::default()
-        };
-        let mut rows = Vec::new().into_iter();
+        let mut page = Listed::default();
+        let mut more = true;
         core::iter::from_fn(move || {
             loop {
-                if let Some(row) = rows.next() {
-                    return Some(row);
+                while let Some((number, field)) = page.next() {
+                    if number == Listed::ONE {
+                        return row(field.bytes()?);
+                    }
+                    // Where this may not be all, it goes on after the last.
+                    scan.after = page.last().and_then(row).map(|row| row.key);
+                    more = scan.after.is_some();
                 }
-                if !page.more {
+                if !more {
                     return None;
                 }
-                page = self.read_rows(&scan);
-                // A page that says there is more has a last row to go on
-                // after.
-                scan.after = page.rows.last().map(|row| row.key.clone());
+                more = false;
+                page.again(|bytes| self.read_rows(&scan, bytes));
                 scan.most = scan.most.saturating_mul(4);
-                page.more &= scan.after.is_some();
-                rows = core::mem::take(&mut page.rows).into_iter();
             }
         })
     }
@@ -176,6 +174,66 @@ fn thing<T: Read>(bytes: &[u8]) -> Option<T> {
     unsafe { T::read(bytes) }
 }
 
+/// The row in `bytes`, its value before its key: a module takes back the
+/// memory that it handed out last, and a row that is dropped drops its key
+/// first. So whoever goes through many rows has room for all of them.
+fn row(bytes: &[u8]) -> Option<Row> {
+    let (mut key, mut value, mut rest) = (&[][..], &[][..], bytes);
+    while !rest.is_empty() {
+        match Field::first(&mut rest)? {
+            (1, field) => key = field.bytes()?,
+            (2, field) => value = field.bytes()?,
+            _ => {}
+        }
+    }
+    let value = value.to_vec();
+    Some(Row {
+        key: key.to_vec(),
+        value,
+    })
+}
+
+/// A page of a list, a [`Page`](lockstep_types::Page) of things or
+/// [`Rows`](lockstep_types::Rows), as a cluster wrote it. They are read out of
+/// it one at a time, and the next page takes its place.
+#[derive(Debug, Default)]
+struct Listed {
+    page: Vec<u8>,
+    /// Up to where it is read.
+    at: usize,
+    /// Where the last of the list lies in it that was read.
+    last: core::ops::Range<usize>,
+}
+
+impl Listed {
+    /// The number of the field that holds one of the list. They come first,
+    /// and after them one that is there when this may not be all.
+    const ONE: u64 = 1;
+
+    /// Has `write` write the next page over this one.
+    fn again(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+        write(&mut self.page);
+        (self.at, self.last) = (0, 0..0);
+    }
+
+    /// The next field of the page, and its number: none at the end.
+    fn next(&mut self) -> Option<(u64, Field<'_>)> {
+        let mut rest = self.page.get(self.at..).filter(|rest| !rest.is_empty())?;
+        let (number, field) = Field::first(&mut rest)?;
+        self.at = self.page.len() - rest.len();
+        if number == Self::ONE {
+            self.last = self.at - field.bytes()?.len()..self.at;
+        }
+        Some((number, field))
+    }
+
+    fn last(&self) -> Option<&[u8]> {
+        self.page
+            .get(self.last.clone())
+            .filter(|last| !last.is_empty())
+    }
+}
+
 /// A row was not written: its key is empty or longer than 256 bytes, its
 /// value is longer than 64 KiB, or the plugin has as many rows, or as much in
 /// them, as one may.
@@ -200,7 +258,7 @@ pub struct Things<'a, T> {
     cluster: &'a Cluster,
     kind: Kind,
     query: Query,
-    page: vec::IntoIter<Vec<u8>>,
+    page: Listed,
     /// Whether there may be more after this page.
     more: bool,
     of: PhantomData<T>,
@@ -215,7 +273,7 @@ impl<'a, T> Things<'a, T> {
                 most: FIRST,
                 ..Query::default()
             },
-            page: Vec::new().into_iter(),
+            page: Listed::default(),
             more: true,
             of: PhantomData,
         }
@@ -238,17 +296,23 @@ impl<T: Read> Iterator for Things<'_, T> {
 
     fn next(&mut self) -> Option<T> {
         loop {
-            if let Some(thing) = self.page.next() {
-                return self::thing(&thing);
+            while let Some((number, field)) = self.page.next() {
+                let bytes = field.bytes()?;
+                if number == Listed::ONE {
+                    return thing(bytes);
+                }
+                // Where this may not be all, it names what to go on after.
+                self.query.after = String::from_utf8(bytes.to_vec()).ok();
+                self.more = self.query.after.is_some();
             }
             if !self.more {
                 return None;
             }
-            let page = self.cluster.read_page(self.kind, &self.query);
-            self.more = page.next.is_some();
-            self.query.after = page.next;
+            self.more = false;
+            let (kind, query) = (self.kind, &self.query);
+            self.page
+                .again(|bytes| self.cluster.read_page(kind, query, bytes));
             self.query.most = self.query.most.saturating_mul(4);
-            self.page = page.things.into_iter();
         }
     }
 }
@@ -344,7 +408,47 @@ impl fmt::Display for Size {
 
 #[cfg(test)]
 mod tests {
+    use alloc::format;
+
     use super::*;
+    use crate::trial::{Trial, running};
+
+    /// Lists are read in pages that end at the 16th, the 80th, the 336th and
+    /// so on: each thing and each row is there once, wherever a list ends.
+    #[test]
+    fn a_list_is_whole_and_in_its_order_however_long_it_is() {
+        for many in [0, 1, 15, 16, 17, 79, 80, 81, 336, 1_500] {
+            let ids: Vec<String> = (0..many).map(|at| format!("m{at:05}")).collect();
+            let mut trial = Trial::new();
+            for (at, id) in ids.iter().enumerate() {
+                let team = ["blue", "red"][at % 2];
+                trial = trial.with(running(id, &[("team", team), ("own", id)]));
+            }
+            let cluster = trial.cluster();
+            for id in &ids {
+                cluster.put(format!("row/{id}"), id).expect("it fits");
+            }
+            cluster.put("another", "").expect("it fits");
+            let machines = cluster.machines().map(|machine| machine.id);
+            assert_eq!(machines.collect::<Vec<_>>(), ids);
+            let red = cluster.machines().labelled("team", "red");
+            let odd = ids.iter().skip(1).step_by(2);
+            assert_eq!(red.map(|machine| machine.id).collect::<Vec<_>>(), {
+                odd.cloned().collect::<Vec<_>>()
+            });
+            let totals = cluster.totals("own").map(|total| {
+                assert_eq!(total.machines, 1);
+                total.value
+            });
+            assert_eq!(totals.collect::<Vec<_>>(), ids);
+            let rows = cluster.rows("row/").map(|row| {
+                assert_eq!(row.key, [&b"row/"[..], &row.value].concat());
+                String::from_utf8(row.value).expect("text")
+            });
+            assert_eq!(rows.collect::<Vec<_>>(), ids);
+            assert_eq!(cluster.rows("").count(), many + 1);
+        }
+    }
 
     #[test]
     fn a_setting_is_read_as_what_it_is_asked_for() {
