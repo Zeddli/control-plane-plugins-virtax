@@ -129,9 +129,10 @@ def image():
     sys.exit("FAIL: there is no image to make machines of")
 
 
-def disks(count):
-    """That many disks of the image, each for one machine to start from."""
-    of = image()
+def disks(count, of=None):
+    """That many disks, each for one machine to start from: copies of this one,
+    or of the image's."""
+    of = of or image()
     with ThreadPoolExecutor(8) as pool:
         return list(pool.map(lambda _: vx("disk", "copy", of)["id"], range(count)))
 
@@ -155,6 +156,16 @@ def remove(machine):
 
     # Many may be starting still, and a worker does few things at a time.
     until(f"{machine} is removed", gone, seconds=300, but=lambda: vx("machine", "get", machine))
+
+
+def point_of(machine):
+    """A point of a machine, and the disk to copy for one that starts from it.
+    The machine itself is gone then."""
+    taken = vx("machine", "capture", machine)["id"]
+    vx("point", "wait", taken)
+    remove(machine)
+    [boot] = [disk["disk"] for disk in vx("point", "get", taken)["disks"] if disk["name"] == "boot"]
+    return taken, boot
 
 
 def clear():

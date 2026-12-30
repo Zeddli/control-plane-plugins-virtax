@@ -15,7 +15,7 @@ import re
 import struct
 import time
 
-from lab import SMALL, WORKERS, clear, disks, ends, inside, install, plugins, remove, say, ssh, table, until, vx
+from lab import SMALL, WORKERS, clear, disks, ends, inside, install, plugins, point_of, say, ssh, table, until, vx
 
 MACHINES = 10
 # What the machine a point is taken of has written to its memory, in MiB: bytes
@@ -52,23 +52,20 @@ def point():
     """A point of a machine that is gone again, with the memory on no worker."""
     source = vx("machine", "create", disks(1)[0], *SMALL, "--wait", "--", "sh", "-c", WRITE)["id"]
     until("the machine has written to its memory", lambda: inside(source, "cat", "/written/all"))
-    taken = vx("machine", "capture", source)["id"]
-    vx("point", "wait", taken)
-    remove(source)
+    taken, boot = point_of(source)
     until(
         "no worker holds any machine's memory",
         lambda: all(held(worker)[1:] == (0, 0) for worker in WORKERS),
         but=lambda: {worker: held(worker) for worker in WORKERS},
     )
-    return taken
+    return taken, boot
 
 
 def round_of():
     """Ten machines of a new point: which worker each is on and how long it
     took to start, what each worker loaded, and what all workers then hold."""
-    taken = point()
-    [boot] = [disk["disk"] for disk in vx("point", "get", taken)["disks"] if disk["name"] == "boot"]
-    copies = [vx("disk", "copy", boot)["id"] for _ in range(MACHINES)]
+    taken, boot = point()
+    copies = disks(MACHINES, of=boot)
     since = {worker: int(ssh(worker, "date +%s")) for worker in WORKERS}
     started = []
     for copy in copies:
