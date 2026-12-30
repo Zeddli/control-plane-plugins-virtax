@@ -28,6 +28,9 @@ def installed():
     this cluster, and what it says is wrong."""
     cluster = (LAB / "cluster.toml").read_text()
     asked = re.sub(r"\[release\]\n(.+\n)+", '[release]\nversion = "0.1.25"\n', cluster, count=1)
+    # The installer looks at this one first, and refuses it as it cannot read
+    # what this cluster's release knows. An operator's file rarely has it.
+    asked = re.sub(r"raise_after = .*\n", "", asked)
     (LAB / "stock.toml").write_text(asked)
     call = [LAB / "bin/virtax-install", "up", LAB / "stock.toml"]
     path = f"{LAB / 'bin'}:{os.environ['PATH']}"
