@@ -152,23 +152,52 @@ pub(crate) fn disk_judged(
             ),
         };
     }
-    let said = look
+    // The pool files on the layers' file system are judged together, by what
+    // they may all still grow by; where they take the kept room already, the
+    // put_away file would only say that room again.
+    let growing: Vec<&PoolLook> = look
         .pools
         .iter()
-        .filter(|pool| pool.same && look.free.saturating_sub(pool.grows) < kept)
-        .map(|pool| {
-            format!(
-                "worker '{worker}''s pool file {}, on the same file system as its layers, may still grow by {}, which would leave {} of the {} the worker keeps free: once it has grown, its machines' writes wait for room",
-                pool.file,
-                shown(pool.grows),
-                shown_under(look.free.saturating_sub(pool.grows), kept),
-                shown(kept)
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut said = said;
-    said.extend(away_said(worker, look, kept));
-    (None, said)
+        .filter(|pool| pool.same && pool.grows > 0)
+        .collect();
+    let grows: u64 = growing.iter().map(|pool| pool.grows).sum();
+    let left = look.free.saturating_sub(grows);
+    if left >= kept {
+        return (None, away_said(worker, look, kept).into_iter().collect());
+    }
+    let said = match growing.as_slice() {
+        [pool] => format!(
+            "worker '{worker}''s pool file {}, on the same file system as its layers, may still grow by {}, which would leave {} of the {} the worker keeps free: once it has grown, its machines' writes wait for room",
+            pool.file,
+            shown(grows),
+            shown_under(left, kept),
+            shown(kept)
+        ),
+        pools => format!(
+            "worker '{worker}''s pool files {}, on the same file system as its layers, may still grow by {} together, which would leave {} of the {} the worker keeps free: once they have grown, its machines' writes wait for room",
+            named(pools),
+            shown(grows),
+            shown_under(left, kept),
+            shown(kept)
+        ),
+    };
+    (None, vec![said])
+}
+
+/// The files of `pools`, as a sentence names them: "a, b and c".
+fn named(pools: &[&PoolLook]) -> String {
+    match pools.split_last() {
+        Some((last, [])) => last.file.clone(),
+        Some((last, rest)) => format!(
+            "{} and {}",
+            rest.iter()
+                .map(|pool| pool.file.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.file
+        ),
+        None => String::new(),
+    }
 }
 
 /// How much more than a worker keeps free its put_away file should leave
