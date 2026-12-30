@@ -5,6 +5,10 @@
 //! made, told what it altered (`event`). Whoever may call the cluster may call
 //! them, too (`call`).
 //!
+//! One in shadow is asked all of that as well, so that it can be tried: what
+//! it answers is noted ([`Otherwise`]), and the cluster goes on as though it
+//! had no opinion.
+//!
 //! Every node applies the same changes to the same state, so each asks the
 //! same plugins the same questions, and what they answer, and how often they
 //! failed, is agreed like everything else. What only one node meets is no
@@ -25,6 +29,8 @@ mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 mod seen;
+#[cfg(test)]
+mod shadow_tests;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -69,17 +75,38 @@ pub(crate) enum Asks<'a> {
 struct Asking {
     /// The log's time at this change, and who asked for it.
     by: Envelope,
-    /// The calls of `place`.
-    places: u32,
-    /// The fuel all of the calls used.
-    fuel: u64,
+    /// What the plugins that are on used so far.
+    used: Used,
+    /// What those in shadow used. They have as much for themselves as the
+    /// others, so that they take nothing from them.
+    used_in_shadow: Used,
     /// How each hook of a plugin does that failed in this change, or answered
     /// again after it had failed before: none for the latter.
     health: BTreeMap<(String, PluginHook), Option<proto::HookHealth>>,
+    /// What each plugin in shadow would have made different, by its id.
+    otherwise: BTreeMap<String, Otherwise>,
     /// Why this node could not run one.
     broken: Option<Broken>,
     /// Whether what the plugins write to the log is written to this node's.
     aloud: bool,
+}
+
+/// What some plugins used of what one change lets them use together.
+#[derive(Default)]
+struct Used {
+    /// The calls of `place`.
+    places: u32,
+    /// The fuel all of the calls used.
+    fuel: u64,
+}
+
+/// What a plugin in shadow would have made different of one change.
+#[derive(Default)]
+struct Otherwise {
+    /// It would have refused the change, and its caller would have read this.
+    refused: Option<String>,
+    /// The machines it would have put on another worker.
+    elsewhere: u64,
 }
 
 thread_local! {
@@ -157,8 +184,26 @@ pub(super) fn during(
             plugin.health.sort_by_key(|known| known.hook);
         });
     }
+    // Nobody misses a change that was refused all the same.
+    if matches!(outcome, Outcome::Done(_)) {
+        for (plugin, otherwise) in asking.otherwise {
+            state.update::<Plugins, ()>(&plugin, |plugin| {
+                if let Some(noted) = &mut plugin.in_shadow {
+                    note(noted, otherwise);
+                }
+            });
+        }
+    }
     state.move_plugin_clock(at);
     (outcome, collected, asking.broken)
+}
+
+fn note(noted: &mut proto::InShadow, of: Otherwise) {
+    noted.elsewhere = noted.elsewhere.saturating_add(of.elsewhere);
+    if let Some(why) = of.refused {
+        noted.refused = noted.refused.saturating_add(1);
+        noted.why = why;
+    }
 }
 
 /// Turns every plugin off before `change`, when it is the first from the log
@@ -177,13 +222,12 @@ pub(super) fn turned_off(state: &mut State, change: &proto::Change) {
     let all: Vec<String> = state
         .table::<Plugins>()
         .in_order()
-        .filter(|plugin| plugin.mode() == PluginMode::On)
+        .filter(|plugin| plugin.mode() != PluginMode::Off)
         .map(|plugin| plugin.id.clone())
         .collect();
     for plugin in all {
         state.update::<Plugins, ()>(&plugin, |plugin| {
-            plugin.set_mode(PluginMode::Off);
-            plugin.turned = at;
+            lifecycle::put_in(plugin, PluginMode::Off, at);
         });
     }
     state.set_plugins_off_from(asked.plugins_off_from);
@@ -220,7 +264,7 @@ fn planted(by: Envelope, asks: &Asks<'_>) -> Envelope {
 
 /// Whether a plugin is asked where a machine goes.
 pub(super) fn are_asked_to_place(state: &State) -> bool {
-    !on_at(state, PluginHook::Place).is_empty()
+    !asked_at(state, PluginHook::Place).is_empty()
 }
 
 /// Whether applying `change` to `state` may run a plugin, which this node may
@@ -273,9 +317,10 @@ pub(super) fn unapplied(broken: &Broken) -> Refusal {
     }
 }
 
-/// The worker the plugins choose for a machine, as its position among the
-/// `workers` that can take it, which `question` tells them of. None when no
-/// plugin is asked or none has an opinion: virtax's own ranking chooses then.
+/// The worker a machine goes on, as its position among the `workers` that can
+/// take it, which `question` tells the plugins of: the one they choose, or
+/// what virtax's own `ranking` gives when none is asked or none has an
+/// opinion.
 ///
 /// The plugins are asked one after the other until one chooses. One that
 /// fails is counted and passed over.
@@ -283,22 +328,22 @@ pub(super) fn chosen(
     state: &State,
     workers: usize,
     question: impl FnOnce() -> Option<Vec<u8>>,
+    ranking: impl Fn() -> Option<usize>,
 ) -> Option<usize> {
     // Among one worker there is nothing to choose.
-    if workers < 2 {
-        return None;
-    }
-    let plugins = on_at(state, PluginHook::Place);
+    let plugins = match workers {
+        0 | 1 => Vec::new(),
+        _ => asked_at(state, PluginHook::Place),
+    };
     if plugins.is_empty() {
-        return None;
+        return ranking();
     }
-    ASKING.with_borrow_mut(|asking| {
+    let asked = ASKING.with_borrow_mut(|asking| {
         let asking = asking.as_mut()?;
         let question = question()?;
-        plugins
-            .into_iter()
-            .find_map(|plugin| asking.place(state, plugin, &question, workers))
-    })
+        Some(asking.chooses(state, &plugins, &question, workers, &ranking))
+    });
+    asked.unwrap_or_else(ranking)
 }
 
 /// What the metrics call an answer.
@@ -364,6 +409,7 @@ impl Asking {
             crate::raft::metrics::plugin_asked(
                 &plugin.name,
                 hook.name(),
+                in_shadow(plugin),
                 outcome,
                 ran.fuel,
                 began.elapsed(),
@@ -372,9 +418,18 @@ impl Asking {
         Ok(ran)
     }
 
-    /// The fuel the change's plugins may still use together.
-    fn left(&self) -> u64 {
-        limits::fuel::CHANGE.saturating_sub(self.fuel)
+    /// What those in the same mode as `plugin` used so far, it among them.
+    fn used(&mut self, plugin: &proto::KeptPlugin) -> &mut Used {
+        match in_shadow(plugin) {
+            true => &mut self.used_in_shadow,
+            false => &mut self.used,
+        }
+    }
+
+    /// The fuel that `plugin` and those in the same mode may still use
+    /// together in this change.
+    fn left(&mut self, plugin: &proto::KeptPlugin) -> u64 {
+        limits::fuel::CHANGE.saturating_sub(self.used(plugin).fuel)
     }
 
     fn seen<'a>(&self, state: &'a State, plugin: &'a proto::KeptPlugin) -> seen::Seen<'a> {
@@ -383,6 +438,42 @@ impl Asking {
             plugin,
             aloud: self.aloud,
         }
+    }
+
+    /// Asks `plugins` one after the other which of `workers` a machine goes
+    /// on, until one chooses that is on: `ranking` does when none has. Notes
+    /// each in shadow that would have chosen another.
+    fn chooses(
+        &mut self,
+        state: &State,
+        plugins: &[&proto::KeptPlugin],
+        question: &[u8],
+        workers: usize,
+        ranking: impl Fn() -> Option<usize>,
+    ) -> Option<usize> {
+        let mut instead = Vec::new();
+        let chosen = plugins.iter().find_map(|plugin| {
+            let at = self.place(state, plugin, question, workers)?;
+            if in_shadow(plugin) {
+                instead.push((*plugin, at));
+                return None;
+            }
+            Some(at)
+        });
+        let chosen = chosen.or_else(ranking)?;
+        for (plugin, at) in instead.into_iter().filter(|(_, at)| *at != chosen) {
+            if self.aloud {
+                tracing::info!(
+                    plugin = plugin.name,
+                    "in shadow: a machine is given the worker {}, and it would have chosen {}",
+                    name_at(question, chosen),
+                    name_at(question, at),
+                );
+            }
+            let otherwise = self.otherwise.entry(plugin.id.clone()).or_default();
+            otherwise.elsewhere = otherwise.elsewhere.saturating_add(1);
+        }
+        Some(chosen)
     }
 
     /// Asks `plugin` which of `workers` a machine goes on, unless the change
@@ -396,9 +487,11 @@ impl Asking {
     ) -> Option<usize> {
         // What is left for the plugins that may refuse the change is not
         // theirs to use: without it none of them is asked, and it is refused.
-        let left = self.left().saturating_sub(limits::fuel::NOT_FOR_PLACE);
+        let left = self
+            .left(plugin)
+            .saturating_sub(limits::fuel::NOT_FOR_PLACE);
         if self.broken.is_some()
-            || self.places >= limits::PLACE_CALLS
+            || self.used(plugin).places >= limits::PLACE_CALLS
             || left < limits::fuel::PLACE
             || self
                 .health(plugin, PluginHook::Place)
@@ -406,7 +499,7 @@ impl Asking {
         {
             return None;
         }
-        self.places += 1;
+        self.used(plugin).places += 1;
         let ran = compiled(state, plugin).and_then(|module| {
             self.counted(plugin, Hook::Place, || {
                 module.place(question, workers, &self.seen(state, plugin))
@@ -419,7 +512,7 @@ impl Asking {
                 return None;
             }
         };
-        self.fuel = self.fuel.saturating_add(ran.fuel);
+        self.uses(plugin, ran.fuel);
         match ran.answer {
             Ok(placed) => {
                 self.answered(plugin, PluginHook::Place);
@@ -433,6 +526,12 @@ impl Asking {
                 None
             }
         }
+    }
+
+    /// Counts the fuel a call of `plugin` used.
+    fn uses(&mut self, plugin: &proto::KeptPlugin, fuel: u64) {
+        let used = self.used(plugin);
+        used.fuel = used.fuel.saturating_add(fuel);
     }
 
     /// How `hook` of `plugin` does: none when it answered the last time and
@@ -491,18 +590,31 @@ impl Asking {
     }
 }
 
-/// The plugins that are on and have `hook`, in the order they are asked in.
-fn on_at(state: &State, hook: PluginHook) -> Vec<&proto::KeptPlugin> {
+/// The plugins that have `hook` and are on or in shadow, in the order they
+/// are asked in.
+fn asked_at(state: &State, hook: PluginHook) -> Vec<&proto::KeptPlugin> {
     let plugins = state.table::<Plugins>();
     if plugins.is_empty() {
         return Vec::new();
     }
     let mut plugins: Vec<&proto::KeptPlugin> = plugins
         .in_order()
-        .filter(|plugin| plugin.mode() == PluginMode::On && has(plugin, hook))
+        .filter(|plugin| plugin.mode() != PluginMode::Off && has(plugin, hook))
         .collect();
     plugins.sort_by_key(|plugin| plugin.order);
     plugins
+}
+
+fn in_shadow(plugin: &proto::KeptPlugin) -> bool {
+    plugin.mode() == PluginMode::Shadow
+}
+
+/// The name of the worker at a position of what a plugin was asked, as this
+/// node's log gives it.
+fn name_at(question: &[u8], at: usize) -> &str {
+    lockstep_types::place::Input::read(question)
+        .and_then(|input| input.workers().nth(at))
+        .map_or("", |worker| worker.name())
 }
 
 fn has(plugin: &proto::KeptPlugin, hook: PluginHook) -> bool {

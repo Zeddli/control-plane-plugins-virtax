@@ -23,7 +23,7 @@ use crate::proto::PluginHook;
 /// Tells the plugins that follow what happens of the change that made `state`
 /// of `before`, which is `about` something when somebody asked for it.
 pub(super) fn tell(asking: &mut Asking, before: &State, about: Option<&About>, state: &mut State) {
-    let plugins = super::on_at(state, PluginHook::Event);
+    let plugins = super::asked_at(state, PluginHook::Event);
     if plugins.is_empty() {
         return;
     }
@@ -125,7 +125,7 @@ impl Asking {
             .is_some_and(|known| known.set_aside);
         let mut wrote = None;
         for part in parts {
-            if aside || self.left() < limits::fuel::EVENT {
+            if aside || self.left(plugin) < limits::fuel::EVENT {
                 self.missed(plugin);
                 return None;
             }
@@ -142,7 +142,7 @@ impl Asking {
                     return None;
                 }
             };
-            self.fuel = self.fuel.saturating_add(ran.fuel);
+            self.uses(plugin, ran.fuel);
             match ran.answer {
                 Ok(()) => wrote = Some(ran.wrote),
                 Err(failure) => {
@@ -164,7 +164,7 @@ impl Asking {
             ..Default::default()
         });
         if self.aloud {
-            crate::raft::metrics::plugin_missed(&plugin.name);
+            crate::raft::metrics::plugin_missed(&plugin.name, super::in_shadow(plugin));
         }
         let missed_since = match known.missed {
             0 => self.by.at,

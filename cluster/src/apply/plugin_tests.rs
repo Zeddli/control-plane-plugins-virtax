@@ -365,14 +365,13 @@ fn what_cannot_be_installed_is_refused_and_leaves_nothing() {
         assert_eq!(lacked(&there), "a new id that nothing has");
         assert!(state == before);
     }
-    let shadow = proto::InstallPlugin {
-        // What a plugin that is asked in the shadow will have.
-        mode: 1,
+    let unknown = proto::InstallPlugin {
+        mode: 3,
         ..installed_by("plg-2", other())
     };
     assert_eq!(
-        lacked(&install(&mut state, shadow)),
-        "a mode a plugin has: on or off"
+        lacked(&install(&mut state, unknown)),
+        "a mode a plugin has: on, shadow or off"
     );
     assert!(state == before);
     for (plugin, why) in [

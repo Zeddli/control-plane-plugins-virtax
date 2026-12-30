@@ -105,7 +105,7 @@ fn a_question_counts_once_for_each_change_that_is_agreed() {
     provider.force_flush().expect("it is told");
     let mut told = told.0.lock().expect("what was told").clone();
     let mut of = |name: &str| {
-        let by = "virtax.plugin.hook=place virtax.plugin.name=near-1";
+        let by = "virtax.plugin.hook=place virtax.plugin.name=near-1 virtax.plugin.shadow=false";
         let told = told.remove(&format!("virtax.plugin.{name}{by}"));
         told.unwrap_or_default()
     };

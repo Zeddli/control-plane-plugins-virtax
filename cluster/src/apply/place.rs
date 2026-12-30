@@ -1018,17 +1018,19 @@ pub fn pick(
         true => holding,
         false => roomy,
     };
-    let chosen = super::plugin::chosen(state, among.len(), || {
+    let question = || {
         let workers: Vec<&proto::Member> = among.iter().map(|(_, member, _)| *member).collect();
         told::question(state, need, &workers, pinned)
-    });
-    let picked = chosen
+    };
+    let ranking = || {
+        among
+            .iter()
+            .enumerate()
+            .min_by(|(_, (a, _, one)), (_, (b, _, other))| before(*one, *other).then(a.cmp(b)))
+            .map(|(at, _)| at)
+    };
+    let picked = super::plugin::chosen(state, among.len(), question, ranking)
         .and_then(|at| among.get(at))
-        .or_else(|| {
-            among
-                .iter()
-                .min_by(|(a, _, one), (b, _, other)| before(*one, *other).then(a.cmp(b)))
-        })
         .and_then(|(_, member, _)| member_name(member).map(String::from));
     picked.ok_or_else(|| {
         if let Some(needs) = by_architecture(state, need) {

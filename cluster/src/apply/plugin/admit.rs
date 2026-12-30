@@ -200,8 +200,8 @@ where
 }
 
 /// Asks the plugins about the change that made `state` of `before` and came
-/// to `outcome`: when one refuses, `before` is put back and `outcome` is its
-/// refusal.
+/// to `outcome`: when one that is on refuses, `before` is put back and
+/// `outcome` is its refusal.
 pub(super) fn judge(
     asking: &mut Asking,
     before: &State,
@@ -209,7 +209,7 @@ pub(super) fn judge(
     state: &mut State,
     outcome: &mut Outcome,
 ) {
-    let plugins = super::on_at(state, PluginHook::Admit);
+    let plugins = super::asked_at(state, PluginHook::Admit);
     let mut allowed = Ok(Vec::new());
     if !plugins.is_empty() {
         let question = about.told(&asking.by, before, state).encode_to_vec();
@@ -238,9 +238,35 @@ pub(super) fn judge(
 
 impl Asking {
     /// Asks `plugin` whether a change may stand, and gives what it wrote to
-    /// its rows: nothing where it failed and its settings let that pass, or
-    /// where this node could not run it, which is no outcome at all.
+    /// its rows. What one in shadow refuses may stand: it is noted, and what
+    /// the plugin wrote meanwhile counts as little as where it is on.
     fn admits(
+        &mut self,
+        state: &State,
+        plugin: &proto::KeptPlugin,
+        question: &[u8],
+    ) -> Result<lockstep_host::Wrote, Refusal> {
+        match self.judges(state, plugin, question) {
+            Err(refusal) if super::in_shadow(plugin) => {
+                if self.aloud {
+                    tracing::info!(
+                        plugin = plugin.name,
+                        "in shadow, so the change stands: {}",
+                        refusal.reason
+                    );
+                }
+                let otherwise = self.otherwise.entry(plugin.id.clone()).or_default();
+                otherwise.refused = Some(refusal.reason);
+                Ok(lockstep_host::Wrote::default())
+            }
+            judged => judged,
+        }
+    }
+
+    /// What `plugin` says of a change, and what it wrote: nothing where it
+    /// failed and its settings let that pass, or where this node could not
+    /// run it, which is no outcome at all.
+    fn judges(
         &mut self,
         state: &State,
         plugin: &proto::KeptPlugin,
@@ -250,7 +276,7 @@ impl Asking {
         if self.broken.is_some() {
             return Ok(nothing);
         }
-        let why = if self.left() < limits::fuel::ADMIT {
+        let why = if self.left(plugin) < limits::fuel::ADMIT {
             // Others used it up, so this is no failure of its own.
             String::from("the change used up what its plugins may use together")
         } else {
@@ -266,7 +292,7 @@ impl Asking {
                     return Ok(nothing);
                 }
             };
-            self.fuel = self.fuel.saturating_add(ran.fuel);
+            self.uses(plugin, ran.fuel);
             match ran.answer {
                 Ok(verdict) => {
                     self.answered(plugin, PluginHook::Admit);

@@ -14,8 +14,9 @@ import "virtax/machine/model.proto";
 enum PluginMode {
   // It is asked nothing.
   PLUGIN_MODE_OFF = 0;
-  reserved 1;
-  reserved "PLUGIN_MODE_SHADOW";
+  // It is asked as one that is on, and what it answers is noted (in_shadow)
+  // and does not count.
+  PLUGIN_MODE_SHADOW = 1;
   PLUGIN_MODE_ON = 2;
 }
 
@@ -102,6 +103,21 @@ message HookHealth {
   uint64 missed_since = 6;
 }
 
+// What a plugin in shadow would have made different.
+message InShadow {
+  // Since when that is noted, in the log's own time: since it was put in
+  // shadow, or had its settings or its module changed there.
+  uint64 since = 1;
+  // The changes that were made and that it would have refused, or that would
+  // have been refused because it failed.
+  uint64 refused = 2;
+  // What the caller of the last of them would have read.
+  string why = 3;
+  // How many times a machine was given another worker than the one it would
+  // have chosen.
+  uint64 elsewhere = 4;
+}
+
 message KeptPlugin {
   // plg_ and the rest of an id.
   string id = 1;
@@ -126,8 +142,10 @@ message KeptPlugin {
   // values together.
   uint32 rows = 12;
   uint64 row_bytes = 13;
-  // When it was last turned on or off, in the log's own time.
+  // When it last came to another mode, in the log's own time.
   uint64 turned = 14;
+  // Of one in shadow, and of no other.
+  InShadow in_shadow = 15;
 }
 
 // A row a plugin keeps, which it alone reads and writes: gone with it.

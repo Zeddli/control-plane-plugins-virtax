@@ -93,12 +93,13 @@ pub mod raft {
 /// time it applies a change, and not when it applies it again to a copy.
 pub mod plugin {
     /// The questions they were asked, by `virtax.plugin.name`,
-    /// `virtax.plugin.hook` and `virtax.outcome` (chosen, no_opinion,
-    /// allowed, refused, failed).
+    /// `virtax.plugin.hook`, `virtax.plugin.shadow` (whether what it answered
+    /// only was noted) and `virtax.outcome` (chosen, no_opinion, allowed,
+    /// refused, failed).
     pub const CALLS: &str = "virtax.plugin.calls";
-    /// The fuel they used, by plugin and hook.
+    /// The fuel they used, by plugin, hook and shadow.
     pub const FUEL: &str = "virtax.plugin.fuel";
-    /// How long each question took, by plugin and hook.
+    /// How long each question took, by plugin, hook and shadow.
     pub const TIME: &str = "virtax.plugin.time";
 }
 

@@ -68,7 +68,7 @@ fn callable(
     if !calls.any(|call| call.name == change.call && call.command == command) {
         return Err(no_such_call(&plugin, &change.call));
     }
-    if plugin.mode() != PluginMode::On {
+    if plugin.mode() == PluginMode::Off {
         return Err(proto::PluginIsOff {
             plugin: plugin.name,
         }

@@ -38,7 +38,7 @@ pub(super) fn runs_one(change: &proto::Change) -> bool {
             | Change::ConfigurePlugin(_)
             | Change::CallPlugin(_),
         ) => true,
-        Some(Change::SetPluginMode(set)) => set.mode() == PluginMode::On,
+        Some(Change::SetPluginMode(set)) => set.mode() != PluginMode::Off,
         _ => false,
     }
 }
@@ -77,7 +77,6 @@ pub fn install(state: &mut State, change: proto::InstallPlugin) -> Applied {
         module: digest.to_vec(),
         manifest: Some(manifest),
         settings,
-        mode: mode.into(),
         order: state
             .table::<Plugins>()
             .in_order()
@@ -88,6 +87,7 @@ pub fn install(state: &mut State, change: proto::InstallPlugin) -> Applied {
         turned: at,
         ..Default::default()
     };
+    put_in(&mut plugin, mode, at);
     named(state, &mut plugin, by)?;
     let told = Init {
         step: Step::Installed.into(),
@@ -122,6 +122,7 @@ pub fn upgrade(state: &mut State, change: proto::UpgradePlugin) -> Applied {
     plugin.manifest = Some(manifest);
     // How the old module did says nothing of this one.
     plugin.health.clear();
+    noted_anew(&mut plugin, by_whom().at);
     let wrote = asked(state, &plugin, &module, told)?;
     keep_module(state, &plugin.module, change.module);
     let answer = done(state, plugin, wrote);
@@ -157,6 +158,7 @@ pub fn configure(state: &mut State, change: proto::ConfigurePlugin) -> Applied {
     });
     plugin.settings.extend(set);
     plugin.settings = settings_of(plugin.settings)?;
+    noted_anew(&mut plugin, by_whom().at);
     if !has(&plugin, PluginHook::Init) {
         return done(state, plugin, Wrote::default());
     }
@@ -174,8 +176,9 @@ pub fn configure(state: &mut State, change: proto::ConfigurePlugin) -> Applied {
     done(state, plugin, wrote)
 }
 
-/// Turns a plugin on or off. One turned on starts with no failure counted, so
-/// that a hook that was set aside is asked again, and is told what it lacks.
+/// Turns a plugin on or off, or puts it in shadow. One that is asked from then
+/// on starts with no failure counted, so that a hook that was set aside is
+/// asked again, and is told what it lacks.
 pub fn set_mode(state: &mut State, change: &proto::SetPluginMode) -> Applied {
     let mut plugin = installed(state, &change.plugin)?;
     let mode = mode_of(change.mode)?;
@@ -183,18 +186,36 @@ pub fn set_mode(state: &mut State, change: &proto::SetPluginMode) -> Applied {
         step: Step::TurnedOn.into(),
         ..lacks(&plugin)
     };
-    if plugin.mode() != mode {
-        plugin.set_mode(mode);
-        plugin.turned = by_whom().at;
-    }
+    put_in(&mut plugin, mode, by_whom().at);
     let wrote = match mode {
         PluginMode::Off => Wrote::default(),
-        PluginMode::On => {
+        PluginMode::Shadow | PluginMode::On => {
             plugin.health.clear();
             asked_anew(state, &plugin, told)?
         }
     };
     done(state, plugin, wrote)
+}
+
+/// Has `plugin` in `mode` from `at` on.
+pub(super) fn put_in(plugin: &mut proto::KeptPlugin, mode: PluginMode, at: u64) {
+    if plugin.mode() != mode {
+        plugin.set_mode(mode);
+        plugin.turned = at;
+    }
+    plugin.in_shadow = (mode == PluginMode::Shadow).then(proto::InShadow::default);
+    noted_anew(plugin, at);
+}
+
+/// Forgets what a plugin in shadow would have made different until `at`: it
+/// was another plugin that would have, or one with other settings.
+fn noted_anew(plugin: &mut proto::KeptPlugin, at: u64) {
+    if let Some(noted) = &mut plugin.in_shadow {
+        *noted = proto::InShadow {
+            since: at,
+            ..Default::default()
+        };
+    }
 }
 
 /// What a plugin is told it lacks: since when it is off, and since when it
@@ -375,7 +396,7 @@ pub(super) fn not_taken(what: &str, why: String) -> Refusal {
 }
 
 fn mode_of(mode: i32) -> Result<PluginMode, Refusal> {
-    PluginMode::try_from(mode).map_err(|_| malformed("a mode a plugin has: on or off"))
+    PluginMode::try_from(mode).map_err(|_| malformed("a mode a plugin has: on, shadow or off"))
 }
 
 /// The settings as they are kept: by key, each key once, and no more of them

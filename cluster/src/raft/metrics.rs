@@ -108,10 +108,12 @@ static PLUGINS: LazyLock<Plugins> = LazyLock::new(|| {
     }
 });
 
-/// A plugin was asked at one of its hooks, which came to `outcome`.
+/// A plugin was asked at one of its hooks, which came to `outcome`: one in
+/// shadow would have had it come to that.
 pub fn plugin_asked(
     plugin: &str,
     hook: &'static str,
+    in_shadow: bool,
     outcome: &'static str,
     fuel: u64,
     took: Duration,
@@ -119,20 +121,22 @@ pub fn plugin_asked(
     let of = [
         KeyValue::new("virtax.plugin.name", plugin.to_owned()),
         KeyValue::new("virtax.plugin.hook", hook),
+        KeyValue::new("virtax.plugin.shadow", in_shadow),
     ];
     PLUGINS.fuel.add(fuel, &of);
     PLUGINS.time.record(took.as_secs_f64(), &of);
-    let [name, hook] = of;
+    let [name, hook, in_shadow] = of;
     let outcome = KeyValue::new("virtax.outcome", outcome);
-    PLUGINS.calls.add(1, &[name, hook, outcome]);
+    PLUGINS.calls.add(1, &[name, hook, in_shadow, outcome]);
 }
 
 /// A plugin that follows what happens was not told of a change, or not to its
 /// end.
-pub fn plugin_missed(plugin: &str) {
+pub fn plugin_missed(plugin: &str, in_shadow: bool) {
     let of = [
         KeyValue::new("virtax.plugin.name", plugin.to_owned()),
         KeyValue::new("virtax.plugin.hook", "event"),
+        KeyValue::new("virtax.plugin.shadow", in_shadow),
         KeyValue::new("virtax.outcome", "missed"),
     ];
     PLUGINS.calls.add(1, &of);

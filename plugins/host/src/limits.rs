@@ -111,7 +111,8 @@ pub mod fuel {
 
     /// All the hooks one change asks, together. A hook is asked only while
     /// what is left covers all it may use, so that no plugin is stopped, and
-    /// blamed, for what another used.
+    /// blamed, for what another used. Those in shadow have as much for
+    /// themselves.
     pub const CHANGE: u64 = 50_000_000;
 
     /// What of [`CHANGE`] `place` leaves: were nothing left for `admit`,
@@ -120,8 +121,9 @@ pub mod fuel {
     pub const NOT_FOR_PLACE: u64 = 2 * ADMIT + EVENT;
 }
 
-/// The calls of `place` one change makes: one change can place many machines
-/// that wait. virtax's own ranking chooses for those past it.
+/// The calls of `place` one change makes, of those that are on and of those in
+/// shadow each: one change can place many machines that wait. virtax's own
+/// ranking chooses for those past it.
 pub const PLACE_CALLS: u32 = 64;
 
 /// After how many failures in a row a plugin is no longer asked at `place` or
