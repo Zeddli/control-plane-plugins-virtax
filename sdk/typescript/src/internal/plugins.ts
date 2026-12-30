@@ -1,10 +1,12 @@
 import type { Described, Matching } from "../common.js";
-import type { HookHealth, Layer, Plugin, PluginCall, PluginHook, PluginRef, PluginRow, Plugins } from "../plugin.js";
+import type { HookHealth, Layer, Plugin, PluginCall, PluginHook, PluginMode, PluginRef, PluginRow, PluginShadow, Plugins } from "../plugin.js";
 import { described, describing, matching, present, ref, time } from "./convert.js";
 import { inward, outward } from "./ids.js";
 import type { Wire } from "./wire.js";
 
 type W = Record<string, any>;
+
+const modes: Record<PluginMode, string> = { on: "MODE_ON", shadow: "MODE_SHADOW", off: "MODE_OFF" };
 
 function named(plugin: PluginRef): W {
   return { plugin: inward("plugin", ref<string>(plugin)) };
@@ -21,6 +23,15 @@ function healthOut(wire: W): HookHealth {
   };
 }
 
+function shadowOut(wire: W): PluginShadow {
+  return {
+    ...(present(wire, "since") ? { since: time(wire["since"]) } : {}),
+    refused: Number(wire["refused"] ?? 0),
+    ...(wire["why"] ? { why: String(wire["why"]) } : {}),
+    elsewhere: Number(wire["elsewhere"] ?? 0),
+  };
+}
+
 function callOut(wire: W): PluginCall {
   return { name: wire["name"] ?? "", command: wire["command"] ?? false, about: wire["about"] ?? "" };
 }
@@ -33,7 +44,7 @@ export function pluginOut(wire: W): Plugin {
     name: given["name"] ?? "",
     id: outward("plugin", wire["id"]),
     layer: wire["layer"] as Layer,
-    enabled: wire["enabled"] ?? false,
+    ...(present(wire, "shadow") ? { mode: "shadow", shadow: shadowOut(wire["shadow"]) } : { mode: wire["enabled"] ? "on" : "off" }),
     config: { ...wire["config"] },
     version: wire["version"] ?? "",
     about: wire["about"] ?? "",
@@ -54,9 +65,9 @@ function rowOut(wire: W): PluginRow {
 export class Plugins$ implements Plugins {
   constructor(private readonly wire: Wire) {}
 
-  async install(options: { module: Uint8Array; config?: Readonly<Record<string, string>>; enabled?: boolean } & Described): Promise<Plugin> {
-    const { module, config = {}, enabled = true } = options;
-    return this.made("Install", { layer: "control", module, config: { ...config }, mode: enabled ? "MODE_ON" : "MODE_OFF", ...describing(options) });
+  async install(options: { module: Uint8Array; config?: Readonly<Record<string, string>>; mode?: PluginMode } & Described): Promise<Plugin> {
+    const { module, config = {}, mode = "on" } = options;
+    return this.made("Install", { layer: "control", module, config: { ...config }, mode: modes[mode], ...describing(options) });
   }
 
   get(plugin: PluginRef): Promise<Plugin> {
@@ -81,6 +92,10 @@ export class Plugins$ implements Plugins {
 
   enable(plugin: PluginRef): Promise<Plugin> {
     return this.made("Enable", named(plugin));
+  }
+
+  shadow(plugin: PluginRef): Promise<Plugin> {
+    return this.made("Shadow", named(plugin));
   }
 
   disable(plugin: PluginRef): Promise<Plugin> {

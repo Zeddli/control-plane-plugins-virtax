@@ -35,7 +35,7 @@ const quota: Plugin = {
   labels: { of: "ops" },
   tags: ["limits"],
   layer: "control",
-  enabled: true,
+  mode: "on",
   config: { "team.blue.machines": "10" },
   version: "0.1.0",
   about: "Refuses what is over a team's limits.",
@@ -56,7 +56,7 @@ const quota: Plugin = {
 const bare = { id: "plg_2", layer: "control", described: { name: "near" }, installed: at("2026-12-29T08:00:00Z") };
 
 const answers: Handlers = {
-  ...Object.fromEntries(["Install", "Get", "Update", "Upgrade", "Configure", "Enable", "Disable"].map((call) => [`Plugin.${call}`, () => seen])),
+  ...Object.fromEntries(["Install", "Get", "Update", "Upgrade", "Configure", "Enable", "Shadow", "Disable"].map((call) => [`Plugin.${call}`, () => seen])),
   "Plugin.List": () => ({ plugins: [seen, bare] }),
   "Plugin.Remove": () => ({ removed: "plg_1" }),
   "Plugin.Call": () => ({
@@ -91,7 +91,7 @@ test("a plugin reads as the cluster has it, and what it does not have is not the
     id: "plg_2",
     name: "near",
     layer: "control",
-    enabled: false,
+    mode: "off",
     config: {},
     version: "",
     about: "",
@@ -116,7 +116,7 @@ test("a module is installed as it is, on unless it is to be off, under its own n
   expect(Buffer.from(plain["module"] as Uint8Array).equals(module)).toBe(true);
   expect((plain["described"] as Record<string, unknown>)["name"]).toBeUndefined();
 
-  await client.plugin.install({ module, config: { "team.blue.machines": "10" }, enabled: false, name: "limits", labels: { of: "ops" }, tags: ["a", "b"] });
+  await client.plugin.install({ module, config: { "team.blue.machines": "10" }, mode: "off", name: "limits", labels: { of: "ops" }, tags: ["a", "b"] });
   expect(asked()[1]).toMatchObject({
     mode: "MODE_OFF",
     config: { "team.blue.machines": "10" },
@@ -132,6 +132,7 @@ test("a plugin is meant by itself, by its id and by its name, in every call abou
     ["Configure", (plugin) => client.plugin.configure(plugin, { set: { a: "1" }, unset: ["b", "c"] }), { config: { a: "1" }, unset: ["b", "c"] }],
     ["Upgrade", (plugin) => client.plugin.upgrade(plugin, module), { module: Buffer.from(module) }],
     ["Enable", (plugin) => client.plugin.enable(plugin), {}],
+    ["Shadow", (plugin) => client.plugin.shadow(plugin), {}],
     ["Disable", (plugin) => client.plugin.disable(plugin), {}],
     ["Remove", (plugin) => client.plugin.remove(plugin), {}],
     ["Call", (plugin) => client.plugin.call(plugin, "usage"), { call: "usage", args: [] }],
@@ -146,6 +147,28 @@ test("a plugin is meant by itself, by its id and by its name, in every call abou
       else if (name !== "Call") expect(answer).toEqual(quota);
     }
   }
+});
+
+test("a plugin in shadow says what it would have made different, and since when", async () => {
+  const why = "the plugin quota refused it: team blue would have 12 machines, and may have 10";
+  const { enabled: _, ...off } = seen;
+  const noted = [
+    { since: at("2026-12-30T13:00:00Z"), refused: 2 ** 33, why, elsewhere: 5 },
+    { since: at("2026-12-30T13:00:00Z") },
+  ];
+  await client.close();
+  await cluster.close();
+  cluster = await control({ handlers: { ...answers, "Plugin.Install": () => ({ ...off, shadow: noted[0] }), "Plugin.Shadow": () => ({ ...off, shadow: noted[1] }) } });
+  client = await connect({ endpoint: "api.virtax.example", apiKey: "key-1" });
+
+  const { mode: _on, ...same } = quota;
+  const tried = await client.plugin.install({ module: new Uint8Array([0]), mode: "shadow" });
+  expect(asked()[1]).toMatchObject({ mode: "MODE_SHADOW" });
+  expect(tried).toEqual({ ...same, mode: "shadow", shadow: { since: new Date("2026-12-30T13:00:00Z"), refused: 2 ** 33, why, elsewhere: 5 } });
+  const anew = await client.plugin.shadow("quota");
+  expect(anew.shadow).toEqual({ since: new Date("2026-12-30T13:00:00Z"), refused: 0, elsewhere: 0 });
+  expect("why" in anew.shadow!).toBe(false);
+  expect("shadow" in (await client.plugin.enable("quota"))).toBe(false);
 });
 
 test("only what is given of the settings is changed, and a list is narrowed by what describes a plugin", async () => {

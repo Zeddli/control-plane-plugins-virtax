@@ -4,8 +4,8 @@ import { limitTeams, machinesFor, usage } from "../examples/plugins.js";
 import { api, describeFailure, reach, shown } from "./reach.js";
 
 // The plugin quota through this SDK, on a real cluster: a limit, more machines asked for at once than it lets stand, a
-// higher limit, and the plugin off, on and gone. The machines go at the end. Until then no machine without a team can
-// be made on the cluster, which is the plugin's to refuse, too.
+// higher limit, and the plugin in shadow, off, on and gone. The machines go at the end. Until then no machine without
+// a team can be made on the cluster, which is the plugin's to refuse, too.
 const [module, copied] = process.argv.slice(2);
 if (module === undefined) {
   console.error("usage: try/plugins QUOTA.wasm [DISK]\n  DISK  is copied for each machine, in place of an image from a registry");
@@ -34,7 +34,7 @@ const quota = readFileSync(module);
 const had = await client.plugin.list({ name: "quota" });
 try {
   const plugin = await limitTeams(client, quota, { [team]: 3 });
-  holds(`plugin.install: ${plugin.name} ${plugin.version}, asked at ${plugin.hooks.join(", ")}`, plugin.enabled && plugin.config[`team.${team}.machines`] === "3");
+  holds(`plugin.install: ${plugin.name} ${plugin.version}, asked at ${plugin.hooks.join(", ")}`, plugin.mode === "on" && plugin.config[`team.${team}.machines`] === "3");
 
   const first = await ask(10);
   holds(`10 machines asked for at once, with a limit of 3: ${first.got} made, ${first.refused.length} refused`, first.got === 3 && first.refused.length === 7);
@@ -47,12 +47,22 @@ try {
   const second = await ask(2);
   holds(`plugin.configure, to 4: 1 of 2 more is made, and ${second.refused.length} refused`, second.got === 1 && second.refused.length === 1);
 
-  await client.plugin.disable("quota");
+  await client.plugin.shadow("quota");
   const third = await ask(1);
-  holds("plugin.disable: one more is made", third.got === 1);
-  const again = await client.plugin.enable("quota");
+  // Another control node than the one that made the machine may answer this, and hear of it a moment later.
+  let noted = (await client.plugin.get("quota")).shadow;
+  for (let tries = 0; tries < 50 && noted?.refused === 0; tries += 1) {
+    await new Promise((later) => setTimeout(later, 100));
+    noted = (await client.plugin.get("quota")).shadow;
+  }
+  holds(`plugin.shadow: one more is made, and it notes ${JSON.stringify(noted?.why)}`, third.got === 1 && noted?.refused === 1);
+
+  await client.plugin.disable("quota");
   const fourth = await ask(1);
-  holds("plugin.enable: the next one is refused", again.enabled && fourth.got === 0);
+  holds("plugin.disable: one more is made", fourth.got === 1);
+  const again = await client.plugin.enable("quota");
+  const fifth = await ask(1);
+  holds("plugin.enable: the next one is refused", again.mode === "on" && fifth.got === 0);
 
   const missing = await client.plugin.call("quota", "nothing").catch(describeFailure);
   holds(`a call it does not have: ${String(missing)}`, String(missing).includes("no-such-plugin-call"));
