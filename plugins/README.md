@@ -142,6 +142,36 @@ cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_
 cargo test -p virtax-control --test plugins --test plugins_crash
 ```
 
+## What it costs
+
+Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. Both tables are of [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52755557636) on one of GitHub's computers with an AMD EPYC 9V74. All 1,000 machines are one team's, so `quota` and `meter` have the most to count.
+
+What one node does for each of these machines, which start from one point. Every node does it:
+
+| | Half take | The slowest 1 % from |
+| --- | --- | --- |
+| No plugin | 274 µs | 587 µs |
+| `near` | 307 µs | 597 µs |
+| `quota` | 343 µs | 639 µs |
+| `meter` | 349 µs | 654 µs |
+| All three | 431 µs | 723 µs |
+
+What 16 clients see that make machines at once, through three control nodes on that one computer. These share no memory, so `near` looks at every worker and leaves the choice to virtax:
+
+| | Machines a second: the middle of 15 rounds (slowest to fastest) | Half take | The slowest 1 % from |
+| --- | --- | --- | --- |
+| No plugin | 1,417 (429 to 1,464) | 10.7 ms | 41.3 ms |
+| `near` | 1,217 (704 to 1,256) | 12.3 ms | 96.4 ms |
+| `quota` | 1,195 (420 to 1,286) | 12.6 ms | 42.5 ms |
+| `meter` | 1,161 (1,125 to 1,203) | 12.8 ms | 21.8 ms |
+| All three | 997 (424 to 1,054) | 15.0 ms | 63.6 ms |
+
+- The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use that computer as well, which is why the rounds differ so much.
+- Every call gets a new memory, which the node clears first. So a plugin should ask for no more than it needs: its `build.rs` says how much.
+- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.25.
+
+[`cost.yml`](../.github/workflows/cost.yml) measures it at every push.
+
 ## Writing one
 
 This is a whole plugin, 27 KB once it is built:
