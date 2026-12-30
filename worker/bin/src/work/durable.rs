@@ -43,14 +43,18 @@ impl Steps for Disk {
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        // Its owner's alone: what the worker keeps is of its machines.
-        std::fs::OpenOptions::new()
+        use std::os::unix::fs::PermissionsExt;
+        // Its owner's alone: what the worker keeps is of its machines. The
+        // mode is set through the descriptor before the first byte, as a
+        // file there already (a `.new` left behind) keeps its own at open.
+        let mut opened = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(path)?
-            .write_all(bytes)
+            .open(path)?;
+        opened.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        opened.write_all(bytes)
     }
 
     fn sync(&self, path: &Path) -> std::io::Result<()> {
@@ -929,6 +933,23 @@ mod tests {
         let path = directory.path().join("held.json");
         std::fs::write(&path, b"[]").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        replace(&Disk, &path, b"{}", Keeping::Synced).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    }
+
+    /// A `.new` left beside the file, of any mode (one a worker stopped
+    /// between its write and its rename left, or one from before), is
+    /// written as its owner's alone, and so is the file it becomes.
+    #[test]
+    fn a_file_kept_on_disk_over_a_new_one_left_behind_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("held.json");
+        let left = directory.path().join("held.json.new");
+        std::fs::write(&left, b"[1]").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
         replace(&Disk, &path, b"{}", Keeping::Synced).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o600);

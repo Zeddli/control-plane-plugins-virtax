@@ -228,13 +228,17 @@ impl Processes for Program {
 
     fn spawn(&self, socket: &Path) -> anyhow::Result<()> {
         let log = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let log = std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .mode(0o600)
-                .open(log_of(socket))?
+                .open(log_of(socket))?;
+            // One left there keeps its mode at open: set through the
+            // descriptor before the vmm writes a byte to it.
+            log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            log
         };
         let mut command = tokio::process::Command::new(&self.program);
         command
@@ -782,6 +786,30 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let vmms = tempfile::tempdir().expect("a directory");
         let socket = vmms.path().join("vmm.logged.sock");
+        let program = Program {
+            program: PathBuf::from("/bin/true"),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
+        };
+        program.spawn(&socket).expect("started");
+        let mode = std::fs::metadata(log_of(&socket))
+            .expect("its log")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600);
+    }
+
+    /// A log left at the vmm's name by one before, of any mode, is its
+    /// owner's alone once this worker starts a vmm there.
+    #[tokio::test]
+    async fn a_log_left_where_this_worker_starts_a_vmm_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.again.sock");
+        std::fs::write(log_of(&socket), b"what one before said").expect("a log left");
+        std::fs::set_permissions(log_of(&socket), std::fs::Permissions::from_mode(0o644))
+            .expect("0644");
         let program = Program {
             program: PathBuf::from("/bin/true"),
             blocks: PathBuf::from("/nonexistent/blocks"),

@@ -517,8 +517,10 @@ pub fn made_private(file: &Path) -> Private {
         if unsafe { libc::fchown(opened.as_raw_fd(), worker, group) } != 0 {
             let error = std::io::Error::last_os_error();
             return not(
-                Some(mode),
-                format!("its owner cannot be set to the worker's: {error}"),
+                Some(0o600),
+                format!(
+                    "its owner cannot be set to the worker's (its mode was {mode:04o}, and is 0600 now): {error}"
+                ),
             );
         }
     }
