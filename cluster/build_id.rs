@@ -8,18 +8,22 @@ use sha2::{Digest, Sha256};
 
 /// The directories, under the repository, whose files decide how a change is
 /// applied: the cluster's sources and protocol, the crate that generates the
-/// protocol's types, and the machine's protocol and the crate that generates
-/// its types, which the cluster's state holds.
+/// protocol's types, the machine's protocol and the crate that generates its
+/// types, which the cluster's state holds, and what runs the plugins a change
+/// asks: their engine, with what it lets them use, and what goes between the
+/// two.
 pub const SOURCES: &[&str] = &[
     "cluster/src",
     "cluster/proto",
     "cluster/protocol/src",
     "machine/src",
     "machine/proto",
+    "plugins/host/src",
+    "plugins/types/src",
 ];
 
 /// The files counted by name: the build scripts that make or shape what the
-/// sources build into, this file, and the manifests of the three crates,
+/// sources build into, this file, and the manifests of the five crates,
 /// where their edition and their dependencies' features are set.
 pub const NAMED: &[&str] = &[
     "cluster/build.rs",
@@ -29,6 +33,8 @@ pub const NAMED: &[&str] = &[
     "cluster/Cargo.toml",
     "cluster/protocol/Cargo.toml",
     "machine/Cargo.toml",
+    "plugins/host/Cargo.toml",
+    "plugins/types/Cargo.toml",
 ];
 
 /// The names of the files under [`SOURCES`] that are not built, and so are

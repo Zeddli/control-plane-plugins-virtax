@@ -66,7 +66,7 @@ jobs:
           if [ "$MATRIX_PART" != tools ]; then
             not+=(':(exclude,glob)**/tests/**' ':(exclude,glob)**/examples/**')
           fi
-          { git ls-files -s -- "${not[@]}"; git ls-files -s -- cluster/src machine/src; } |
+          { git ls-files -s -- "${not[@]}"; git ls-files -s -- {cluster,machine,plugins/host,plugins/types}/src; } |
             sha256sum | sed 's/ .*//; s/^/are=/' >>"$GITHUB_OUTPUT"
         env:
           MATRIX_PART: ${{ matrix.part }}

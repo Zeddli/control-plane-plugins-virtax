@@ -37,6 +37,24 @@ fn the_build_id_is_the_one_counted_from_the_repositorys_sources() {
     );
 }
 
+/// What a plugin answers decides what a change comes to, so nodes that run
+/// plugins differently are not of one build.
+#[test]
+fn what_runs_the_plugins_is_counted() {
+    let files = counted(&repository(), SOURCES, NAMED)
+        .expect("counted")
+        .files;
+    for one in [
+        "plugins/host/src/engine.rs",
+        "plugins/host/src/limits.rs",
+        "plugins/host/Cargo.toml",
+        "plugins/types/src/ask.rs",
+        "plugins/types/Cargo.toml",
+    ] {
+        assert!(files.contains(&PathBuf::from(one)), "{one} is not");
+    }
+}
+
 /// A tree of one source of each kind and a script, under a directory.
 fn tree() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a directory");
@@ -233,6 +251,10 @@ fn a_file_of_another_kind_under_the_sources_is_refused_in_words() {
 /// - `apply-held` adds a wait before a node applies an entry, while a test
 ///   holds it (`apply_held::hold`): the entry applied, and what it writes,
 ///   are the same, only later;
+/// - `planted-faults`, which is `planted` in the plugins' engine, lets a test
+///   break what keeps nodes the same, to see that it is noticed: all of it
+///   holds until a test plants a fault (`planted::plant`), which nothing else
+///   does;
 /// - `counted` and `telemetry` also swap an implementation, under
 ///   `cfg(not(..))`: counting reads and writes for the tests that hold them
 ///   against a no-op, tracing against none; neither changes what is
@@ -248,6 +270,8 @@ fn the_sources_name_only_features_that_do_not_change_how_a_change_is_applied() {
         "keeper-rig",
         "rules-at",
         "apply-held",
+        "planted-faults",
+        "planted",
         "counted",
         "telemetry",
     ];
