@@ -10,11 +10,11 @@ afterEach(async () => {
   for (const server of open.splice(0)) await server.close();
 });
 
-test("the client has no plugins, since the control API has none", async () => {
+test("the client has no plugins: vx and the Rust client have them", async () => {
   open.push(await fake({}));
   const client = await connect({ endpoint: "api.virtax.example" });
   clients.push(client);
-  // @ts-expect-error the control API has no plugins
+  // @ts-expect-error the client has no plugins
   expect(client.plugin).toBeUndefined();
   // @ts-expect-error nor ids of plugins
   expect(id.plugin).toBeUndefined();
