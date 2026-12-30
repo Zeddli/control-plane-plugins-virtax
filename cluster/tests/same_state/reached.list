@@ -17,11 +17,14 @@ virtax.cluster.Applies
 virtax.cluster.ApprovePairing
 virtax.cluster.ApprovedPairing
 virtax.cluster.Arriving
+virtax.cluster.Asked
 virtax.cluster.AuthorizeSshKey
 virtax.cluster.BeginSignIn
 virtax.cluster.BringBack
 virtax.cluster.Built
+virtax.cluster.CallPlugin
 virtax.cluster.CalledOff
+virtax.cluster.Caller
 virtax.cluster.Capacity
 virtax.cluster.CaptureMachine
 virtax.cluster.CapturedDisk
@@ -134,9 +137,11 @@ virtax.cluster.Placed.LabelsEntry
 virtax.cluster.Places
 virtax.cluster.PlugDevice
 virtax.cluster.PluginManifest
+virtax.cluster.PluginManifest.Call
 virtax.cluster.PluginManifest.Setting
 virtax.cluster.PluginRow
 virtax.cluster.PluginSetting
+virtax.cluster.PluginValue
 virtax.cluster.PointGateway
 virtax.cluster.PointHost
 virtax.cluster.PointPort
