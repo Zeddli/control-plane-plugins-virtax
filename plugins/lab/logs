@@ -19,7 +19,7 @@ cp "$LAB"/*.json "$LAB/cluster.toml" "$out/" 2>/dev/null
 done <"$LAB/nodes"
 
 [ -n "${FAILED:-}" ] || exit 0
-for step in up near quota meter; do
+for step in up meter near quota stock; do
     [ ! -f "$out/$step" ] || plain "$out/$step" | annotate "the end of $step"
 done
 for journal in "$out"/*.journal; do

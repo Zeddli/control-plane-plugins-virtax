@@ -211,6 +211,12 @@ jobs:
         timeout-minutes: 12
         run: script -qefc plugins/lab/quota -O said/quota -T said/quota.timing
 
+      # The last one, as it takes a control node's program away for a while.
+      - name: stock
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        timeout-minutes: 12
+        run: script -qefc plugins/lab/stock -O said/stock -T said/stock.timing
+
       - name: Keep what the nodes say
         if: ${{ !cancelled() && steps.processor.outputs.fits }}
         env:
@@ -236,10 +242,11 @@ jobs:
           pattern: demos-*
           path: demos
       - run: |
-          tries=0 held=0
+          tries=0 held=0 stock=0
           while read -r up; do
             tries=$((tries + 1)) try=$(dirname "$up")
             if [ "$(cat "$try"/{near,quota,meter}.json | grep -c '"holds": true')" = 3 ]; then held=$((held + 1)); fi
+            if grep -q '"holds": true' "$try/stock.json"; then stock=$((stock + 1)); fi
           done < <(find demos -name up)
-          said="$tries of 8 runners had a processor that fits, and on $held of them all three demos held"
-          if [ "$held" -gt 0 ]; then echo "::notice title=shown::$said"; else echo "::error title=shown::$said"; exit 1; fi
+          said="$tries of 8 runners had a processor that fits; on $held of them all three demos held, and on $stock a stock node was refused"
+          if [ "$held" -gt 0 ] && [ "$stock" -gt 0 ]; then echo "::notice title=shown::$said"; else echo "::error title=shown::$said"; exit 1; fi

@@ -62,9 +62,10 @@ def inside(machine, *command):
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def ssh(node, command, **more):
+def ssh(node, command, input=b""):
+    """What a command prints that is run on a node, with that at its input."""
     call = [LAB / "bin/ssh", NODES[node], command]
-    return subprocess.run(call, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=120, **more).stdout
+    return subprocess.run(call, input=input, capture_output=True, check=True, timeout=120).stdout
 
 
 def at_once(things, do):

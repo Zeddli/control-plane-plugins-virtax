@@ -9,7 +9,8 @@
 #   PROGRAMS   a folder with this build's virtax-control, virtax-worker,
 #              virtax-ingress, vx and metered
 #   OUT        gets releases/0.1.25-lockstep, to be served over HTTP, and bin:
-#              vx, metered and virtax-install, which is virtax's own
+#              vx, metered and, of virtax's own, virtax-install and the control
+#              program, as virtax-control-stock
 set -euo pipefail
 
 programs=${1:?usage: plugins/lab/release PROGRAMS OUT}
@@ -44,6 +45,7 @@ install -m 0755 "$scratch/$installer" "$out/bin/virtax-install"
 install -m 0755 "$programs/vx" "$programs/metered" "$out/bin/"
 
 tar -xzf "$scratch/$server" -C "$scratch/server"
+install -m 0755 "$scratch/server/bin/virtax-control" "$out/bin/virtax-control-stock"
 for program in virtax-control virtax-worker virtax-ingress; do
     [ -f "$scratch/server/bin/$program" ]
     install -m 0755 "$programs/$program" "$scratch/server/bin/$program"

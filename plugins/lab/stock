@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""stock: virtax's own 0.1.25, which knows nothing of plugins, meets a cluster
+that has them. First somebody runs virtax's installer to put 0.1.25 on this
+cluster: it has to refuse, and to say why. Then one of the three control nodes
+is given the program of 0.1.25 by hand. That program could not apply the log as
+the others do: it has to leave the node's state alone and say so, while the
+others go on. With this build back the node has to catch up.
+
+usage: LAB=... plugins/lab/stock
+"""
+
+import os
+import re
+import subprocess
+
+from lab import CONTROLS, IDLE, LAB, SMALL, Refused, clear, disks, ends, install, leader, machines, plugins, say, ssh, until, vx
+
+PROGRAM = "/usr/local/bin/virtax-control"
+# Of a state with plugins in it, or of the rules, whichever it comes to first.
+SAYS = re.compile(
+    r"the store keeps plugin\w+ row by row, which this build does not[^\"\n]*|"
+    r"the cluster applies changes by rules \d+, and this node's build applies rules [^\"\n]*"
+)
+
+
+def installed():
+    """How virtax's own installer ends when it is to put its own 0.1.25 on
+    this cluster, and what it says is wrong."""
+    cluster = (LAB / "cluster.toml").read_text()
+    asked = re.sub(r"\[release\]\n(.+\n)+", '[release]\nversion = "0.1.25"\n', cluster, count=1)
+    (LAB / "stock.toml").write_text(asked)
+    call = [LAB / "bin/virtax-install", "up", LAB / "stock.toml"]
+    path = f"{LAB / 'bin'}:{os.environ['PATH']}"
+    done = subprocess.run(
+        call, env={**os.environ, "PATH": path}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300
+    )
+    said = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout + done.stderr)
+    return done.returncode, said[max(said.rfind("error:"), 0) :].strip()
+
+
+def runs(node, program):
+    """Puts a program in the place of the control node's, and starts it."""
+    ssh(
+        node,
+        f"sudo systemctl stop virtax-control; sudo tee {PROGRAM}.next >/dev/null && "
+        f"sudo chmod 755 {PROGRAM}.next && sudo mv {PROGRAM}.next {PROGRAM} && "
+        "sudo systemctl reset-failed virtax-control; sudo systemctl start virtax-control",
+        input=program,
+    )
+
+
+def refusal(node, since):
+    """Why the node cannot follow the others, if it has said so since then."""
+    journal = ssh(node, f"sudo journalctl -a -u virtax-control --since @{since} --no-pager -o cat").decode()
+    return SAYS.search(re.sub(r"\x1b\[[0-9;]*m", "", journal))
+
+
+def has(node, machine):
+    try:
+        return any(one["id"] == machine for one in machines(at=node))
+    except Refused:
+        return False
+
+
+clear()
+if "quota" not in plugins():
+    install("quota")
+
+say("virtax's own installer is to put its own 0.1.25 on this cluster. It says:")
+code, installer = installed()
+say(*(f"  {line}" for line in installer.splitlines()), f"  and ends with {code}.", "")
+
+[disk] = disks(1)
+# One that does not lead, so that nothing else changes.
+node = next(name for name in CONTROLS if name != until("a node leads", leader))
+others = [name for name in CONTROLS if name != node]
+ours = ssh(node, f"cat {PROGRAM}")
+since = int(ssh(node, "date +%s"))
+say(f"{node} is given the program of virtax's own 0.1.25 by hand. It says:")
+try:
+    runs(node, (LAB / "bin/virtax-control-stock").read_bytes())
+    said = until(f"{node} says that it cannot follow", lambda: refusal(node, since))
+    say(f"  {said.group(0)}", "")
+    made = vx("machine", "create", disk, "--label", "team=blue", *SMALL, *IDLE, at=others[0])["id"]
+    until("the others have a new machine", lambda: all(has(name, made) for name in others))
+    without = not has(node, made)
+    say(f"  {' and '.join(others)} go on, and have a new machine. {node} {'does not' if without else 'has it, too'}.")
+finally:
+    runs(node, ours)
+until(f"{node} has caught up", lambda: has(node, made))
+say(f"  With this build again, {node} has it as well.")
+clear()
+known = re.search(r"applies: rules (\d+ to \d+)\s+agreed: rules (\d+)", installer)
+applies, agreed = known.groups() if known else ("?", "?")
+ends(
+    "stock",
+    without and code != 0 and known,
+    f"virtax's own 0.1.25 applies rules {applies}, and this cluster has agreed on {agreed}. Its installer refuses to "
+    "put it here; given to a control node by hand, it refuses to open the node's state and says why, while the others "
+    "go on; and with this build back that node catches up",
+    f"```\n{installer}\n```\n\n> {said.group(0)}",
+)
