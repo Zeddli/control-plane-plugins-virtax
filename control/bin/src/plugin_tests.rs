@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use lockstep_built::{METER, NEAR, QUOTA};
 use serde_json::json;
 use virtax_cluster::proto::{
-    HookHealth, NoSuchPluginCall, PluginFailure, PluginIsOff, PluginNotTaken, PluginRefused,
+    HookHealth, InShadow, NoSuchPluginCall, PluginFailure, PluginIsOff, PluginNotTaken,
+    PluginRefused,
 };
 use virtax_machine::proto::Matching;
 
@@ -157,11 +158,11 @@ async fn what_the_cluster_or_the_plugin_would_refuse_never_reaches_the_log() {
         detail_name(&refused(elsewhere).await).as_deref(),
         Some("virtax.control.plugin.NoSuchLayer")
     );
-    let shadow = InstallRequest {
-        mode: 1,
+    let unknown = InstallRequest {
+        mode: 3,
         ..install(NEAR, &[])
     };
-    refused(shadow).await;
+    refused(unknown).await;
     refused(InstallRequest::default()).await;
 
     let change = |plugin| {
@@ -263,6 +264,41 @@ async fn plugins_are_listed_in_the_order_they_are_asked_in() {
         ..Default::default()
     };
     assert_eq!(of(Some(odd)), ["five", "three", "one"]);
+}
+
+#[tokio::test]
+async fn a_plugin_in_shadow_is_shown_with_what_it_would_have_done() {
+    let node = Lagging::level(cluster());
+    let request = InstallRequest {
+        mode: Mode::Shadow.into(),
+        ..install(QUOTA, &[])
+    };
+    let quota = has(&node, request).await;
+    // Whoever knows no shadow reads that it counts for nothing.
+    assert!(!quota.enabled);
+    let noted = quota.shadow.expect("it is in shadow");
+    assert_eq!((noted.refused, noted.elsewhere), (0, 0));
+    assert_eq!(noted.why, "");
+    let on: KeptPlugin = changed(&node, &[], "quota", |plugin| turned(plugin, PluginMode::On))
+        .await
+        .expect("the cluster takes it");
+    assert_eq!((seen(&on).enabled, seen(&on).shadow), (true, None));
+
+    let kept = KeptPlugin {
+        mode: PluginMode::Shadow.into(),
+        in_shadow: Some(InShadow {
+            since: 1_798_500_000_250,
+            refused: 2,
+            why: String::from("team blue would have 5 machines, and may have 3"),
+            elsewhere: 7,
+        }),
+        ..Default::default()
+    };
+    let noted = seen(&kept).shadow.expect("it is in shadow");
+    let since = noted.since.expect("the log says when");
+    assert_eq!((since.seconds, since.nanos), (1_798_500_000, 250_000_000));
+    assert_eq!((noted.refused, noted.elsewhere), (2, 7));
+    assert_eq!(noted.why, "team blue would have 5 machines, and may have 3");
 }
 
 #[test]
