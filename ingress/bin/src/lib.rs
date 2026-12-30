@@ -12,6 +12,7 @@ pub mod single_node;
 pub mod state;
 
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,6 +32,8 @@ pub const UNANSWERED: &str = "/var/lib/virtax/ingress/unanswered.nft";
 
 pub struct Flags {
     pub config: PathBuf,
+    /// The log position from which every plugin is off, when there is one.
+    pub plugins_off_from: Option<NonZeroU64>,
     pub state: Option<PathBuf>,
     pub fake_init: Option<PathBuf>,
     pub edge: Vec<String>,
@@ -42,10 +45,11 @@ pub struct Flags {
 
 pub async fn run(flags: Flags) -> anyhow::Result<()> {
     let Configuration {
-        cluster: virtax_cluster::Configuration { common, own },
+        cluster: virtax_cluster::Configuration { mut common, own },
         ingress,
         ranges,
     } = Configuration::load(&flags.config)?;
+    common.plugins_off_from = flags.plugins_off_from;
     let this = own.at.to_string();
     let node = Node::Learner(Learner::Ingress(Ingress {
         name: own.name.clone(),

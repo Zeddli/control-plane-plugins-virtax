@@ -1,3 +1,4 @@
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -74,6 +75,12 @@ struct SingleNodeFlags {
 struct NodeFlags {
     #[arg(long, required = true)]
     config: Option<PathBuf>,
+    /// Have every plugin off from this log position on. For when one change
+    /// that asks a plugin stops every node, and each says so with this
+    /// position: all nodes are then started with it, and go on without
+    /// plugins, which can be turned on again one by one.
+    #[arg(long, value_name = "POSITION")]
+    plugins_off_from: Option<NonZeroU64>,
     #[arg(long)]
     state: Option<PathBuf>,
     #[arg(long)]
@@ -151,6 +158,7 @@ async fn main() -> ExitCode {
     }
     let NodeFlags {
         config,
+        plugins_off_from,
         state,
         fake_init,
         edge,
@@ -188,6 +196,7 @@ async fn main() -> ExitCode {
     };
     let ran = virtax_ingress::run(virtax_ingress::Flags {
         config,
+        plugins_off_from,
         state,
         fake_init,
         edge,

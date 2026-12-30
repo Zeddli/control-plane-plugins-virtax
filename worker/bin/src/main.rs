@@ -37,6 +37,7 @@ mod waiting;
 mod work;
 
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -136,6 +137,12 @@ struct TypeFlags {
 struct NodeFlags {
     #[arg(long, required = true)]
     config: Option<PathBuf>,
+    /// Have every plugin off from this log position on. For when one change
+    /// that asks a plugin stops every node, and each says so with this
+    /// position: all nodes are then started with it, and go on without
+    /// plugins, which can be turned on again one by one.
+    #[arg(long, value_name = "POSITION")]
+    plugins_off_from: Option<NonZeroU64>,
     #[arg(long, default_value = virtax_storage::LINK)]
     link: PathBuf,
     #[arg(long, default_value = VMMS)]
@@ -879,7 +886,8 @@ async fn run(flags: NodeFlags) -> ExitCode {
         Ok(endpoint) => endpoint,
         Err(error) => return refused(error),
     };
-    let Configuration { common, own } = configuration;
+    let Configuration { mut common, own } = configuration;
+    common.plugins_off_from = flags.plugins_off_from;
     if let Err(error) = virtax_host_module::known_abi() {
         return refused(error);
     }
