@@ -6,8 +6,8 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use lockstep_types::{
-    Disk, Kind, Label, Level, Machine, Network, Point, Query, Read, Row, Rows, Scan, Total,
-    WorkerNode,
+    Disk, Kind, Label, LabelTotal, Level, Machine, Network, Point, Query, Read, Row, Rows, Scan,
+    Total, WorkerNode,
 };
 
 /// The cluster a hook is asked in. It is asked in the middle of a change, so
@@ -31,6 +31,13 @@ impl Cluster {
     #[must_use]
     pub fn total(&self, key: &str, value: &str) -> Total {
         self.read_total(key, value)
+    }
+
+    /// What [`total`](Self::total) says of each value of the label `key` that
+    /// such a machine has, in the order of the values. It costs by how many
+    /// values there are, and not by the machines. `place` may not ask for it.
+    pub fn totals(&self, key: &str) -> impl Iterator<Item = LabelTotal> + '_ {
+        Things::of(self, Kind::LabelTotal).labelled(key, "")
     }
 
     /// The machine `id`.
@@ -110,6 +117,7 @@ impl Cluster {
     pub fn rows(&self, prefix: impl AsRef<[u8]>) -> impl Iterator<Item = Row> + '_ {
         let mut scan = Scan {
             prefix: prefix.as_ref().to_vec(),
+            most: FIRST,
             ..Scan::default()
         };
         let mut page = Rows {
@@ -129,13 +137,15 @@ impl Cluster {
                 // A page that says there is more has a last row to go on
                 // after.
                 scan.after = page.rows.last().map(|row| row.key.clone());
+                scan.most = scan.most.saturating_mul(4);
                 page.more &= scan.after.is_some();
                 rows = core::mem::take(&mut page.rows).into_iter();
             }
         })
     }
 
-    /// Makes one of the plugin's own rows, or writes it anew. `place` may not.
+    /// Makes one of the plugin's own rows, or writes it anew. Neither `place`
+    /// nor a query may.
     ///
     /// # Errors
     ///
@@ -148,7 +158,7 @@ impl Cluster {
     }
 
     /// Deletes one of the plugin's own rows, and says whether there was one.
-    /// `place` may not.
+    /// Neither `place` nor a query may.
     pub fn delete(&self, key: impl AsRef<[u8]>) -> bool {
         self.delete_row(key.as_ref())
     }
@@ -178,6 +188,11 @@ impl fmt::Display for NotKept {
     }
 }
 
+/// How much the first page has at most, so that whoever looks at a few pays
+/// for little more. Each page after it may have four times as much as the one
+/// before.
+const FIRST: u32 = 16;
+
 /// The things of one kind, in the order of their ids. They are read a page at
 /// a time, as they are asked for.
 #[derive(Debug)]
@@ -196,7 +211,10 @@ impl<'a, T> Things<'a, T> {
         Self {
             cluster,
             kind,
-            query: Query::default(),
+            query: Query {
+                most: FIRST,
+                ..Query::default()
+            },
             page: Vec::new().into_iter(),
             more: true,
             of: PhantomData,
@@ -229,6 +247,7 @@ impl<T: Read> Iterator for Things<'_, T> {
             let page = self.cluster.read_page(self.kind, &self.query);
             self.more = page.next.is_some();
             self.query.after = page.next;
+            self.query.most = self.query.most.saturating_mul(4);
             self.page = page.things.into_iter();
         }
     }

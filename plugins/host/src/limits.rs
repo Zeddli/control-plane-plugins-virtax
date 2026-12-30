@@ -39,6 +39,12 @@ pub const ROW_VALUE: usize = 64 << 10;
 /// The bytes of a message a hook answers with.
 pub const ANSWER: usize = 64 << 10;
 
+/// The arguments of a call, the bytes of the name of each, and the bytes of
+/// all their names and values together.
+pub const ARGS: usize = 64;
+pub const ARG_NAME: usize = 256;
+pub const ARGS_BYTES: usize = 64 << 10;
+
 /// The bytes of the words a plugin refuses with.
 pub const REFUSAL: usize = 1 << 10;
 
@@ -47,12 +53,14 @@ pub const REFUSAL: usize = 1 << 10;
 pub const PAGE: usize = 64 << 10;
 
 /// The bytes of what a change altered beside the one thing it is about. That
-/// one is told whatever its length, and the others while they fit.
+/// one is told whatever its length, and the others while they fit; at `event`
+/// those that do not are told in another part, and one that is longer alone
+/// in one of its own.
 ///
 /// To be told of something a plugin did not ask for must not use up its fuel:
 /// that would be its failure, and the change refused for it. Reading costs
 /// most where the labels are many and short, and what fits here then takes
-/// less than half of [`fuel::ADMIT`].
+/// less than half of [`fuel::ADMIT`] and of [`fuel::EVENT`].
 pub const ALTERED: usize = 8 << 10;
 
 /// The lines one call may write to a node's log, and the bytes of each. What
@@ -70,8 +78,19 @@ pub mod fuel {
     /// One call of `admit`.
     pub const ADMIT: u64 = 5_000_000;
 
+    /// One call of `event`: a change that is told in parts has as much for
+    /// each.
+    pub const EVENT: u64 = 5_000_000;
+
     /// One call of `init`, which an operator asks for and which is rare.
     pub const INIT: u64 = 20_000_000;
+
+    /// A command somebody calls: a change of its own, as an install is.
+    pub const COMMAND: u64 = 20_000_000;
+
+    /// A query somebody calls. One node answers it, beside the log and not in
+    /// it, so no other waits for it.
+    pub const QUERY: u64 = 200_000_000;
 
     /// All the hooks one change asks, together. A hook is asked only while
     /// what is left covers all it may use, so that no plugin is stopped, and
@@ -79,16 +98,17 @@ pub mod fuel {
     pub const CHANGE: u64 = 50_000_000;
 
     /// What of [`CHANGE`] `place` leaves: were nothing left for `admit`,
-    /// which follows it, the change would be refused.
-    pub const NOT_FOR_PLACE: u64 = 2 * ADMIT;
+    /// which follows it, the change would be refused, and were nothing left
+    /// for `event`, which follows that, a plugin would miss it.
+    pub const NOT_FOR_PLACE: u64 = 2 * ADMIT + EVENT;
 }
 
 /// The calls of `place` one change makes: one change can place many machines
 /// that wait. virtax's own ranking chooses for those past it.
 pub const PLACE_CALLS: u32 = 64;
 
-/// After how many failures in a row a plugin is no longer asked at `place`,
-/// until an operator turns it on again.
+/// After how many failures in a row a plugin is no longer asked at `place` or
+/// told at `event`, until an operator turns it on again.
 pub const FAILURES_IN_A_ROW: u32 = 16;
 
 /// What the host's functions cost in fuel: without a price a plugin could

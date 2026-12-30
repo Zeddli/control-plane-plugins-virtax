@@ -10,8 +10,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::{
-    Admit, Disk, DiskAltered, Init, Label, Machine, MachineAltered, Network, Page, Point,
-    PointAltered, Row, Rows, Total, WorkerNode,
+    Admit, Call, Caller, Disk, DiskAltered, Events, Init, Label, LabelTotal, Machine,
+    MachineAltered, Network, Page, Point, PointAltered, Row, Rows, Total, Value, WorkerAltered,
+    WorkerNode,
 };
 
 /// A message a plugin reads.
@@ -139,6 +140,7 @@ mod numbers {
         i32: field => (field.number()? as u32).cast_signed();
         bool: field => field.number()? != 0;
         String: field => field.text()?;
+        Option<u64>: field => Some(field.number()?);
         Option<String>: field => Some(field.text()?);
         Vec<u8>: field => field.bytes()?.to_vec();
     }
@@ -201,9 +203,15 @@ reads! {
     MachineAltered { 1 before, 2 after }
     DiskAltered { 1 before, 2 after }
     PointAltered { 1 before, 2 after }
-    Admit { 1 action, 2 machines, 3 disks, 4 points, 5 left_out }
-    Init { 1 step, 2 from, 3 settings }
+    WorkerAltered { 1 before, 2 after }
+    Caller { 1 person, 2 key }
+    Admit { 1 action, 2 machines, 3 disks, 4 points, 5 left_out, 6 at, 7 caller }
+    Init { 1 step, 2 from, 3 settings, 4 at, 5 caller, 6 off_since, 7 missed_since }
+    Events { 1 at, 2 caller, 3 action, 4 part, 5 machines, 6 disks, 7 points, 8 workers }
+    Value { 1 name, 2 value }
+    Call { 1 name, 2 args, 3 at, 4 caller }
     Total { 1 machines, 2 cpus, 3 memory }
+    LabelTotal { 1 value, 2 machines, 3 cpus, 4 memory }
     Page { 1 things, 2 next }
     Row { 1 key, 2 value }
     Rows { 1 rows, 2 more }
@@ -275,7 +283,7 @@ mod tests {
     fn every_message_is_read_as_prost_reads_it() {
         is_read(labels()[1].clone());
         is_read(machine(300));
-        is_read(WorkerNode {
+        let worker = WorkerNode {
             name: text("w1"),
             cpus: u32::MAX,
             memory: 1 << 35,
@@ -283,7 +291,8 @@ mod tests {
             in_use: 127,
             machines: 128,
             takes_machines: true,
-        });
+        };
+        is_read(worker.clone());
         let disk = Disk {
             id: text("dsk_1"),
             name: text("data"),
@@ -312,29 +321,73 @@ mod tests {
             ready: true,
         };
         is_read(point.clone());
+        let caller = Some(Caller {
+            person: text("psn_1"),
+            key: text("key_1"),
+        });
+        let machines = vec![
+            MachineAltered {
+                before: Some(machine(1)),
+                after: Some(machine(2)),
+            };
+            3
+        ];
+        let disks = vec![DiskAltered {
+            before: Some(disk.clone()),
+            after: Some(disk),
+        }];
+        let points = vec![PointAltered {
+            before: Some(point.clone()),
+            after: Some(point),
+        }];
         is_read(Admit {
             action: 13,
-            machines: vec![
-                MachineAltered {
-                    before: Some(machine(1)),
-                    after: Some(machine(2)),
-                };
-                3
-            ],
-            disks: vec![DiskAltered {
-                before: Some(disk.clone()),
-                after: Some(disk),
-            }],
-            points: vec![PointAltered {
-                before: Some(point.clone()),
-                after: Some(point),
-            }],
+            machines: machines.clone(),
+            disks: disks.clone(),
+            points: points.clone(),
             left_out: 9,
+            at: 1_767_225_600_000,
+            caller: caller.clone(),
+        });
+        is_read(Events {
+            at: 1_767_225_600_000,
+            caller: caller.clone(),
+            action: 4,
+            part: 3,
+            machines,
+            disks,
+            points,
+            workers: vec![WorkerAltered {
+                before: Some(worker.clone()),
+                after: Some(worker),
+            }],
         });
         is_read(Init {
             step: 2,
             from: Some(text("0.1.0")),
             settings: labels(),
+            at: u64::MAX,
+            caller: caller.clone(),
+            off_since: Some(0),
+            missed_since: Some(1_767_225_600_000),
+        });
+        is_read(Call {
+            name: text("usage"),
+            args: vec![
+                Value {
+                    name: text("team"),
+                    value: text("blue é"),
+                };
+                2
+            ],
+            at: 1,
+            caller,
+        });
+        is_read(LabelTotal {
+            value: text("blue"),
+            machines: 1,
+            cpus: 300,
+            memory: 1 << 50,
         });
         is_read(Total {
             machines: 1,

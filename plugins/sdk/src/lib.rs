@@ -30,7 +30,32 @@
 //! | --- | --- | --- |
 //! | `place(&Place, &Cluster) -> Option<Worker>` | A worker is chosen for a machine | The worker, or none to leave it to the next plugin and to virtax |
 //! | `admit(&Admit, &Cluster) -> Verdict` | Somebody asked for a change of a machine, a disk or a point, and it is made but does not count yet | Whether it may stand |
-//! | `init(&Init, &Cluster) -> Verdict` | The plugin is installed, upgraded or configured | Whether it can go by its settings |
+//! | `event(&Events, &Cluster)` | A change was made that altered a machine, a disk, a point or a worker | Nothing: it may write the plugin's rows |
+//! | `init(&Init, &Cluster) -> Verdict` | The plugin is installed, upgraded, configured or turned on | Whether it can go by its settings |
+//!
+//! A plugin can be called, too, by whoever may call virtax. Each of its calls
+//! is a function `(&Call, &Cluster) -> Result<Answer, String>`, and is either a
+//! `query`, which only looks and is answered by one node, or a `command`,
+//! which is a change in the log and may write the plugin's rows:
+//!
+//! ```ignore
+//! plugin! {
+//!     name: "small",
+//!     about: "Allows machines of up to eight processors",
+//!     hooks: { admit },
+//!     calls: { query largest: "The machine with the most processors" },
+//! }
+//!
+//! fn largest(_: &Call, cluster: &Cluster) -> Result<Answer, String> {
+//!     let machine = cluster
+//!         .machines()
+//!         .max_by_key(|machine| machine.cpus)
+//!         .ok_or("there is no machine")?;
+//!     let mut answer = Answer::new();
+//!     answer.row(&[("machine", &machine.name), ("cpus", &machine.cpus.to_string())]);
+//!     Ok(answer)
+//! }
+//! ```
 //!
 //! Build it with `cargo build --release --target wasm32v1-none`, as a
 //! `cdylib` whose memory has one size: a `build.rs` links it with
@@ -40,6 +65,7 @@
 
 extern crate alloc;
 
+mod answer;
 mod cluster;
 #[cfg(target_arch = "wasm32")]
 mod module;
@@ -49,10 +75,12 @@ mod says;
 pub mod trial;
 mod verdict;
 
+pub use answer::Answer;
 pub use cluster::{Cluster, NotKept, Setting, Size, Things};
 pub use lockstep_types::{
-    Action, Admit, Disk, DiskAltered, Grew, Init, Label, Level, Machine, MachineAltered, Network,
-    Phase, Point, PointAltered, Row, Step, Total, WorkerNode,
+    Action, Admit, Call, Caller, Disk, DiskAltered, Events, Grew, Init, Label, LabelTotal, Level,
+    Machine, MachineAltered, Network, Phase, Point, PointAltered, Row, Step, Total, WorkerAltered,
+    WorkerNode,
 };
 pub use place::{Place, Why, Worker};
 pub use verdict::Verdict;
@@ -65,8 +93,8 @@ pub mod prelude {
     pub use alloc::vec::Vec;
 
     pub use crate::{
-        Action, Admit, Cluster, Init, Label, Level, Machine, Phase, Place, Setting, Size, Step,
-        Total, Verdict, Why, Worker, plugin, refuse,
+        Action, Admit, Answer, Call, Cluster, Events, Init, Label, Level, Machine, Phase, Place,
+        Setting, Size, Step, Total, Verdict, Why, Worker, plugin, refuse,
     };
 }
 
@@ -74,9 +102,10 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod made {
     pub use alloc::format;
+    pub use alloc::string::String;
 
     #[cfg(target_arch = "wasm32")]
-    pub use crate::module::{admit, alloc, init, place};
+    pub use crate::module::{admit, alloc, call, event, init, place};
     pub use crate::says::{bytes, plain};
     pub use lockstep_types::names::ABI;
 }

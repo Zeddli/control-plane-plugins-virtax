@@ -75,6 +75,14 @@ pub const INIT: &str = "vx_init";
 /// [`crate::Admit`], and answers a [`crate::Verdict`].
 pub const ADMIT: &str = "vx_admit";
 
+/// `vx_event(ptr, len)`: a change was made. It is given [`crate::Events`],
+/// and answers nothing.
+pub const EVENT: &str = "vx_event";
+
+/// `vx_call(ptr, len) -> i64`: somebody calls the plugin. It is given a
+/// [`crate::Call`], and answers an [`crate::Answer`].
+pub const CALL: &str = "vx_call";
+
 /// What a function that answers a length, or a position, answers when there
 /// is none.
 pub const NONE: i32 = -1;

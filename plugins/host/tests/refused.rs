@@ -4,7 +4,7 @@
 mod written;
 
 use lockstep_host::Unfit;
-use written::{Written, manifest, refused, text};
+use written::{Written, manifest, manifest_with_calls, refused, text};
 
 /// Holds that `module` is refused in words that hold `words`.
 #[track_caller]
@@ -225,28 +225,37 @@ fn a_module_exports_the_hooks_it_names_and_no_other() {
         manifest: manifest(hooks),
         ..Written::default()
     };
-    says(
-        &named(r#"\"event\""#),
-        "event, at which this build asks no plugin yet",
-    );
-    for hook in ["init", "admit"] {
+    says(&named(r#"\"evnet\""#), "unknown variant `evnet`");
+    says(&named(r#"\"place\",\"call\""#), "names calls exactly when");
+    let answers = "(result i64) i64.const 0";
+    for (hook, answers) in [
+        ("init", answers),
+        ("admit", answers),
+        ("event", ""),
+        ("call", answers),
+    ] {
         let hooks = format!(r#"\"place\",\"{hook}\""#);
-        says(&named(&hooks), &format!("does not export vx_{hook}"));
+        let named = Written {
+            manifest: match hook {
+                "call" => manifest_with_calls(&hooks),
+                _ => manifest(&hooks),
+            },
+            ..Written::default()
+        };
+        says(&named, &format!("does not export vx_{hook}"));
         let answers_short = Written {
             more: format!(
                 r#"(func (export "vx_{hook}") (param i32 i32) (result i32) i32.const 0)"#
             ),
-            ..named(&hooks)
+            ..named
         };
         says(
             &answers_short,
             &format!("exports vx_{hook} as something else than it is"),
         );
         let whole = Written {
-            more: format!(
-                r#"(func (export "vx_{hook}") (param i32 i32) (result i64) i64.const 0)"#
-            ),
-            ..named(&hooks)
+            more: format!(r#"(func (export "vx_{hook}") (param i32 i32) {answers})"#),
+            ..answers_short
         };
         let _ = whole.plugin();
     }

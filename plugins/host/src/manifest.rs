@@ -1,6 +1,7 @@
 //! What a plugin says of itself: JSON in a section of its own module, so that
 //! the module and its description cannot be parted.
 
+use lockstep_types::Value;
 use serde::Deserialize;
 
 use crate::limits;
@@ -16,7 +17,7 @@ const ABOUT: usize = 1 << 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Hook {
-    /// It is installed, upgraded or configured.
+    /// It is installed, upgraded, configured or turned on.
     Init,
     /// A worker is chosen for a machine.
     Place,
@@ -29,10 +30,6 @@ pub enum Hook {
 }
 
 impl Hook {
-    /// The hooks this build asks plugins at. A module whose manifest names
-    /// another is refused: it would wait for a question nobody asks.
-    pub const ASKED: &[Self] = &[Self::Init, Self::Place, Self::Admit];
-
     /// Its name in a manifest.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -48,11 +45,6 @@ impl Hook {
     /// Whether a plugin may look for things there, and not only at those it
     /// is told of.
     pub(crate) fn looks_around(self) -> bool {
-        !matches!(self, Self::Place)
-    }
-
-    /// Whether a plugin may write its own rows there.
-    pub(crate) fn writes(self) -> bool {
         !matches!(self, Self::Place)
     }
 }
@@ -137,12 +129,6 @@ impl Manifest {
             if self.hooks[..at].contains(hook) {
                 return Err(refused(format!("it names the hook {} twice", hook.name())));
             }
-            if !Hook::ASKED.contains(hook) {
-                return Err(refused(format!(
-                    "it names the hook {}, at which this build asks no plugin yet",
-                    hook.name()
-                )));
-            }
         }
         for (at, setting) in self.settings.iter().enumerate() {
             if setting.key.is_empty() || setting.key.len() > limits::SETTING_KEY {
@@ -196,6 +182,38 @@ pub fn setting_fits(key: &str, value: &str) -> Result<(), String> {
             "the setting {key} is {} bytes long, and may have {}",
             value.len(),
             limits::SETTING_VALUE
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a plugin may be called with `args`, each a name and a value.
+///
+/// # Errors
+///
+/// What is wrong with them, in words.
+pub fn args_fit(args: &[Value]) -> Result<(), String> {
+    let mut bytes = 0_usize;
+    for (at, Value { name, value }) in args.iter().enumerate() {
+        if name.is_empty() || name.len() > limits::ARG_NAME {
+            return Err(format!(
+                "an argument's name has 1 to {} bytes",
+                limits::ARG_NAME
+            ));
+        }
+        if args[..at.min(limits::ARGS)]
+            .iter()
+            .any(|other| other.name == *name)
+        {
+            return Err(format!("the argument {name} is there twice"));
+        }
+        bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
+    }
+    if args.len() > limits::ARGS || bytes > limits::ARGS_BYTES {
+        return Err(format!(
+            "a call has at most {} arguments, with {} bytes together",
+            limits::ARGS,
+            limits::ARGS_BYTES
         ));
     }
     Ok(())
@@ -285,13 +303,62 @@ mod tests {
         assert!(why(&long).contains("bytes long"));
     }
 
-    /// A hook this build does not ask at is known by its name and refused, so
-    /// that a plugin never waits for a question nobody asks.
     #[test]
-    fn a_hook_nobody_asks_at_yet_is_refused() {
-        for hook in ["event", "call"] {
-            let named = WHOLE.replace("\"place\"", &format!("\"{hook}\""));
-            assert!(why(&named).contains(hook), "{hook}");
+    fn a_plugin_that_is_called_says_what_for() {
+        let calls = |hooks: &str, calls: &str| {
+            WHOLE.replace("[\"place\"],", &format!("[{hooks}], \"calls\": [{calls}],"))
+        };
+        let usage = r#"{ "name": "usage", "kind": "query", "about": "What each used" }"#;
+        let forget = r#"{ "name": "forget", "kind": "command" }"#;
+        let both = calls("\"event\", \"call\"", &format!("{usage}, {forget}"));
+        let manifest = Manifest::read(both.as_bytes()).expect("a manifest");
+        assert_eq!(manifest.hooks, [Hook::Event, Hook::Call]);
+        let said: Vec<_> = manifest
+            .calls
+            .iter()
+            .map(|call| (call.name.as_str(), call.kind, call.about.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("usage", CallKind::Query, "What each used"),
+                ("forget", CallKind::Command, "")
+            ]
+        );
+        for (hooks, named) in [("\"call\"", ""), ("\"place\"", usage)] {
+            assert!(why(&calls(hooks, named)).contains("exactly when"));
         }
+        assert!(why(&calls("\"call\"", &format!("{usage}, {usage}"))).contains("twice"));
+        assert!(why(&calls("\"call\"", &usage.replace("query", "look"))).contains("look"));
+        assert!(why(&calls("\"call\"", &usage.replace("usage", "Usage"))).contains("the name"));
+        assert!(
+            why(&calls(
+                "\"call\"",
+                &usage.replace("What", &"W".repeat(2000))
+            ))
+            .contains("longer")
+        );
+    }
+
+    #[test]
+    fn the_arguments_of_a_call_are_bounded() {
+        let value = |name: &str, value: &str| Value {
+            name: String::from(name),
+            value: String::from(value),
+        };
+        let fits = |args: &[Value]| args_fit(args);
+        assert_eq!(fits(&[]), Ok(()));
+        assert_eq!(fits(&[value("team", ""), value("from", "a b\n")]), Ok(()));
+        let why = |args: &[Value]| fits(args).expect_err("it does not fit");
+        assert!(why(&[value("", "x")]).contains("name"));
+        assert!(why(&[value(&"n".repeat(257), "x")]).contains("name"));
+        assert!(
+            why(&[value("a", "1"), value("b", "2"), value("a", "3")]).contains("a is there twice")
+        );
+        let many: Vec<Value> = (0..65).map(|at| value(&format!("a{at}"), "")).collect();
+        assert_eq!(fits(&many[..64]), Ok(()));
+        assert!(why(&many).contains("at most 64"));
+        assert_eq!(fits(&[value("a", &"x".repeat((64 << 10) - 1))]), Ok(()));
+        assert!(why(&[value("a", &"x".repeat(64 << 10))]).contains("65536 bytes"));
     }
 }

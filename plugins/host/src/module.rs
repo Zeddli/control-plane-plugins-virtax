@@ -6,7 +6,7 @@ use sha2::{Digest as _, Sha256};
 use wasmi::{ExternType, FuncType, Module, ValType};
 
 use crate::ask::Import;
-use crate::call::Cluster;
+use crate::call::{Cluster, May};
 use crate::failure::{Broken, guarded, no_memory_left};
 use crate::manifest::{Hook, Manifest};
 use crate::{engine, limits};
@@ -95,7 +95,7 @@ impl Plugin {
         // A data segment or a table too large for its place is found when a
         // module is started, not when it is read. Nothing of it runs here.
         plugin
-            .started(&Nothing, Hook::Place, limits::fuel::PLACE)
+            .started(May::at(Hook::Place, limits::fuel::PLACE, &Nothing))
             .map_err(|error| unfit("it cannot be started", &error))?;
         Ok(plugin)
     }
@@ -201,14 +201,15 @@ fn manifest(module: &Module) -> Result<Manifest, Unfit> {
 }
 
 /// The function a hook asks a module for.
-fn asked_at(hook: Hook) -> Option<(&'static str, FuncType)> {
-    let answers = |with: ValType| FuncType::new([ValType::I32, ValType::I32], [with]);
+fn asked_at(hook: Hook) -> (&'static str, FuncType) {
+    let answers =
+        |with: &[ValType]| FuncType::new([ValType::I32, ValType::I32], with.iter().copied());
     match hook {
-        Hook::Place => Some((names::PLACE, answers(ValType::I32))),
-        Hook::Init => Some((names::INIT, answers(ValType::I64))),
-        Hook::Admit => Some((names::ADMIT, answers(ValType::I64))),
-        // No manifest that names one of these is read ([`Hook::ASKED`]).
-        Hook::Event | Hook::Call => None,
+        Hook::Place => (names::PLACE, answers(&[ValType::I32])),
+        Hook::Init => (names::INIT, answers(&[ValType::I64])),
+        Hook::Admit => (names::ADMIT, answers(&[ValType::I64])),
+        Hook::Event => (names::EVENT, answers(&[])),
+        Hook::Call => (names::CALL, answers(&[ValType::I64])),
     }
 }
 
@@ -218,7 +219,7 @@ fn asked_at(hook: Hook) -> Option<(&'static str, FuncType)> {
 fn exports(module: &Module, manifest: &Manifest) -> Result<(), Unfit> {
     let alloc = (names::ALLOC, FuncType::new([ValType::I32], [ValType::I32]));
     let wanted: Vec<(&str, FuncType)> = std::iter::once(alloc)
-        .chain(manifest.hooks.iter().filter_map(|hook| asked_at(*hook)))
+        .chain(manifest.hooks.iter().map(|hook| asked_at(*hook)))
         .collect();
     for (name, ty) in &wanted {
         match module.get_export(name) {

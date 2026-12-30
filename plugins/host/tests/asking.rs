@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use lockstep_host::limits::{self, fuel, price};
-use lockstep_host::{Cluster, Failure, Held, Placed, Plugin, Ran};
+use lockstep_host::{CallKind, Cluster, Failure, Held, Placed, Plugin, Ran, Wrote};
 use lockstep_types::{
-    Kind, Label, Level, Page, Query, Row, Rows, Scan, Total, Verdict, names, packed,
+    Answer, Kind, Label, Level, Page, Query, Record, Row, Rows, Scan, Total, Value, Verdict, names,
+    packed,
 };
 use prost::Message;
-use written::{Written, manifest, text};
+use written::{Written, manifest, manifest_with_calls, text};
 
 /// A cluster of a few things, each only the bytes a plugin would be given.
 #[derive(Default)]
@@ -127,8 +128,8 @@ const DATA: u32 = 0x4000;
 const INTO: u32 = 0x8000;
 
 /// A module with every hook there is. `body` is that of `admit`, and answers
-/// an i64; `init` does the same; `place` drops what it answers. `data` stands
-/// at [`DATA`].
+/// an i64; `init` and `call` do the same; `place` and `event` drop what it
+/// answers. `data` stands at [`DATA`].
 fn module(body: &str, data: &[u8]) -> Plugin {
     let data: String = data.iter().map(|byte| format!("\\{byte:02x}")).collect();
     let module = text(&format!(
@@ -141,10 +142,14 @@ fn module(body: &str, data: &[u8]) -> Plugin {
                 (call $does (local.get 0) (local.get 1)))
             (func (export "vx_init") (param i32 i32) (result i64)
                 (call $does (local.get 0) (local.get 1)))
+            (func (export "vx_call") (param i32 i32) (result i64)
+                (call $does (local.get 0) (local.get 1)))
             (func (export "vx_place") (param i32 i32) (result i32)
                 (drop (call $does (local.get 0) (local.get 1))) i32.const -1)
+            (func (export "vx_event") (param i32 i32)
+                (drop (call $does (local.get 0) (local.get 1))))
             {})"#,
-        manifest(r#"\"place\",\"init\",\"admit\""#)
+        manifest_with_calls(r#"\"place\",\"init\",\"admit\",\"event\",\"call\""#)
     ));
     Plugin::new(&module).expect("a plugin")
 }
@@ -441,7 +446,8 @@ fn a_plugin_that_fails_has_written_nothing() {
 }
 
 /// `place` is asked for each of many machines, and only reads what is its
-/// own; the other hooks may do all there is.
+/// own; a query writes nothing, as one node alone answers it; everything else
+/// may do all there is.
 #[test]
 fn a_hook_uses_what_it_may_and_nothing_else() {
     let four = "(i32.const 0x4000) (i32.const 0) (i32.const 0x8000) (i32.const 9)";
@@ -471,7 +477,115 @@ fn a_hook_uses_what_it_may_and_nothing_else() {
             false => Ok(Placed::NoOpinion),
         };
         assert_eq!(place.answer, expected, "{call}");
+        let event = plugin.event(b"input", None, &cluster).expect("it runs");
+        assert_eq!(event.answer, Ok(()), "{call}");
+        let called = |kind| {
+            let ran = plugin.call(kind, b"input", &cluster).expect("it runs");
+            ran.answer
+        };
+        assert_eq!(called(CallKind::Command), Ok(Answer::default()), "{call}");
+        let expected = match call.contains("$kv_put") || call.contains("$kv_delete") {
+            true => Err(Failure::Misused),
+            false => Ok(Answer::default()),
+        };
+        assert_eq!(called(CallKind::Query), expected, "{call}");
     }
+}
+
+/// A change that alters much is told in parts, and what a plugin writes at
+/// one is there at the next; it all counts, or none of it does.
+#[test]
+fn an_event_goes_on_where_the_part_before_it_left_off() {
+    // Adds one to the byte the row `n` holds, and stops at the fourth.
+    let counts = format!(
+        r#"(drop (call $kv_get (i32.const {DATA}) (i32.const 1) (i32.const {INTO}) (i32.const 1)))
+        (local.set $n (i32.add (i32.load8_u (i32.const {INTO})) (i32.const 1)))
+        (if (i32.eq (local.get $n) (i32.const 4)) (then unreachable))
+        (i32.store8 (i32.const {INTO}) (local.get $n))
+        (drop (call $kv_put (i32.const {DATA}) (i32.const 1) (i32.const {INTO}) (i32.const 1)))
+        (i64.const 0)"#
+    );
+    let plugin = module(&counts, b"n");
+    let cluster = some();
+    let told = |before: Option<Wrote>| {
+        let ran = plugin.event(b"input", before, &cluster).expect("it runs");
+        (ran.answer, ran.wrote)
+    };
+    let mut before = None;
+    for part in 1..=3 {
+        let (answer, wrote) = told(before);
+        assert_eq!(answer, Ok(()));
+        let row = wrote.rows.get(&b"n"[..]).cloned().flatten();
+        assert_eq!(row, Some(vec![part]), "part {part}");
+        assert_eq!(wrote.held.rows, cluster.held().rows + 1);
+        assert_eq!(wrote.held.bytes, cluster.held().bytes + 2);
+        before = Some(wrote);
+    }
+    assert_eq!(told(before), (Err(Failure::Stopped), Wrote::default()));
+}
+
+#[test]
+fn a_call_is_answered_with_a_table() {
+    let answer = |message: &[u8]| {
+        let answer = packed(DATA, u32::try_from(message.len()).expect("short"));
+        let plugin = module(&format!("(i64.const {answer})"), message);
+        let ran = plugin.call(CallKind::Query, b"input", &some());
+        ran.expect("it runs").answer
+    };
+    let table = |name: &str, value: &str| Answer {
+        refused: None,
+        rows: vec![
+            Record {
+                values: vec![Value {
+                    name: String::from(name),
+                    value: String::from(value),
+                }],
+            };
+            2
+        ],
+    };
+    let blue = table("team", "blue é");
+    assert_eq!(answer(&blue.encode_to_vec()), Ok(blue));
+    // What is not to stand on a terminal does not.
+    let odd = answer(&table("te\u{1b}[2Jam", "a\nb").encode_to_vec());
+    assert_eq!(odd, Ok(table("te [2Jam", "a b")));
+    let refuses = |words: &str| Answer {
+        refused: Some(String::from(words)),
+        rows: vec![],
+    };
+    let refused = answer(&refuses("no such\nteam").encode_to_vec());
+    assert_eq!(refused, Ok(refuses("no such team")));
+    let long = refuses(&"w".repeat(limits::REFUSAL + 1)).encode_to_vec();
+    assert_eq!(answer(&long), Err(Failure::TooLong));
+    assert_eq!(answer(b"\x12\xff"), Err(Failure::Answer));
+}
+
+/// Nothing a plugin does ends later than its fuel does.
+#[test]
+fn each_hook_has_a_budget_of_its_own() {
+    let endless = module("(loop $on (br $on)) (i64.const 0)", b"");
+    let cluster = some();
+    let used = [
+        endless.init(b"i", &cluster).expect("it runs").fuel,
+        endless.admit(b"i", &cluster).expect("it runs").fuel,
+        endless.event(b"i", None, &cluster).expect("it runs").fuel,
+        endless
+            .call(CallKind::Command, b"i", &cluster)
+            .expect("it runs")
+            .fuel,
+        endless
+            .call(CallKind::Query, b"i", &cluster)
+            .expect("it runs")
+            .fuel,
+    ];
+    let budgets = [
+        fuel::INIT,
+        fuel::ADMIT,
+        fuel::EVENT,
+        fuel::COMMAND,
+        fuel::QUERY,
+    ];
+    assert_eq!(used, budgets);
 }
 
 #[test]

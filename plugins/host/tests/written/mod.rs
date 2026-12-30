@@ -13,6 +13,14 @@ pub fn manifest(hooks: &str) -> String {
     )
 }
 
+/// As [`manifest`], for a plugin that has the query `look` and the command
+/// `write` besides.
+pub fn manifest_with_calls(hooks: &str) -> String {
+    let calls =
+        r#"{\"name\":\"look\",\"kind\":\"query\"},{\"name\":\"write\",\"kind\":\"command\"}"#;
+    manifest(hooks).replace("]}", &format!(r#"],\"calls\":[{calls}]}}"#))
+}
+
 /// The parts of a module, each of which a test may replace.
 pub struct Written {
     pub imports: &'static str,

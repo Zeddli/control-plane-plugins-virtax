@@ -7,11 +7,11 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use lockstep_types::{
-    Admit, Init, Kind, Level, Page, Query, Read, Rows, Scan, Total, names, packed,
+    Admit, Call, Events, Init, Kind, Level, Page, Query, Read, Rows, Scan, Total, names, packed,
 };
 use prost::Message;
 
-use crate::{Cluster, Place, Verdict, Worker};
+use crate::{Answer, Cluster, Place, Verdict, Worker};
 
 const PAGE: usize = 64 << 10;
 
@@ -183,18 +183,38 @@ pub fn place(
 /// Asks `hook` whether the plugin can go by its settings.
 #[must_use]
 pub fn init(at: usize, length: usize, hook: fn(&Init, &Cluster) -> Verdict) -> i64 {
-    answer(hook(&read(input(at, length)), &Cluster::default()))
+    answer(&hook(&read(input(at, length)), &Cluster::default()).told())
 }
 
 /// Asks `hook` whether a change may stand.
 #[must_use]
 pub fn admit(at: usize, length: usize, hook: fn(&Admit, &Cluster) -> Verdict) -> i64 {
-    answer(hook(&read(input(at, length)), &Cluster::default()))
+    answer(&hook(&read(input(at, length)), &Cluster::default()).told())
 }
 
-/// Leaves `verdict` where the host reads it, and says where.
-fn answer(verdict: Verdict) -> i64 {
-    let answer = verdict.told().encode_to_vec().leak();
+/// Tells `hook` of a change that was made.
+pub fn event(at: usize, length: usize, hook: fn(&Events, &Cluster)) {
+    hook(&read(input(at, length)), &Cluster::default());
+}
+
+/// Does the call of these that is asked for: virtax asks for none that the
+/// manifest does not name.
+#[must_use]
+pub fn call(
+    at: usize,
+    length: usize,
+    calls: &[(&str, fn(&Call, &Cluster) -> Result<Answer, String>)],
+) -> i64 {
+    let call: Call = read(input(at, length));
+    let Some((_, does)) = calls.iter().find(|(name, _)| *name == call.name) else {
+        core::arch::wasm32::unreachable()
+    };
+    answer(&Answer::told(does(&call, &Cluster::default())))
+}
+
+/// Leaves `answer` where the host reads it, and says where.
+fn answer(answer: &impl Message) -> i64 {
+    let answer = answer.encode_to_vec().leak();
     // An address and a length in this module have 32 bits.
     #[expect(clippy::cast_possible_truncation, reason = "they have no more")]
     let answer = packed(

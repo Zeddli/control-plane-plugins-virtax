@@ -171,9 +171,9 @@ fn may_look_around(caller: &Calls<'_, '_>) -> Result<(), Error> {
     }
 }
 
-/// Lets a call through whose hook may write the plugin's own rows.
+/// Lets a call through where the plugin may write its own rows.
 fn may_write(caller: &Calls<'_, '_>) -> Result<(), Error> {
-    match caller.data().hook.writes() {
+    match caller.data().writes {
         true => Ok(()),
         false => Err(stop(Failure::Misused)),
     }
@@ -215,6 +215,10 @@ fn get(
 ) -> Result<i32, Error> {
     pay(&mut caller, price::CALL + price::ROW)?;
     let kind = kind_of(kind)?;
+    if kind == Kind::LabelTotal {
+        // It has no id: one of them is a total.
+        return Err(stop(Failure::Misused));
+    }
     let id = said(&mut caller, id, id_length)?;
     let cluster = caller.data().cluster;
     let thing = std::str::from_utf8(&id)
@@ -242,6 +246,9 @@ fn list(
     may_look_around(&caller)?;
     let kind = kind_of(kind)?;
     let query: Query = asked(&mut caller, query, query_length)?;
+    if kind == Kind::LabelTotal && query.label.is_none() {
+        return Err(stop(Failure::Misused));
+    }
     let cluster = caller.data().cluster;
     let page = page_of(&mut caller, cluster, kind, &query)?;
     answer(&mut caller, into, room, &page.encode_to_vec())

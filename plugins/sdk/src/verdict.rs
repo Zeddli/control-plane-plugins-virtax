@@ -16,18 +16,22 @@ impl Verdict {
     /// are cut.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn told(self) -> lockstep_types::Verdict {
-        /// As many bytes as virtax takes (`lockstep_host::limits::REFUSAL`).
-        const MOST: usize = 1 << 10;
         lockstep_types::Verdict {
             refused: match self {
                 Self::Allow => None,
-                Self::Refuse(mut why) => {
-                    why.truncate(why.floor_char_boundary(MOST));
-                    Some(why)
-                }
+                Self::Refuse(why) => Some(cut(why)),
             },
         }
     }
+}
+
+/// As much of `words` as virtax takes of a refusal
+/// (`lockstep_host::limits::REFUSAL`).
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn cut(mut words: String) -> String {
+    const MOST: usize = 1 << 10;
+    words.truncate(words.floor_char_boundary(MOST));
+    words
 }
 
 /// Refuses, in the words that follow, written as for `format!`.

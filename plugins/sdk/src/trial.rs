@@ -12,16 +12,25 @@
 //! let mut trial = Trial::new().setting("team.blue.memory", "8GiB");
 //! let machine = Machine { memory: 6 << 30, ..running("m1", &[("team", "blue")]) };
 //! assert_eq!(trial.admit(super::admit, Action::CreateMachine, machine), Verdict::Allow);
+//!
+//! let mut trial = Trial::new().at(1_000);
+//! trial.event(super::event, running("m1", &[("team", "blue")]));
+//! trial.passes(3_600_000);
+//! let answer = trial.query(super::usage, &[("team", "blue")]).expect("an answer");
+//! assert_eq!(answer.values("gib_hours").collect::<Vec<_>>(), ["1.000"]);
 //! ```
 
 use std::collections::BTreeMap;
 
 use lockstep_types::place::{Placing, Why, write};
-use lockstep_types::{Admit, Kind, Label, MachineAltered, Page, Query, Row, Rows, Scan, Total};
+use lockstep_types::{
+    Admit, Call, Caller, Events, Kind, Label, LabelTotal, MachineAltered, Page, Query, Row, Rows,
+    Scan, Total, Value,
+};
 use prost::Message;
 
 use crate::{
-    Action, Cluster, Disk, Init, Level, Machine, Network, Phase, Place, Point, Step, Verdict,
+    Action, Answer, Cluster, Disk, Init, Level, Machine, Network, Phase, Place, Point, Verdict,
     Worker, WorkerNode,
 };
 
@@ -40,6 +49,8 @@ pub(crate) struct Has {
     points: BTreeMap<String, Point>,
     rows: BTreeMap<Vec<u8>, Vec<u8>>,
     lines: Vec<(Level, String)>,
+    /// Whether what is asked only looks.
+    looks: bool,
 }
 
 impl Has {
@@ -60,7 +71,31 @@ impl Has {
             Kind::Disk => each(&self.disks, |disk| &disk.labels),
             Kind::Network => each(&self.networks, |network| &network.labels),
             Kind::Point => each(&self.points, |point| &point.labels),
+            // They are listed by what the query names the key of.
+            Kind::LabelTotal => BTreeMap::new(),
         }
+    }
+
+    /// What the machines that count come to by their values of the label
+    /// `key`.
+    fn totals(&self, key: &str) -> BTreeMap<&str, Total> {
+        let mut totals = BTreeMap::new();
+        for machine in self.machines.values().filter(|machine| machine.counts()) {
+            if let Some(value) = machine.label(key) {
+                let total: &mut Total = totals.entry(value).or_default();
+                total.machines += 1;
+                total.cpus += u64::from(machine.cpus);
+                total.memory += machine.memory;
+            }
+        }
+        totals
+    }
+}
+
+impl Has {
+    /// virtax stops a plugin that writes where it may not.
+    fn may_write(&self) {
+        assert!(!self.looks, "a query writes no rows");
     }
 }
 
@@ -72,14 +107,7 @@ impl Cluster {
 
     pub(crate) fn read_total(&self, key: &str, value: &str) -> Total {
         let has = self.has.borrow();
-        has.machines
-            .values()
-            .filter(|machine| machine.counts() && machine.label(key) == Some(value))
-            .fold(Total::default(), |total, machine| Total {
-                machines: total.machines + 1,
-                cpus: total.cpus + u64::from(machine.cpus),
-                memory: total.memory + machine.memory,
-            })
+        has.totals(key).remove(value).unwrap_or_default()
     }
 
     pub(crate) fn read_thing(&self, kind: Kind, id: &str) -> Option<Vec<u8>> {
@@ -89,6 +117,23 @@ impl Cluster {
 
     pub(crate) fn read_page(&self, kind: Kind, query: &Query) -> Page {
         let has = self.has.borrow();
+        if kind == Kind::LabelTotal {
+            let key = query.label.as_ref().map(|label| label.key.as_str());
+            let totals = has.totals(key.unwrap_or_default());
+            return Page {
+                things: totals
+                    .into_iter()
+                    .map(|(value, total)| LabelTotal {
+                        value: String::from(value),
+                        machines: total.machines,
+                        cpus: total.cpus,
+                        memory: total.memory,
+                    })
+                    .map(|total| total.encode_to_vec())
+                    .collect(),
+                next: None,
+            };
+        }
         let after = query.after.as_deref().unwrap_or_default();
         Page {
             things: has
@@ -131,15 +176,18 @@ impl Cluster {
     /// Bounded as each row is in a cluster, but not in how many there are.
     pub(crate) fn write_row(&self, key: &[u8], value: &[u8]) -> bool {
         let fits = !key.is_empty() && key.len() <= 256 && value.len() <= 64 << 10;
+        let mut has = self.has.borrow_mut();
+        has.may_write();
         if fits {
-            let mut has = self.has.borrow_mut();
             has.rows.insert(key.to_vec(), value.to_vec());
         }
         fits
     }
 
     pub(crate) fn delete_row(&self, key: &[u8]) -> bool {
-        self.has.borrow_mut().rows.remove(key).is_some()
+        let mut has = self.has.borrow_mut();
+        has.may_write();
+        has.rows.remove(key).is_some()
     }
 
     pub(crate) fn write_line(&self, level: Level, line: &str) {
@@ -181,6 +229,8 @@ pub struct Trial<'a> {
     machine: Machine,
     why: Why,
     workers: Vec<On<'a>>,
+    at: u64,
+    caller: Option<Caller>,
 }
 
 impl Default for Trial<'_> {
@@ -194,6 +244,8 @@ impl Default for Trial<'_> {
             },
             why: Why::Create,
             workers: Vec::new(),
+            at: 0,
+            caller: None,
         }
     }
 }
@@ -237,6 +289,28 @@ impl<'a> Trial<'a> {
         self
     }
 
+    /// The log's time is `at`, in milliseconds since 1970.
+    #[must_use]
+    pub fn at(mut self, at: u64) -> Self {
+        self.at = at;
+        self
+    }
+
+    /// The log's time moves on by so many milliseconds.
+    pub fn passes(&mut self, milliseconds: u64) {
+        self.at += milliseconds;
+    }
+
+    /// It is `person` who asks, with the API key `key`.
+    #[must_use]
+    pub fn caller(mut self, person: &str, key: &str) -> Self {
+        self.caller = Some(Caller {
+            person: String::from(person),
+            key: String::from(key),
+        });
+        self
+    }
+
     /// The cluster, to look at what the plugin wrote.
     #[must_use]
     pub fn cluster(&self) -> &Cluster {
@@ -274,18 +348,133 @@ impl<'a> Trial<'a> {
     }
 
     /// What `hook` says of the settings when the plugin is installed.
-    #[must_use]
-    pub fn init(&self, hook: fn(&Init, &Cluster) -> Verdict) -> Verdict {
+    pub fn init(&mut self, hook: fn(&Init, &Cluster) -> Verdict) -> Verdict {
+        self.step(hook, Init::default())
+    }
+
+    /// Asks `hook` as at the step `init` says, which leaves the settings, the
+    /// time and the caller to the trial. Of what it refuses nothing is left.
+    pub fn step(&mut self, hook: fn(&Init, &Cluster) -> Verdict, init: Init) -> Verdict {
         let settings = self.cluster.has.borrow().settings.clone();
         let init = Init {
-            step: Step::Installed.into(),
-            from: None,
             settings: settings
                 .into_iter()
                 .map(|(key, value)| Label { key, value })
                 .collect(),
+            at: self.at,
+            caller: self.caller.clone(),
+            ..init
         };
-        hook(&init, &self.cluster)
+        self.stands(|cluster| {
+            let verdict = hook(&init, cluster);
+            (verdict == Verdict::Allow, verdict)
+        })
+    }
+
+    /// What `does` comes to, and nothing left of what it wrote when it says
+    /// that it does not stand.
+    fn stands<T>(&mut self, does: impl FnOnce(&Cluster) -> (bool, T)) -> T {
+        let saved = self.cluster.has.get_mut().clone();
+        let (stands, came_to) = does(&self.cluster);
+        if !stands {
+            self.put_back(saved);
+        }
+        came_to
+    }
+
+    /// The cluster is as it was, but for the lines that were written.
+    fn put_back(&mut self, saved: Has) {
+        let has = self.cluster.has.get_mut();
+        let lines = std::mem::take(&mut has.lines);
+        *has = Has { lines, ..saved };
+    }
+
+    /// Tells `hook` of a change that makes `machine`, or turns the one of its
+    /// id into it. The hook sees the cluster as it is then.
+    pub fn event(&mut self, hook: fn(&Events, &Cluster), machine: Machine) {
+        self.told(hook, &machine.id.clone(), Some(machine));
+    }
+
+    /// As [`event`](Self::event), for a change that removes the machine `id`.
+    pub fn event_removal(&mut self, hook: fn(&Events, &Cluster), id: &str) {
+        self.told(hook, id, None);
+    }
+
+    fn told(&mut self, hook: fn(&Events, &Cluster), id: &str, after: Option<Machine>) {
+        let before = self.becomes(id, after.clone());
+        if before == after {
+            return;
+        }
+        let events = Events {
+            at: self.at,
+            caller: self.caller.clone(),
+            machines: vec![MachineAltered { before, after }],
+            ..Events::default()
+        };
+        hook(&events, &self.cluster);
+    }
+
+    /// Puts `after` in the place of the machine `id`, which it gives.
+    fn becomes(&mut self, id: &str, after: Option<Machine>) -> Option<Machine> {
+        let machines = &mut self.cluster.has.get_mut().machines;
+        match after {
+            Some(after) => machines.insert(String::from(id), after),
+            None => machines.remove(id),
+        }
+    }
+
+    /// What the query `call` answers when it is given `args`.
+    ///
+    /// # Errors
+    ///
+    /// The words it refuses with.
+    ///
+    /// # Panics
+    ///
+    /// When it writes a row, which virtax lets no query do.
+    pub fn query(
+        &mut self,
+        call: fn(&Call, &Cluster) -> Result<Answer, String>,
+        args: &[(&str, &str)],
+    ) -> Result<Answer, String> {
+        self.cluster.has.get_mut().looks = true;
+        let answered = call(&self.called(args), &self.cluster);
+        self.cluster.has.get_mut().looks = false;
+        answered
+    }
+
+    /// What the command `call` answers when it is given `args`. When it
+    /// refuses, nothing is left of what it wrote.
+    ///
+    /// # Errors
+    ///
+    /// The words it refuses with.
+    pub fn command(
+        &mut self,
+        call: fn(&Call, &Cluster) -> Result<Answer, String>,
+        args: &[(&str, &str)],
+    ) -> Result<Answer, String> {
+        let asked = self.called(args);
+        self.stands(|cluster| {
+            let answered = call(&asked, cluster);
+            (answered.is_ok(), answered)
+        })
+    }
+
+    /// What a call is told, but for the name it was called by.
+    fn called(&self, args: &[(&str, &str)]) -> Call {
+        Call {
+            name: String::new(),
+            args: args
+                .iter()
+                .map(|(name, value)| Value {
+                    name: String::from(*name),
+                    value: String::from(*value),
+                })
+                .collect(),
+            at: self.at,
+            caller: self.caller.clone(),
+        }
     }
 
     /// Asks `hook` about a change that somebody asked for as `action` and that
@@ -313,22 +502,18 @@ impl<'a> Trial<'a> {
         id: &str,
         after: Option<Machine>,
     ) -> Verdict {
-        let has = self.cluster.has.get_mut();
-        let saved = has.clone();
-        let before = match &after {
-            Some(after) => has.machines.insert(String::from(id), after.clone()),
-            None => has.machines.remove(id),
-        };
+        let saved = self.cluster.has.get_mut().clone();
+        let before = self.becomes(id, after.clone());
         let change = Admit {
             action: action.into(),
             machines: vec![MachineAltered { before, after }],
+            at: self.at,
+            caller: self.caller.clone(),
             ..Admit::default()
         };
         let verdict = hook(&change, &self.cluster);
         if verdict != Verdict::Allow {
-            let has = self.cluster.has.get_mut();
-            let lines = std::mem::take(&mut has.lines);
-            *has = Has { lines, ..saved };
+            self.put_back(saved);
         }
         verdict
     }
@@ -386,6 +571,15 @@ mod tests {
         };
         assert_eq!(cluster.total("team", "blue"), blue, "a stopped one is none");
         assert_eq!(cluster.total("team", "green"), Total::default());
+        let teams: Vec<(String, Total)> = cluster
+            .totals("team")
+            .map(|team| (team.value.clone(), team.total()))
+            .collect();
+        assert_eq!(
+            teams,
+            [(String::from("blue"), blue), (String::from("red"), blue)]
+        );
+        assert_eq!(cluster.totals("owner").count(), 0);
         let ids = |things: crate::Things<'_, Machine>| -> Vec<String> {
             things.map(|machine| machine.id).collect()
         };
@@ -401,5 +595,78 @@ mod tests {
         assert_eq!(cluster.row("k"), Some(vec![0; 9]));
         assert!(cluster.put("", "no key").is_err());
         assert!(cluster.delete("k") && !cluster.delete("k"));
+    }
+
+    /// Keeps the time and the caller of the last change under the machine's
+    /// id.
+    fn notes(events: &Events, cluster: &Cluster) {
+        for altered in &events.machines {
+            let machine = altered.after.as_ref().or(altered.before.as_ref());
+            let key = &machine.expect("one of the two").id;
+            let caller = events.caller.as_ref().map(|caller| caller.key.as_str());
+            let note = format!("{} {}", events.at, caller.unwrap_or("nobody"));
+            cluster.put(key, note).expect("room");
+        }
+    }
+
+    /// What was noted of one machine.
+    fn noted(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
+        let id = call.arg("id").ok_or("which machine?")?;
+        let note = cluster.row(id).ok_or(format!("nothing of {id}"))?;
+        let mut answer = Answer::new();
+        answer.row(&[("note", &String::from_utf8_lossy(&note))]);
+        Ok(answer)
+    }
+
+    /// Deletes every note, unless it is told not to at the last moment.
+    fn clear(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
+        for row in cluster.rows("").collect::<Vec<_>>() {
+            cluster.delete(&row.key);
+        }
+        match call.arg("stop") {
+            Some(why) => Err(String::from(why)),
+            None => Ok(Answer::new()),
+        }
+    }
+
+    #[test]
+    fn a_plugin_is_told_what_happened_and_is_called() {
+        let mut trial = Trial::new().at(7);
+        trial.event(notes, running("a", &[]));
+        trial.passes(3);
+        trial = trial.caller("ada", "key_1");
+        trial.event(notes, running("a", &[]));
+        trial.event(notes, running("b", &[]));
+        let mut note = |id| {
+            trial.query(noted, &[("id", id)]).map(|answer| {
+                let notes: Vec<&str> = answer.values("note").collect();
+                notes.join(",")
+            })
+        };
+        assert_eq!(note("a").as_deref(), Ok("7 nobody"), "it did not change");
+        assert_eq!(note("b").as_deref(), Ok("10 key_1"));
+        assert_eq!(note("c"), Err(String::from("nothing of c")));
+        assert_eq!(trial.query(noted, &[]), Err(String::from("which machine?")));
+        trial.event_removal(notes, "a");
+        assert_eq!(trial.cluster().row("a"), Some(b"10 key_1".to_vec()));
+
+        let stopped = trial.command(clear, &[("stop", "no")]);
+        assert_eq!(stopped, Err(String::from("no")));
+        assert_eq!(trial.cluster().rows("").count(), 2, "nothing of it is left");
+        assert_eq!(trial.command(clear, &[]), Ok(Answer::new()));
+        assert_eq!(trial.cluster().rows("").count(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a query writes no rows")]
+    fn a_query_that_writes_is_found_out() {
+        let mut trial = Trial::new();
+        let _ = trial.query(
+            |_, cluster| {
+                let _ = cluster.put("k", "v");
+                Ok(Answer::new())
+            },
+            &[],
+        );
     }
 }

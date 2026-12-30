@@ -26,9 +26,18 @@ pub enum Fault {
     CompiledWhenCalled = 1,
     /// A call finds the memory the last one left.
     LeftOver = 2,
+    /// No call runs, as on a computer that cannot run plugins: whatever stops
+    /// one node stops them all.
+    NoneRuns = 6,
     /// The labels of a machine are handed over in whatever order a map gives
-    /// them. The host only keeps the switch: virtax writes the labels.
+    /// them. Of this one and those below the host only keeps the switch: they
+    /// are about what virtax does.
     Unsorted = 3,
+    /// Plugins are told the time by the node's own clock.
+    OwnClock = 4,
+    /// The spare copy a node repeats every change on is given the change
+    /// without what it travels in: when it was put to the log and for whom.
+    Unwrapped = 5,
 }
 
 static PLANTED: AtomicU8 = AtomicU8::new(0);
@@ -67,6 +76,9 @@ pub fn breaks() -> bool {
 }
 
 pub(crate) fn break_once() -> Result<(), Broken> {
+    if is(Fault::NoneRuns) {
+        return Err(Broken(String::from("no plugin runs on this computer")));
+    }
     let before = BREAKS.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
         left.checked_sub(1)
     });

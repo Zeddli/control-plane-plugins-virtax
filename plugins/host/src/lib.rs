@@ -39,6 +39,6 @@ mod rows;
 pub use cache::{compiled, forget};
 pub use call::{Cluster, Placed, Ran};
 pub use failure::{Broken, Failure};
-pub use manifest::{Call, CallKind, Hook, Manifest, Setting, setting_fits};
+pub use manifest::{Call, CallKind, Hook, Manifest, Setting, args_fit, setting_fits};
 pub use module::{Digest, Plugin, Unfit, digest};
 pub use rows::{Held, Wrote};

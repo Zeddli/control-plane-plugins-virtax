@@ -36,13 +36,17 @@ pub(crate) struct Own<'a> {
 
 impl<'a> Own<'a> {
     pub(crate) fn of(cluster: &'a dyn Cluster) -> Self {
-        Self {
-            cluster,
-            wrote: Wrote {
-                rows: BTreeMap::new(),
-                held: cluster.held(),
-            },
-        }
+        let wrote = Wrote {
+            rows: BTreeMap::new(),
+            held: cluster.held(),
+        };
+        Self::after(cluster, wrote)
+    }
+
+    /// The rows as a call finds them that goes on where another left off,
+    /// which `wrote` them.
+    pub(crate) fn after(cluster: &'a dyn Cluster, wrote: Wrote) -> Self {
+        Self { cluster, wrote }
     }
 
     /// What was written, once the call has ended well.

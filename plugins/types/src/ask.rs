@@ -20,6 +20,9 @@ pub enum Kind {
     Network = 4,
     /// [`Point`](crate::Point), by its id.
     Point = 5,
+    /// [`LabelTotal`], by the value: the values of the one label the query
+    /// names the key of. They are listed alone; one of them is a [`Total`].
+    LabelTotal = 6,
 }
 
 impl Kind {
@@ -32,6 +35,7 @@ impl Kind {
             3 => Self::Disk,
             4 => Self::Network,
             5 => Self::Point,
+            6 => Self::LabelTotal,
             _ => return None,
         })
     }
@@ -64,7 +68,8 @@ impl Level {
 /// Which things of a kind are listed.
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct Query {
-    /// Those with this label; all of them without one.
+    /// Those with this label; all of them without one. Of [`Kind::LabelTotal`]
+    /// its key alone counts.
     #[prost(message, optional, tag = "1")]
     pub label: Option<Label>,
     /// Those that come after this id: the last of the page before.
@@ -97,6 +102,32 @@ pub struct Total {
     /// The memory of all of them, in bytes.
     #[prost(uint64, tag = "3")]
     pub memory: u64,
+}
+
+/// What the machines come to that have one value of a label.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct LabelTotal {
+    #[prost(string, tag = "1")]
+    pub value: String,
+    /// As in [`Total`], and never nought: a value no such machine has is not
+    /// listed.
+    #[prost(uint64, tag = "2")]
+    pub machines: u64,
+    #[prost(uint64, tag = "3")]
+    pub cpus: u64,
+    #[prost(uint64, tag = "4")]
+    pub memory: u64,
+}
+
+impl LabelTotal {
+    #[must_use]
+    pub fn total(&self) -> Total {
+        Total {
+            machines: self.machines,
+            cpus: self.cpus,
+            memory: self.memory,
+        }
+    }
 }
 
 /// Which of its own rows a plugin reads.
