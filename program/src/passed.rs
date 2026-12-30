@@ -523,8 +523,17 @@ mod tests {
     /// the two say the same, header and tests left out.
     #[test]
     fn inits_copy_is_kept_in_step() {
+        let init_file = include_str!("../../guest/init/src/passed.rs");
+        assert!(
+            !init_file.contains("// program only:"),
+            "init's copy carries no program-only block"
+        );
+        assert!(
+            !init_file.contains("// :program only"),
+            "init's copy carries no program-only block's end"
+        );
         let here = body(include_str!("passed.rs"));
-        let init = body(include_str!("../../guest/init/src/passed.rs"));
+        let init = body(init_file);
         assert!(here.starts_with("use "), "the header is left out");
         assert_eq!(
             here, init,
