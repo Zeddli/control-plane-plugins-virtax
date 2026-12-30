@@ -1,0 +1,73 @@
+# What Lockstep's plugins cost: how many machines three real control nodes make
+# in a second, and what a plugin adds to a node's own work, with no plugin,
+# with each of the examples (plugins/) and with all three. All of it is
+# measured on one computer, by turns, as others use that computer too: compare
+# the figures of one run, not of two.
+#
+# It runs when its branch is pushed to, and by hand. It holds to the rules
+# release.yml begins with: it reads the repository, publishes nothing and has
+# no secret, and every action is pinned by commit.
+name: Cost
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lockstep]
+    paths-ignore: ["**.md", "plugins/lab/**", ".github/workflows/lab.yml", ".github/workflows/agree.yml"]
+
+concurrency:
+  group: cost-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  cost:
+    name: What plugins cost
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release --locked --package virtax-cluster --example cost
+          cargo test --release --locked --package virtax-control --test plugins_cost --no-run
+
+      - name: Measure a node's own work
+        run: |
+          set -euo pipefail
+          mkdir cost
+          lscpu | sed -n 's/^Model name: *//p' | tee cost/processor
+          target/release/examples/cost | tee cost/node.md
+
+      - name: Measure three control nodes
+        run: |
+          set -euo pipefail
+          cargo test --release --locked --package virtax-control --test plugins_cost -- --ignored --nocapture | tee cost/said
+          grep '^|' cost/said >cost/cluster.md
+        env:
+          PLUGINS_COST: ${{ github.workspace }}/cost/creates.csv
+
+      - name: Show it
+        run: |
+          set -euo pipefail
+          tells() {
+            printf '### %s\n\n%s\n\n%s\n\n' "$1" "$(cat cost/processor)" "$(cat "$2")" >>"$GITHUB_STEP_SUMMARY"
+            echo "::notice title=$1::$(cat cost/processor "$2" | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+          }
+          tells "Machines made by three control nodes" cost/cluster.md
+          tells "What one node does to make a machine" cost/node.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cost
+          path: cost
+          retention-days: 90
+          if-no-files-found: error
