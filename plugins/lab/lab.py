@@ -173,12 +173,14 @@ def table(head, *rows):
 
 def ends(demo, holds, found, page):
     """Ends a demo with whether what it is to show holds, in a sentence. A run
-    on GitHub shows the sentence and the page, too."""
+    on GitHub shows the sentence and the page on its own page, too."""
     word = "PASS" if holds else "FAIL"
     say("", f"{word}: {found}")
-    (LAB / f"{demo}.json").write_text(json.dumps({"demo": demo, "holds": holds, "found": found, "page": page}))
+    result = {"demo": demo, "holds": holds, "found": found, "page": page}
+    (LAB / f"{demo}.json").write_text(json.dumps(result) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as to:
             to.write(f"### {demo}: {word}\n\n{found}\n\n{page}\n\n")
-        print(f"::{'notice' if holds else 'error'} title={demo}::{found}", flush=True)
+        told = f"{found}\n\n{page}".replace("%", "%25").replace("\n", "%0A")
+        say(f"::{'notice' if holds else 'error'} title={demo}::{told}")
     sys.exit(not holds)

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Keeps what the nodes of a lab say of themselves in a folder, for a look at
+# it once the machines are gone. With FAILED set it also says the ends of it
+# as annotations of a GitHub run, which can be read without the run's logs.
+#
+# usage: LAB=... plugins/lab/logs OUT
+set -uo pipefail
+out=${1:?usage: LAB=... plugins/lab/logs OUT}
+mkdir -p "$out"
+
+plain() { sed 's/\x1b\[[0-9;]*m//g; s/\r//g' "$1"; }
+annotate() { printf '::error title=%s::' "$1"; tail -c 3500 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }'; echo; }
+
+cp "$LAB"/*.json "$LAB/cluster.toml" "$out/" 2>/dev/null
+[ ! -f "$LAB/nodes" ] || while read -r name address; do
+    "$LAB/bin/ssh" -n -o ConnectTimeout=5 "$address" "sudo journalctl -a -u 'virtax-*' --no-pager -o short-precise" >"$out/$name.journal"
+    "$LAB/bin/ssh" -n -o ConnectTimeout=5 "$address" 'uname -a; uptime; free -m; df -h /' >"$out/$name.host"
+    cp "$LAB/$name.console" "$out/"
+done <"$LAB/nodes"
+
+[ -n "${FAILED:-}" ] || exit 0
+for step in up near quota meter; do
+    [ ! -f "$out/$step" ] || plain "$out/$step" | annotate "the end of $step"
+done
+for journal in "$out"/*.journal; do
+    [ ! -s "$journal" ] || plain "$journal" | grep -E ' (WARN|ERROR) ' | cut -c1-400 | annotate "$(basename "$journal" .journal) warns"
+done
