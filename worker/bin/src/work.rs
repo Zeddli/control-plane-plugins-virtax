@@ -12390,9 +12390,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         // What is saved is always something its own record can build: a
         // capture's point names the devices its machine had at the ask, and
         // a hibernation and a move carry the machine as its record has it.
-        // Whether the cluster had the point as its hold began: a capture's
-        // has; a hibernation's comes to be with its taking.
-        let had = state.points.contains_key(point);
+        // Whether the cluster had agreed the point as its hold began: a
+        // capture's it has; a hibernation's comes to be with its taking. The
+        // agreed state, never this worker's view: its own report of a
+        // taking, still on its way, is no point the cluster had.
+        let had = self.parts.cluster.agreed().points.contains_key(point);
         let point_named = state
             .points
             .get(point)
@@ -13109,8 +13111,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         Ok(seen) => seen,
                         Err(error) => return self.call_off(state, id, &point, &error).await,
                     };
-                    self.keep(&point, &taken, seen, state.points.contains_key(&point))
-                        .await;
+                    let had = self.parts.cluster.agreed().points.contains_key(&point);
+                    self.keep(&point, &taken, seen, had).await;
                 }
                 // A save cut since the state was taken (failed, or not
                 // answered by a storage server that started again) is
