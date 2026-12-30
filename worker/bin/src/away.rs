@@ -792,6 +792,10 @@ pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::
     if stray_removed(file) {
         tracing::info!(file = %file.display(), "a new file to put memory away in, left beside it by a making anew of an earlier start, is removed");
     }
+    let (strays, bytes) = strays_removed(file);
+    if strays != 0 {
+        tracing::info!(file = %file.display(), strays, bytes, "the new files to put memory away in that makings anew cut short left beside it are removed");
+    }
     if module_holds {
         return Ok(Holding::HeldBesides(holders(file)));
     }
@@ -943,6 +947,63 @@ fn named_file(
         }
     }
     bail!("a new file to put memory away in cannot be made: no random name was free")
+}
+
+/// Removes the new files makings anew cut short left beside `file` under a
+/// random name (`.<base>.anew-<16 hex>`), by unlinking their names and never
+/// opening them: only a plain file of the worker's own (fstatat, no link
+/// followed); a link or another's file of such a name is left as it is.
+/// Answers how many, and how many bytes they held.
+fn strays_removed(file: &Path) -> (usize, u64) {
+    let (Some(directory), Some(base)) = (file.parent(), file.file_name()) else {
+        return (0, 0);
+    };
+    let Ok(held) = std::fs::File::open(directory) else {
+        return (0, 0);
+    };
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return (0, 0);
+    };
+    let prefix = format!(".{}.anew-", base.to_string_lossy());
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let worker = unsafe { libc::geteuid() };
+    let mut removed = (0, 0);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(stamp) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+            continue;
+        };
+        if stamp.len() != 16 || !stamp.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Ok(named) = std::ffi::CString::new(name.as_encoded_bytes()) else {
+            continue;
+        };
+        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fstatat fills the stat it is given, for a NUL-terminated name in an open directory.
+        if unsafe {
+            libc::fstatat(
+                held.as_raw_fd(),
+                named.as_ptr(),
+                found.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            continue;
+        }
+        // SAFETY: fstatat succeeded and filled it.
+        let found = unsafe { found.assume_init() };
+        if found.st_mode & libc::S_IFMT != libc::S_IFREG || found.st_uid != worker {
+            continue;
+        }
+        // SAFETY: unlinkat takes an open directory and a NUL-terminated name, and touches nothing else.
+        if unsafe { libc::unlinkat(held.as_raw_fd(), named.as_ptr(), 0) } == 0 {
+            removed.0 += 1;
+            removed.1 += u64::try_from(found.st_size).unwrap_or(0);
+        }
+    }
+    removed
 }
 
 /// A fresh name beside `base`, of 64 random bits.
@@ -2423,6 +2484,39 @@ mod abi_tests {
         );
         assert_eq!(inode(&file), before, "the file is as it was");
         assert_eq!(std::fs::read(&victim).expect("there"), b"another's");
+    }
+
+    /// A new file of a making anew cut short, under a random name, is
+    /// removed at the start when it is a plain file of the worker's; a link
+    /// of such a name, and what it names, are left as they are.
+    #[test]
+    fn a_new_file_of_a_random_name_a_making_anew_left_is_removed_at_the_start() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = private_file(directory.path(), 4096, b"kept");
+        let held = std::fs::File::open(directory.path()).expect("the directory");
+        let (left, name) = named_file(&held, std::ffi::OsStr::new("memory")).expect("left");
+        left.set_len(8192).expect("its size");
+        drop(left);
+        let victim = directory.path().join("victim");
+        std::fs::write(&victim, b"another's").expect("a file");
+        let linked = directory.path().join(".memory.anew-00000000000000aa");
+        std::os::unix::fs::symlink(&victim, &linked).expect("a link of that name");
+        assert_eq!(strays_removed(&file), (1, 8192), "one, of 8192 bytes");
+        assert!(
+            !directory.path().join(&name).exists(),
+            "the worker's is removed"
+        );
+        assert!(
+            std::fs::symlink_metadata(&linked)
+                .expect("there")
+                .file_type()
+                .is_symlink(),
+            "the link is left"
+        );
+        assert_eq!(std::fs::read(&victim).expect("there"), b"another's");
+        assert_eq!(&std::fs::read(&file).expect("read")[..4], b"kept");
+        assert_eq!(strays_removed(&file), (0, 0), "none left");
     }
 
     /// A directory above the put-away file that another user may write in
