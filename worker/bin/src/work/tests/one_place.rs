@@ -114,7 +114,7 @@ fn a_sound_point_is_made_as_it_is() {
     ];
     let chains = Chains {
         points: vec![(MachineId::from("src"), layers(&["src.0a"]))],
-        regions: Vec::new(),
+        ..Chains::default()
     };
     let (kept, said) =
         one_per_place(&MachineId::from("m"), regions.clone(), &chains).expect("started");
@@ -137,7 +137,8 @@ fn started(
     points: &[(&str, &[&str])],
     running: &[(&str, &[&str])],
 ) -> Result<Vec<Region>, String> {
-    let chains = Chains {
+    let chains = with_live(Chains {
+        live: Vec::new(),
         points: points
             .iter()
             .map(|(of, chain)| (MachineId::from(*of), layers(chain)))
@@ -146,7 +147,7 @@ fn started(
             .iter()
             .map(|(of, chain)| (MachineId::from(*of), layers(chain)))
             .collect(),
-    };
+    });
     one_per_place(&MachineId::from(of), regions, &chains).map(|(kept, _)| kept)
 }
 
@@ -288,7 +289,8 @@ fn a_start_from_regions_recorded_twice_over_three_captures_makes_none_uncertain(
             layers: chain(&[&a_made, &a_2, &c_3]),
         },
     ];
-    let chains = Chains {
+    let chains = with_live(Chains {
+        live: Vec::new(),
         points: [
             first
                 .iter()
@@ -310,7 +312,7 @@ fn a_start_from_regions_recorded_twice_over_three_captures_makes_none_uncertain(
             (c.clone(), chain(&[&a_made, &a_2, &c_3])),
             (c.clone(), chain(&[&c_made, &c_4])),
         ],
-    };
+    });
     let started = one_per_place(&a, last, &chains);
     assert!(
         started.is_err(),
@@ -318,14 +320,47 @@ fn a_start_from_regions_recorded_twice_over_three_captures_makes_none_uncertain(
     );
 }
 
-/// A merge never folds layers of a region that is not certainly the
-/// machine's own into one named for it: that would take away the names the
-/// start reads. Here the other machine is gone and no point names its
-/// layers, so nothing else holds them back.
+/// A machine on a worker whose record holds `regions`.
+fn on_a_worker(regions: Vec<Region>) -> crate::state::Machine {
+    use crate::state::{Boot, InterruptController, Phase, Shape};
+    crate::state::Machine {
+        interrupt_controller: InterruptController::GicV3,
+        most: None,
+        shape: Shape {
+            cpus: 1,
+            memory: GIB,
+            boot: "root".into(),
+            nets: Vec::new(),
+        },
+        boot: Boot::Kernel {
+            kernel: "/kernel".into(),
+            command_line: String::new(),
+            assets: None,
+        },
+        disks: Vec::new(),
+        on: Some("worker-0".into()),
+        phase: Phase::Running,
+        wanted: Phase::Running,
+        from: None,
+        regions,
+        moving: None,
+        gently: None,
+        held_still_at_most: None,
+        ended: None,
+        arriving: None,
+        begin: None,
+    }
+}
+
+/// A merge never folds layers of a region a start would not make into one
+/// named for the machine: that would take away the names the start reads.
+/// Where the machine's record holds two regions at the place it is judged
+/// strictly, and here nothing tells its base: nothing is merged. Alone in
+/// its place, with no machine running on a layer of it, it merges as before.
 #[test]
-fn a_merge_takes_nothing_of_a_region_not_certainly_the_machine_s_own() {
+fn a_merge_takes_nothing_of_a_region_a_start_would_not_make() {
     let mut state = crate::state::State::new(64 << 20, Vec::new());
-    for layer in ["b.01", "b.02", "a.01", "a.02"] {
+    for layer in ["b.01", "b.02", "a.00", "a.01", "a.02"] {
         state.memory.insert(
             MemoryLayerName::from(layer),
             crate::state::MemoryLayer {
@@ -337,40 +372,23 @@ fn a_merge_takes_nothing_of_a_region_not_certainly_the_machine_s_own() {
         );
     }
     let a = MachineId::from("a");
+    let under = layers(&["b.01", "b.02", "a.01"]);
+    let own = MemoryLayerName::from("a.02");
+    assert!(
+        !mergeable(&state, &a, (0, GIB), &under, &own).is_empty(),
+        "alone: merged"
+    );
+    state.machines.insert(
+        a.clone(),
+        on_a_worker(vec![
+            region(0, &["b.01", "b.02", "a.01", "a.02"]),
+            region(0, &["a.00"]),
+        ]),
+    );
     assert_eq!(
-        mergeable(
-            &state,
-            &a,
-            &layers(&["b.01", "b.02", "a.01"]),
-            &MemoryLayerName::from("a.02")
-        ),
+        mergeable(&state, &a, (0, GIB), &under, &own),
         Vec::<MemoryLayerName>::new(),
-        "nothing of an uncertain region is merged"
-    );
-    assert_eq!(
-        mergeable(
-            &state,
-            &a,
-            &layers(&["a.00", "a.01"]),
-            &MemoryLayerName::from("a.02")
-        )
-        .len(),
-        0,
-        "a.00 is not whole: no run of two"
-    );
-    state.memory.insert(
-        MemoryLayerName::from("a.00"),
-        state.memory[&MemoryLayerName::from("a.01")].clone(),
-    );
-    assert_eq!(
-        mergeable(
-            &state,
-            &a,
-            &layers(&["a.00", "a.01"]),
-            &MemoryLayerName::from("a.02")
-        ),
-        layers(&["a.00", "a.01"]),
-        "the machine's own region merges as before"
+        "beside another region at its place: nothing merged"
     );
 }
 
@@ -410,4 +428,70 @@ fn a_copy_an_older_build_merged_wakes_and_moves_from_its_own_point() {
     let kept =
         started("copy", regions.clone(), &[], &[("copy", running)]).expect("it wakes and moves");
     assert_eq!(kept, regions);
+}
+
+/// `chains` with the live layer of every region it has, every machine taken
+/// as on a worker.
+fn with_live(mut chains: Chains) -> Chains {
+    let points = &chains.points;
+    chains.live = chains
+        .regions
+        .iter()
+        .filter_map(|(machine, chain)| chain.last().map(|top| (machine.clone(), top.clone())))
+        .filter(|(machine, top)| {
+            !points
+                .iter()
+                .any(|(of, chain)| of == machine && chain.contains(top))
+        })
+        .collect();
+    chains
+}
+
+/// A capture's new Regions row is on its way (or lost) while its point,
+/// listing the layer frozen, is in: the machine's row still shows that layer
+/// as its top. A copy of a copy of that point lies on it too, and starts:
+/// a top a point of its own machine lists is frozen, never live.
+#[test]
+fn a_copy_of_a_copy_starts_while_its_source_s_new_row_is_on_its_way() {
+    let regions = vec![region(0, &["y.0a", "y.0b", "x.01"])];
+    assert!(
+        started(
+            "x",
+            regions,
+            &[("y", &["y.0a", "y.0b"]), ("x", &["y.0a", "y.0b", "x.01"])],
+            &[("y", &["y.0a", "y.0b"])],
+        )
+        .is_ok()
+    );
+}
+
+/// A copy an older build merged ([copy.0m, src.0c, copy…]), alone in its
+/// place, with nothing else holding its layers, merges again: the guard
+/// judges it as a start judges a lone region.
+#[test]
+fn a_copy_an_older_build_merged_merges_again() {
+    let mut state = crate::state::State::new(64 << 20, Vec::new());
+    for layer in ["copy.0m", "src.0c", "copy.0d", "copy.0e", "copy.0f"] {
+        state.memory.insert(
+            MemoryLayerName::from(layer),
+            crate::state::MemoryLayer {
+                size: 4096,
+                segments: Vec::new(),
+                whole: true,
+                here: Default::default(),
+            },
+        );
+    }
+    let copy = MachineId::from("copy");
+    assert!(
+        !mergeable(
+            &state,
+            &copy,
+            (0, GIB),
+            &layers(&["copy.0m", "src.0c", "copy.0d", "copy.0e"]),
+            &MemoryLayerName::from("copy.0f"),
+        )
+        .is_empty(),
+        "it merges"
+    );
 }

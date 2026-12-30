@@ -278,21 +278,37 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 /// the layers it had, which stay in the pool while it names them. Another
 /// machine's region always holds its layers back.
 ///
-/// A region that is not certainly the machine's own ([`uncertain`], as a
-/// start reads it) is never merged: the merged layer is named for the
-/// machine, and would take away the names that tell.
+/// A region a start would not make ([`uncertain`], judged as a start judges
+/// its place) is never merged: the merged layer is named for the machine,
+/// and would take away the names that tell.
 fn mergeable(
     state: &State,
     id: &MachineId,
+    (at, size): (u64, u64),
     under: &[MemoryLayerName],
     own: &MemoryLayerName,
 ) -> Vec<MemoryLayerName> {
     let whole = Region {
-        at: 0,
-        size: 0,
+        at,
+        size,
         layers: under.iter().chain(std::iter::once(own)).cloned().collect(),
     };
-    if uncertain(id, &whole, &Chains::of(state), Sure::Certain).is_some() {
+    // Judged as a start judges the place: strictly only where the
+    // machine's record holds several regions there.
+    let beside = state.machines.get(id).map_or(0, |machine| {
+        machine
+            .regions
+            .iter()
+            .filter(|other| {
+                other.at < at.saturating_add(size) && at < other.at.saturating_add(other.size)
+            })
+            .count()
+    });
+    let sure = match beside > 1 {
+        true => Sure::Certain,
+        false => Sure::UnlessDisproved,
+    };
+    if uncertain(id, &whole, &Chains::of(state), sure).is_some() {
         return Vec::new();
     }
     let points_hold = under.len() < MOST_LAYERS / 2;
@@ -3689,17 +3705,40 @@ fn made_for(layer: &MemoryLayerName) -> Option<&str> {
 }
 
 /// The chains of layers the record holds, by the machine each is of: every
-/// point's regions, and every machine's regions as it runs them now (their
-/// own layer last).
+/// point's regions, and every machine's regions as the record has them now
+/// (their own layer last); and the live layers, the own layers of the
+/// regions of the machines that are on a worker, but for one a point of its
+/// own machine lists (frozen by a capture whose new row is still on its way,
+/// or lost): a hibernated or stopped machine's regions run on nothing, and a
+/// lender's live layer is never in its own points.
 #[derive(Debug, Default)]
 pub(super) struct Chains {
     pub(super) points: Vec<(MachineId, Vec<MemoryLayerName>)>,
     pub(super) regions: Vec<(MachineId, Vec<MemoryLayerName>)>,
+    pub(super) live: Vec<(MachineId, MemoryLayerName)>,
 }
 
 impl Chains {
     pub(super) fn of(state: &State) -> Self {
         Self {
+            live: state
+                .machines
+                .iter()
+                .filter(|(_, machine)| machine.on.is_some())
+                .flat_map(|(id, machine)| {
+                    machine.regions.iter().filter_map(move |region| {
+                        region.layers.last().map(|top| (id.clone(), top.clone()))
+                    })
+                })
+                // A top a point of its own machine lists is frozen: its new
+                // own layer's row is on its way, or was lost.
+                .filter(|(id, top)| {
+                    !state
+                        .points
+                        .values()
+                        .any(|point| point.of == *id && point.memory().any(|layer| layer == top))
+                })
+                .collect(),
             points: state
                 .points
                 .values()
@@ -3744,8 +3783,8 @@ enum Sure {
 /// run of `of`'s own layers, and its base is a copy's: the frozen layers of
 /// a point, never another machine's live memory. With
 /// [`Sure::UnlessDisproved`] it is disproved only when one of its layers is
-/// the live layer of a region another machine runs (the top of its chain in
-/// `chains`). With [`Sure::Certain`], read in the record's chains, it is
+/// the live layer of a region another machine on a worker runs (the top of
+/// its chain, `chains.live`). With [`Sure::Certain`], read in the record's chains, it is
 /// disproved also when:
 /// - (i) a layer above the lowest of `of`'s is another machine's: a freeze
 ///   another machine made of our memory; or no layer is `of`'s and one is
@@ -3767,17 +3806,10 @@ fn uncertain(of: &MachineId, region: &Region, chains: &Chains, sure: Sure) -> Op
         // its source's layers over its own, and (i) and (iii) would refuse
         // it. A sound chain never holds a layer another machine runs on.
         return chains
-            .regions
+            .live
             .iter()
-            .find(|(machine, chain)| {
-                machine != of && chain.last().is_some_and(|live| layers.contains(live))
-            })
-            .map(|(machine, chain)| {
-                format!(
-                    "its layer {} is one machine {machine} runs on",
-                    chain.last().map_or("", |live| live.0.as_str())
-                )
-            });
+            .find(|(machine, live)| machine != of && layers.contains(live))
+            .map(|(machine, live)| format!("its layer {live} is one machine {machine} runs on"));
     }
     let named: Vec<Option<&str>> = layers.iter().map(made_for).collect();
     if sure == Sure::Certain
@@ -3807,12 +3839,13 @@ fn uncertain(of: &MachineId, region: &Region, chains: &Chains, sure: Sure) -> Op
         ));
     }
     let (base, own) = layers.split_at(lowest);
-    if let Some((machine, chain)) = chains.regions.iter().find(|(machine, chain)| {
-        machine != of && chain.last().is_some_and(|live| base.contains(live))
-    }) {
+    if let Some((machine, live)) = chains
+        .live
+        .iter()
+        .find(|(machine, live)| machine != of && base.contains(live))
+    {
         return Some(format!(
-            "the layer {} under the machine's own is one machine {machine} runs on",
-            chain.last().map_or("", |live| live.0.as_str())
+            "the layer {live} under the machine's own is one machine {machine} runs on"
         ));
     }
     for (machine, chain) in chains.points.iter().chain(&chains.regions) {
@@ -10744,7 +10777,18 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .regions
             .iter()
             .filter(|region| region.under.len() + 1 > self.longest)
-            .map(|region| (region, mergeable(state, id, &region.under, &region.own)))
+            .map(|region| {
+                (
+                    region,
+                    mergeable(
+                        state,
+                        id,
+                        (region.at, region.size),
+                        &region.under,
+                        &region.own,
+                    ),
+                )
+            })
             .find(|(_, run)| !run.is_empty())
         else {
             return Ok(());
