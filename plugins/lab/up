@@ -101,15 +101,17 @@ NETWORK
         -drive "file=$lab/$name.img,if=virtio,cache=unsafe,discard=unmap,detect-zeroes=unmap" \
         -drive "file=$lab/$name.seed,if=virtio,format=raw,readonly=on" \
         -netdev "tap,id=net,ifname=tap-$name,script=no,downscript=no" \
-        -device "virtio-net-pci,netdev=net,mac=52:54:00:77:00:$number"
+        -device "virtio-net-pci,netdev=net,mac=52:54:00:77:00:$number" </dev/null
 done <<<"$nodes"
 
 while read -r name address; do
-    until ssh -o ConnectTimeout=3 "$address" true 2>/dev/null; do
+    until ssh -n -o ConnectTimeout=3 "$address" true 2>/dev/null; do
         [ "$SECONDS" -lt 420 ] || { echo "$name cannot be reached" >&2; tail -20 "$lab/$name.console" >&2; exit 1; }
         sleep 1
     done
-    ssh -n "$address" 'cloud-init status --wait >/dev/null || cloud-init status --long'
+    # It says what went wrong, when anything did, and the installer finds out
+    # whether that matters.
+    ssh -n "$address" 'cloud-init status --wait >/dev/null || cloud-init status --long; true'
     say "$name is up: $(ssh -n "$address" uname -r)"
 done <"$lab/nodes"
 

@@ -1,8 +1,8 @@
 """What the demos share: the cluster that plugins/lab/up made, vx, and how a
 demo says what it found.
 
-LAB is the folder `up` was given. MODULES is where the example plugins are,
-when they are not where cargo puts them, and IMAGE what machines are made of.
+LAB is the folder `up` was given, and MODULES where the example plugins are,
+when they are not where cargo puts them.
 """
 
 import json
@@ -17,7 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 LAB = pathlib.Path(os.environ.get("LAB") or sys.exit("LAB is not set: it is the folder plugins/lab/up made")).resolve()
 EXAMPLES = pathlib.Path(__file__).resolve().parent.parent / "examples"
 MODULES = pathlib.Path(os.environ.get("MODULES", EXAMPLES / "target/wasm32v1-none/release"))
-IMAGE = os.environ.get("IMAGE", "docker.io/library/busybox:1.37")
+# What machines are made of: the same image from one registry or the other.
+IMAGES = ("docker.io/library/busybox:1.37", "public.ecr.aws/docker/library/busybox:1.37")
 
 NODES = dict(line.split() for line in (LAB / "nodes").read_text().splitlines())
 CONTROLS = [name for name in NODES if name.startswith("ctl-")]
@@ -110,13 +111,27 @@ def leader(asked=CONTROLS):
     return None
 
 
+def image():
+    """The disk that every machine's is a copy of."""
+    kept = [disk["id"] for disk in vx("disk", "list", "--name", "lab-image")["disks"] if disk["ready"]]
+    if kept:
+        return kept[0]
+    for name in IMAGES:
+        disk = vx("disk", "from-image", name, "--name", "lab-image")["id"]
+        try:
+            vx("disk", "wait", disk)
+            return disk
+        except Refused as refused:
+            say(f"no disk from {name}: {refused}")
+            vx("disk", "remove", disk)
+    sys.exit("FAIL: there is no image to make machines of")
+
+
 def disks(count):
     """That many disks of the image, each for one machine to start from."""
-    kept = vx("disk", "list", "--name", "lab-image")["disks"]
-    image = (kept[0] if kept else vx("disk", "from-image", IMAGE, "--name", "lab-image"))["id"]
-    vx("disk", "wait", image)
+    of = image()
     with ThreadPoolExecutor(8) as pool:
-        return list(pool.map(lambda _: vx("disk", "copy", image)["id"], range(count)))
+        return list(pool.map(lambda _: vx("disk", "copy", of)["id"], range(count)))
 
 
 def machines(*of, at=CONTROLS[0]):

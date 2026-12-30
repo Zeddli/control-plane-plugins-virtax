@@ -183,6 +183,13 @@ jobs:
           UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
 
       # Each with a recording: `scriptreplay` shows it again as it went.
+      # meter comes first: it counts the log from its first change on, and a
+      # node lets go of the oldest after some thousands.
+      - name: meter
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        timeout-minutes: 12
+        run: script -qefc plugins/lab/meter -O said/meter -T said/meter.timing
+
       - name: near
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         timeout-minutes: 12
@@ -192,11 +199,6 @@ jobs:
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         timeout-minutes: 12
         run: script -qefc plugins/lab/quota -O said/quota -T said/quota.timing
-
-      - name: meter
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        timeout-minutes: 12
-        run: script -qefc plugins/lab/meter -O said/meter -T said/meter.timing
 
       - name: Keep what the nodes say
         if: ${{ !cancelled() && steps.processor.outputs.fits }}
