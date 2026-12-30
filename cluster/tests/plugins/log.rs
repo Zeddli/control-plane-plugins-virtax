@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use lockstep_built::{CHAOS, METER, NEAR, QUOTA};
 use lockstep_host::limits;
 use lockstep_types::place::{Placing, Why, Worker, write};
-use virtax_cluster::asked::{Envelope, enclosed};
+use virtax_cluster::asked::{Envelope, enclosed, opened};
 use virtax_cluster::proto::change::Change as C;
 use virtax_cluster::proto::reported::Reported;
 use virtax_cluster::proto::stored_layer_name::Name;
@@ -165,6 +165,29 @@ pub fn installed_and_off() -> Vec<Change> {
             })),
         })
         .collect()
+}
+
+/// `changes` with every plugin in `mode` that one of them turns on or puts in
+/// shadow.
+pub fn all_in(mode: PluginMode, changes: Vec<Change>) -> Vec<Change> {
+    let other = |given: &mut i32| {
+        if *given != i32::from(PluginMode::Off) {
+            *given = mode.into();
+        }
+    };
+    let each = |change| {
+        let (by, mut change) = opened(change);
+        match &mut change.change {
+            Some(C::InstallPlugin(install)) => other(&mut install.mode),
+            Some(C::SetPluginMode(set)) => other(&mut set.mode),
+            _ => {}
+        }
+        match by {
+            Some(by) => enclosed(change, by),
+            None => change,
+        }
+    };
+    changes.into_iter().map(each).collect()
 }
 
 /// The log of `seed`: `steps` steps of virtax's generator, and more among
@@ -396,6 +419,7 @@ impl Log {
         self.plugins.push((id.clone(), module));
         let mode = match self.dice.roll(8) {
             0 => PluginMode::Off,
+            1 => PluginMode::Shadow,
             _ => PluginMode::On,
         };
         let labels = self.labels();
@@ -558,8 +582,9 @@ impl Log {
         let Some((plugin, _)) = self.dice.of(&self.plugins).cloned() else {
             return;
         };
-        let mode = match self.dice.roll(3) {
-            0 => PluginMode::Off,
+        let mode = match self.dice.roll(6) {
+            0 | 1 => PluginMode::Off,
+            2 => PluginMode::Shadow,
             _ => PluginMode::On,
         };
         self.mode(plugin, mode);

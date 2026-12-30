@@ -38,7 +38,7 @@ use metered::{Amount, Count};
 use paths::{PATHS, Path, along, start};
 use virtax_cluster::apply::{Outcome, apply_to};
 use virtax_cluster::asked::itself;
-use virtax_cluster::proto::{self, Change, PluginFailure, PluginHook};
+use virtax_cluster::proto::{self, Change, PluginFailure, PluginHook, PluginMode};
 use virtax_cluster::state::{Machines, PluginRows, Plugins, State};
 use virtax_machine::proto as model;
 
@@ -159,6 +159,9 @@ struct Seen {
     /// The changes after which some machine is on another worker than virtax
     /// would have chosen, by the kind of the change.
     chosen: BTreeMap<String, usize>,
+    /// The changes that a plugin in shadow would have refused, and those with
+    /// a machine it would have put elsewhere.
+    in_shadow: (usize, usize),
 }
 
 /// The kind of a change, as its name in the protocol.
@@ -170,6 +173,17 @@ fn kind(change: &Change) -> String {
         .next()
         .map(String::from)
         .unwrap_or_default()
+}
+
+/// What is noted of all that are in shadow.
+fn noted(state: &State) -> BTreeMap<String, (u64, u64)> {
+    let plugins = state.table::<Plugins>().in_order();
+    plugins
+        .filter_map(|plugin| {
+            let noted = plugin.in_shadow.as_ref()?;
+            Some((plugin.id.clone(), (noted.refused, noted.elsewhere)))
+        })
+        .collect()
 }
 
 /// Follows the log of `seed`. What its meter says at the end is what a count
@@ -187,6 +201,12 @@ fn seen(seed: u64) -> Seen {
         let outcome = apply_to(&mut state, change.clone());
         if choices::chosen_otherwise(&before, &change, &outcome, &state) {
             *seen.chosen.entry(kind.clone()).or_default() += 1;
+        }
+        let had = noted(&before);
+        for (plugin, (refused, elsewhere)) in noted(&state) {
+            let had = had.get(&plugin).copied().unwrap_or_default();
+            seen.in_shadow.0 += usize::from(refused > had.0);
+            seen.in_shadow.1 += usize::from(elsewhere > had.1);
         }
         if kind.contains("Plugin") {
             let (done, refused) = seen.of_plugins.entry(kind).or_default();
@@ -283,6 +303,10 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
     let by_failing = sum(&|seen| seen.refused.values().map(|of| of.1).sum());
     println!("{chosen} chosen, {said_why} refused with a reason, {by_failing} by a failure");
     assert!(chosen >= 100 && said_why >= 100 && by_failing >= 100);
+    let would_refuse = sum(&|seen| seen.in_shadow.0);
+    let would_choose = sum(&|seen| seen.in_shadow.1);
+    println!("in shadow: {would_refuse} would be refused, {would_choose} would go elsewhere");
+    assert!(would_refuse >= 20 && would_choose >= 20);
     // One that fails at `admit` goes on refusing what it is asked about.
     for (hook, is) in [
         (PluginHook::Place, true),
@@ -327,7 +351,8 @@ fn both_refused_a_node(one: &Outcome, other: &Outcome) -> bool {
 }
 
 /// Applies `changes` to `one` and to `other`, to that as `others` has them:
-/// they must do the same all the way but for their fields `but`.
+/// they must do the same all the way but for their fields `but`, and for what
+/// a change to a plugin itself is answered with, which tells of the plugin.
 fn do_the_same(
     (mut one, changes): (State, Vec<Change>),
     (mut other, others): (State, Vec<Change>),
@@ -341,7 +366,8 @@ fn do_the_same(
         let there = apply_to(&mut other, as_other);
         assert!(
             paths::written(&shape, &here) == paths::written(&shape, &there)
-                || both_refused_a_node(&here, &there),
+                || both_refused_a_node(&here, &there)
+                || kind(&change).contains("Plugin"),
             "change {at}, {change:?}: {here:?}, but {there:?}"
         );
         if at % 50 == 0 || at == last {
@@ -398,6 +424,32 @@ fn plugins_that_are_off_do_nothing() {
         let changes = log::asked(seed, generator::generated(seed, STEPS, RULES));
         do_the_same((without, changes.clone()), (with, changes), &OF_THE_PLUGINS);
     });
+}
+
+/// A plugin in shadow is asked all that one that is on is, and alters nothing:
+/// with every plugin of a log in shadow the cluster does what it does with
+/// every one off, whatever they answer, and however they fail.
+#[test]
+fn plugins_in_shadow_alter_nothing_but_what_is_kept_of_them() {
+    let would = at_once(&SEEDS, |seed| {
+        let of = |mode| log::all_in(mode, log::generated(seed, STEPS));
+        do_the_same(
+            (start(RULES, seed), of(PluginMode::Off)),
+            (start(RULES, seed), of(PluginMode::Shadow)),
+            &OF_THE_PLUGINS,
+        );
+        let mut state = start(RULES, seed);
+        let mut most = (0, 0);
+        for change in of(PluginMode::Shadow) {
+            apply_to(&mut state, change);
+            for (refused, elsewhere) in noted(&state).into_values() {
+                most = (most.0.max(refused), most.1.max(elsewhere));
+            }
+        }
+        most
+    });
+    println!("the most one would have refused and chosen, by seed: {would:?}");
+    assert!(would.iter().all(|most| most.0 > 10 && most.1 > 10));
 }
 
 /// Where the machines of one point go when nobody says where, by worker.
