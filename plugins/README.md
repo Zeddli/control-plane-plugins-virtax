@@ -176,15 +176,27 @@ The claim is one sentence: the same log gives the same state on every node, what
 | An install is on every node or on none | The leader is killed in the middle of 50 installs, each time at another moment | [`plugins_crash.rs`](../control/bin/tests/plugins_crash.rs) |
 | A node that knows nothing of plugins stays out | It is refused as it joins, and told why | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
 | Nor can it be installed, or put there by hand | On real machines virtax's own installer refuses to put 0.1.25 on the cluster. A control node that is given its program by hand refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
-| The examples do on real machines what they say | Three control nodes and two workers, installed by virtax's own installer, start real machines from a real image. [One run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854) did it on two such clusters, and [an earlier one](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945) on three | [`lab.yml`](../.github/workflows/lab.yml), with [`near`](lab/near), [`quota`](lab/quota) and [`meter`](lab/meter) |
-
-`near` saves memory, and hardly any time. Ten starts together took 1.2 to 1.9 s with it and 1.4 to 2.1 s without on four of those five clusters. On the fifth they took 5.4 s with it and 2.3 s without, as one of them took 3.4 s: why, is not known.
 
 ```bash
 cargo test -p lockstep-host
 cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_planted
 cargo test -p virtax-control --test plugins --test plugins_crash
 ```
+
+### On real machines
+
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. [Four](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945) [such](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854) [runs](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630006) [so far](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502166) made ten clusters:
+
+| Demo | What it does | What came of it |
+| --- | --- | --- |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 10 of 10 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 261 MiB in place of 473 to 480 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 10 of 10 there were 10 machines, the same on every control node, and 90 creates were refused |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice | On 10 of 10 every control node had the same sums, and so had a count of its log by another program |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.25 on the cluster, by its installer and then by hand | On 7 of 7 it was refused both ways, and the node caught up once it had this build again. The first run gave the installer a file it could not read |
+
+`near` saves memory, and no time. Of 100 starts with it and 100 without, half took up to 0.17 s and 0.16 s. Three of each took a little over 3 s: a start does that now and then, whether there are plugins or not.
+
+This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for sixteen computers and uses those that fit.
 
 ## What it costs
 

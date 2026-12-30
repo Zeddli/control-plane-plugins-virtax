@@ -6,17 +6,19 @@ A plugin is one small WebAssembly file that takes part in virtax's control plane
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
-Three come with it. This is what they did on two real clusters, each of three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854)). Where there are two figures, each cluster has its own:
+Three come with it. This is what they did on ten real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
-| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 474 and 473 MiB held. With `near` all are on one worker, which loads it once: **255 and 261 MiB** |
-| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 93 and 85 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
-| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | 114 and 64 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
+| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 473 to 480 MiB held. With `near` all are on one worker, which loads it once: **255 to 261 MiB** |
+| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 85 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | Up to 116 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
 
 - **A node of virtax's own 0.1.25 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
 - **What it costs:** a node needs 274 µs to make a machine on one of GitHub's processors and 251 µs on another. Each of the three plugins adds 33 to 75 µs on the first and 129 to 154 µs on the second. [The figures](plugins/README.md#what-it-costs).
-- **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage), a TypeScript client, and a way to try a plugin without it taking effect.
+- **A plugin can be tried first.** In shadow it is asked like any other, and its answers do not count: `vx plugin get` says [what it would have refused](plugins/README.md#trying-one).
+- **Programs use them, too:** `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate.
+- **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage).
 - **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
 To build the examples and check one on your own computer, with Rust and a C compiler and no cluster:
