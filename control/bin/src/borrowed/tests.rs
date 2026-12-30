@@ -192,3 +192,115 @@ fn an_overlap_of_only_the_machine_s_own_layers_is_not_said() {
     taken(&mut state, "pnt_o", A, &[(0, &[&a1]), (0, &[&a2])]);
     assert_eq!(said(&state, "pnt_o"), None);
 }
+
+/// `machine`'s current region `ordinal`, its layers oldest first.
+fn region(state: &mut State, machine: &str, ordinal: u64, layers: &[&str]) {
+    let Ok(_) = state.put::<Regions>(virtax_cluster::state::Region {
+        ordinal,
+        region: virtax_cluster::proto::MachineRegion {
+            machine: machine.to_owned(),
+            at: ordinal * GIB,
+            size: GIB,
+            layers: layers.iter().map(|layer| (*layer).to_owned()).collect(),
+        },
+    });
+}
+
+fn runs(state: &State, machine: &str) -> Option<Running> {
+    running_over(state)
+        .into_iter()
+        .find(|found| found.machine == machine)
+}
+
+/// A machine started on another machine's region, which that machine runs
+/// on still: a layer under its own is the other's newest. Said, as certain,
+/// with both machines; the other machine is not said.
+#[test]
+fn a_machine_on_a_layer_another_runs_on_is_said_with_both_machines() {
+    let mut state = State::default();
+    let (b0, b1, a1) = (own(B, "b0"), own(B, "b1"), own(A, "a1"));
+    region(&mut state, B, 0, &[&b0, &b1]);
+    region(&mut state, A, 0, &[&b0, &b1, &a1]);
+    assert_eq!(
+        runs(&state, A),
+        Some(Running {
+            machine: A.to_owned(),
+            other: B.to_owned(),
+            sure: Sure::Certain,
+        })
+    );
+    assert_eq!(runs(&state, B), None);
+}
+
+/// A machine whose region's newest layer is another machine's: certain.
+#[test]
+fn a_machine_whose_newest_layer_is_another_s_is_said() {
+    let mut state = State::default();
+    let (a0, b2) = (own(A, "a0"), own(B, "b2"));
+    region(&mut state, A, 0, &[&a0]);
+    region(&mut state, A, 1, &[&a0, &b2]);
+    assert_eq!(runs(&state, A).map(|found| found.sure), Some(Sure::Certain));
+}
+
+/// A copy over its source's point, the source running on past it, is no
+/// sign: the copy lies on the point's frozen layers, never on what the
+/// source runs on now.
+#[test]
+fn a_copy_over_its_running_source_s_point_is_not_said() {
+    let mut state = State::default();
+    let (b0, b2, a1) = (own(B, "b0"), own(B, "b2"), own(A, "a1"));
+    taken(&mut state, "pnt_b", B, &[(0, &[&b0])]);
+    region(&mut state, B, 0, &[&b0, &b2]);
+    region(&mut state, A, 0, &[&b0, &a1]);
+    assert_eq!(running_over(&state), Vec::new());
+}
+
+/// A line of copies whose ancestors are all gone: other machines' layers
+/// under its own, none of them run on, none above its own. Not said.
+#[test]
+fn a_line_of_copies_whose_ancestors_are_gone_is_not_said() {
+    let mut state = State::default();
+    let c = "mch_00000000000000000c0c";
+    let (c0, b0, a1) = (own(c, "c0"), own(B, "b0"), own(A, "a1"));
+    region(&mut state, A, 0, &[&c0, &b0, &a1]);
+    assert_eq!(running_over(&state), Vec::new());
+}
+
+/// Another machine's layer above one of the machine's own, the other not
+/// running: said as "may be".
+#[test]
+fn another_machine_s_layer_above_one_of_its_own_may_be_said() {
+    let mut state = State::default();
+    let (a0, b0, a1) = (own(A, "a0"), own(B, "b0"), own(A, "a1"));
+    region(&mut state, A, 0, &[&a0, &b0, &a1]);
+    assert_eq!(
+        runs(&state, A),
+        Some(Running {
+            machine: A.to_owned(),
+            other: B.to_owned(),
+            sure: Sure::MayBe,
+        })
+    );
+}
+
+/// Layers named otherwise than a machine's own layers: a layer another
+/// machine runs on now is found by its name whatever the name, so that sign
+/// still says the machine; the signs read from whose a layer is (its newest,
+/// one above its own) say nothing of such layers.
+#[test]
+fn a_layer_another_runs_on_is_found_whatever_its_name_and_the_others_need_own_names() {
+    let mut state = State::default();
+    region(&mut state, "m-b", 0, &["b0", "b1"]);
+    region(&mut state, A, 0, &["b0", "b1", &own(A, "a1")]);
+    assert_eq!(
+        runs(&state, A),
+        Some(Running {
+            machine: A.to_owned(),
+            other: String::from("m-b"),
+            sure: Sure::Certain,
+        })
+    );
+    let mut state = State::default();
+    region(&mut state, A, 0, &[&own(A, "a0"), "b-old", "b-newest"]);
+    assert_eq!(running_over(&state), Vec::new());
+}
