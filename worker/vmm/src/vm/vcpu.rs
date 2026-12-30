@@ -280,6 +280,13 @@ pub const SAMPLED_EVERY: Duration = Duration::from_secs(1);
 /// it refuses it at the restore). Every machine of a host whose KVM keeps
 /// nested state is watched, whatever its kind: an oci machine's kernel loads
 /// modules and kexecs, so code of its own may enter VMX or SVM.
+///
+/// The flag is kept for life, never aged out by looks that find nothing: it
+/// decides only whether a move to a worker whose vmm reads no nested state
+/// (an older build, during an upgrade) is refused before the hold, and a
+/// machine that says it holds none when it does is refused by that worker
+/// at the restore and runs on at its source. Ageing would buy no move that
+/// matters and keep more looks running.
 #[derive(Debug, Default)]
 pub struct Hypervisor {
     seen: std::sync::atomic::AtomicBool,

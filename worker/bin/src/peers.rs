@@ -383,16 +383,32 @@ impl Peers {
     /// was given, which its MSRs carry and its restore sets back. None where
     /// it takes them (they ask no more than it gives), where the machine is
     /// not shown VMX, or where either side does not say.
-    fn vmx_refused(&self, built: &virtax_vmm::AsBuilt) -> Option<String> {
-        let taken = self.vmx.as_ref()?;
-        taken(&built.vmx).err()
+    /// Tried on a blocking thread: the try makes a VM of KVM's, which is
+    /// no work for the runtime's own threads.
+    async fn vmx_refused(&self, built: Option<&virtax_vmm::AsBuilt>) -> Option<String> {
+        let (taken, given) = (Arc::clone(self.vmx.as_ref()?), built?.vmx.clone());
+        if given.is_empty() {
+            return None;
+        }
+        tokio::task::spawn_blocking(move || taken(&given).err())
+            .await
+            .unwrap_or_else(|error| {
+                Some(format!(
+                    "its VMX capabilities could not be tried on this host's KVM: {error}"
+                ))
+            })
     }
 
     /// Refuses `machine` when this host cannot show it what `built` says it
     /// is shown where it runs: no state of it could ever run here. What it
     /// is shown, when this build cannot read it, is not compared, and its
     /// restore decides.
-    fn runs_here(&self, machine: &str, built: Option<&virtax_vmm::AsBuilt>) -> Result<(), Status> {
+    fn runs_here(
+        &self,
+        machine: &str,
+        built: Option<&virtax_vmm::AsBuilt>,
+        vmx_refused: Option<String>,
+    ) -> Result<(), Status> {
         let Some(built) = built else {
             return Ok(());
         };
@@ -403,7 +419,7 @@ impl Peers {
         if let Some(lacking) = self.lacks_msrs(built) {
             tracing::info!(%machine, lacking, "a coming machine's state may carry MSRs this host's KVM does not take: its restore here leaves out those at their reset value and refuses any other");
         }
-        if let Some(why) = self.vmx_refused(built) {
+        if let Some(why) = vmx_refused {
             tracing::warn!(%machine, "a coming machine is refused: {why}");
             return Err(cannot_run_here(machine, why));
         }
@@ -500,7 +516,8 @@ impl Workers for Peers {
             position,
             regions,
         } = request.into_inner();
-        self.runs_here(&machine, built.as_ref())?;
+        let vmx_refused = self.vmx_refused(built.as_ref()).await;
+        self.runs_here(&machine, built.as_ref(), vmx_refused)?;
         self.ask(Asked::Expect {
             machine: machine.as_str().into(),
             from: from.as_str().into(),
