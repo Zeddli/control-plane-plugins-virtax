@@ -14,9 +14,11 @@ usage: LAB=... plugins/lab/near
 import json
 import re
 import struct
+import subprocess
 import time
 
-from lab import LAB, SMALL, WORKERS, clear, disks, ends, inside, install, plugins, point_of, say, ssh, table, until, vx
+from lab import CONTROLS, LAB, SMALL, WORKERS
+from lab import clear, disks, ends, inside, install, plugins, point_of, say, ssh, surroundings, table, until, vx
 
 MACHINES = 10
 # What the machine a point is taken of has written to its memory, in MiB: bytes
@@ -55,6 +57,17 @@ def loaded(worker, since):
     return [line for line in lines if "a layer of memory was brought" in line]
 
 
+def events_of(machine):
+    """What the events of the cluster say of a machine. vx goes on to follow
+    them, so it is stopped when it had the time to say what there is."""
+    call = [LAB / "bin/vx", "--json", "cluster", "events", "--after", "0", "--machine", machine]
+    try:
+        said = subprocess.run(call, env=surroundings(CONTROLS[0]), capture_output=True, timeout=2).stdout
+    except subprocess.TimeoutExpired as stopped:
+        said = stopped.stdout or b""
+    return [json.loads(line) for line in said.splitlines() if line.startswith(b"{")]
+
+
 def point():
     """A point of a machine that is gone again, with the memory on no worker."""
     source = vx("machine", "create", disks(1)[0], *SMALL, "--wait", "--", "sh", "-c", WRITE)["id"]
@@ -82,6 +95,9 @@ def round_of():
         started.append((machine["on"], took, machine["id"]))
         if took > SLOW:
             slow.append({"machine": machine["id"], "on": machine["on"], "began": at, "took": took})
+    for one in slow:
+        if "events" not in one:
+            one["events"] = events_of(one["machine"])
     for *_, machine in started:
         until("the machine has what was written", lambda: inside(machine, "cat", "/written/all"))
     brought = {worker: loaded(worker, since[worker]) for worker in WORKERS}
