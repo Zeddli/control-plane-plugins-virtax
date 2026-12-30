@@ -213,14 +213,21 @@ fn writing(
     file: &Path,
     mut waits: impl FnMut(std::time::Duration),
 ) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    // Made, when it is not there, as `made` makes it: its owner's alone,
+    // and so is a directory made for it.
     if let Some(directory) = file.parent() {
-        std::fs::create_dir_all(directory)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)?;
     }
     let opened = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
+        .mode(0o600)
         .open(file)
         .with_context(|| format!("the file to put memory away in, {}", file.display()))?;
     // Never waited for unsaid: a lock another holds (an installer that
