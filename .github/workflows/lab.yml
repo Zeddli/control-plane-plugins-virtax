@@ -161,7 +161,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5, 6, 7, 8]
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
       LAB: ${{ github.workspace }}/lab
       MODULES: ${{ github.workspace }}/programs
@@ -268,5 +268,5 @@ jobs:
             if grep -q '"holds": true' "$try/stock.json"; then stock=$((stock + 1)); fi
             if grep -q '"holds": true' "$try/typescript.json"; then typescript=$((typescript + 1)); fi
           done < <(find demos -name up)
-          said="$tries of 8 runners had a processor that fits; on $held of them all three demos held, on $typescript the TypeScript SDK did, and on $stock a stock node was refused"
+          said="$tries of 16 runners had a processor that fits; on $held of them all three demos held, on $typescript the TypeScript SDK did, and on $stock a stock node was refused"
           if [ "$held" -gt 0 ] && [ "$typescript" -gt 0 ] && [ "$stock" -gt 0 ]; then echo "::notice title=shown::$said"; else echo "::error title=shown::$said"; exit 1; fi
