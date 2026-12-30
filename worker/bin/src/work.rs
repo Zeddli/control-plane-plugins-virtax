@@ -292,7 +292,7 @@ fn mergeable(
         size: 0,
         layers: under.iter().chain(std::iter::once(own)).cloned().collect(),
     };
-    if uncertain(id, &whole, &Chains::of(state)).is_some() {
+    if uncertain(id, &whole, &Chains::of(state), Sure::Certain).is_some() {
         return Vec::new();
     }
     let points_hold = under.len() < MOST_LAYERS / 2;
@@ -3676,14 +3676,13 @@ fn its_own(id: &MachineId, region: &HeldRegion, listed: &crate::memory::Listed) 
     listed.own == region.own || listed.memory.as_deref() == Some(memory_name(id).as_str())
 }
 
-/// The machine an own layer named `layer` was made for, and when: the
-/// worker names every own layer it makes as the machine's id, a dot and the
-/// time of its making in nanoseconds, in hex ([`fresh`]). None for any other
-/// name.
-fn own_of(layer: &MemoryLayerName) -> Option<(&str, u128)> {
-    let (machine, stamp) = layer.0.rsplit_once('.')?;
-    let made = u128::from_str_radix(stamp, 16).ok()?;
-    (!machine.is_empty()).then_some((machine, made))
+/// The name of the layer a merge of `run`, layers of a region of `id`,
+/// makes: named for the machine the run's top layer was made for, so that a
+/// merge inside a copy's base keeps the base's name and one that reaches the
+/// machine's own layers takes the machine's. No layer named for `id` then
+/// lies under another machine's, as a start reads a chain ([`uncertain`]).
+fn merged_name(id: &MachineId, run: &[MemoryLayerName]) -> MemoryLayerName {
+    MemoryLayerName::from(fresh(run.last().and_then(made_for).unwrap_or(&id.0)))
 }
 
 /// The machine a layer of memory named `layer` was made for: the name's part
@@ -3735,64 +3734,72 @@ impl Chains {
     }
 }
 
-/// Why `region`, of a point of machine `of`, is not certainly `of`'s own:
-/// none when it is. Every layer's name says the machine it was made for
-/// ([`own_of`]); a sound region of `of` is a base, possibly empty, under a
+/// How sure a start must be of a region before it makes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sure {
+    /// Where the point shows several regions in one place: only a region
+    /// certainly the machine's own is made.
+    Certain,
+    /// Where it shows one: made unless something proves it another
+    /// machine's, so that a copy whose sources are gone still starts.
+    UnlessDisproved,
+}
+
+/// Why `region`, of a point of machine `of`, is not to be made as `of`'s
+/// own: none when it is. Every layer's name says the machine it was made for
+/// ([`made_for`]); a sound region of `of` is a base, possibly empty, under a
 /// run of `of`'s own layers, and its base is a copy's: the frozen layers of
-/// a point, never another machine's live memory. Certain when, read in the
-/// record's chains (`chains`):
-/// - (i) every layer above the lowest of `of`'s is `of`'s: another's layer
-///   over one of ours is a freeze another machine made of our memory;
-/// - (ii) its base is the whole of a region of a point of the machine its
-///   top layer is named for, or lies under that machine's layers in one of
-///   its points or of its regions, and no machine runs a region whose own
-///   layer is in it: a base no point and no region of its machine shows,
-///   its source gone, cannot be told and is not certain;
-/// - (iii) none of `of`'s own layers lies over another machine's in that
-///   machine's points or regions: that is a freeze `of` made into another
-///   machine's region.
-fn uncertain(of: &MachineId, region: &Region, chains: &Chains) -> Option<String> {
+/// a point, never another machine's live memory. Read in the record's
+/// chains (`chains`), a region is disproved when:
+/// - (i) a layer above the lowest of `of`'s is another machine's: a freeze
+///   another machine made of our memory; or no layer is `of`'s and one is
+///   another's;
+/// - (ii) a layer of its base is the live layer of a region another
+///   machine runs (the top of its chain);
+/// - (iii) one of `of`'s own layers lies over another machine's in that
+///   machine's points or regions: a freeze `of` made into its region.
+///
+/// [`Sure::Certain`] asks more: every layer names a machine, and the base is
+/// the whole of a region of a point of the machine its top is named for, or
+/// lies under that machine's layers in one of its points or regions; a base
+/// no point and no region of its machine shows cannot be told.
+fn uncertain(of: &MachineId, region: &Region, chains: &Chains, sure: Sure) -> Option<String> {
     let layers = &region.layers;
-    let mut named = Vec::with_capacity(layers.len());
-    for layer in layers {
-        match made_for(layer) {
-            Some(machine) => named.push(machine),
-            None => return Some(format!("its layer {layer} names no machine")),
-        }
+    let named: Vec<Option<&str>> = layers.iter().map(made_for).collect();
+    if sure == Sure::Certain
+        && let Some(at) = named.iter().position(Option::is_none)
+    {
+        return Some(format!("its layer {} names no machine", layers[at]));
     }
-    let Some(lowest) = named.iter().position(|machine| *machine == of.0) else {
-        return Some(String::from("none of its layers is the machine's own"));
+    let lowest = named
+        .iter()
+        .position(|machine| *machine == Some(of.0.as_str()));
+    let Some(lowest) = lowest else {
+        return match (sure, named.iter().flatten().next()) {
+            (Sure::UnlessDisproved, None) => None,
+            (_, Some(other)) => Some(format!(
+                "its layers are machine {other}'s, none the machine's own"
+            )),
+            (Sure::Certain, None) => Some(String::from("none of its layers is the machine's own")),
+        };
     };
-    if let Some(over) = named[lowest..].iter().position(|machine| *machine != of.0) {
+    if let Some(over) = named[lowest..]
+        .iter()
+        .position(|machine| machine.is_some_and(|machine| machine != of.0))
+    {
         return Some(format!(
             "its layer {} lies over the machine's own",
             layers[lowest + over]
         ));
     }
     let (base, own) = layers.split_at(lowest);
-    if let Some(top) = base.last() {
-        let source = named[lowest - 1];
-        let shows = |chains: &[(MachineId, Vec<MemoryLayerName>)], longer: bool| {
-            chains.iter().any(|(machine, chain)| {
-                machine.0 == source
-                    && chain.starts_with(base)
-                    && (!longer || chain.len() > base.len())
-            })
-        };
-        if !shows(&chains.points, false) && !shows(&chains.regions, true) {
-            return Some(format!(
-                "the layers under the machine's own, up to {top}, are of no point and no region the record has"
-            ));
-        }
-        let run = chains.regions.iter().find(|(machine, chain)| {
-            machine != of && chain.last().is_some_and(|live| base.contains(live))
-        });
-        if let Some((machine, chain)) = run {
-            return Some(format!(
-                "the layer {} under the machine's own is one machine {machine} runs on",
-                chain.last().map_or("", |live| live.0.as_str())
-            ));
-        }
+    if let Some((machine, chain)) = chains.regions.iter().find(|(machine, chain)| {
+        machine != of && chain.last().is_some_and(|live| base.contains(live))
+    }) {
+        return Some(format!(
+            "the layer {} under the machine's own is one machine {machine} runs on",
+            chain.last().map_or("", |live| live.0.as_str())
+        ));
     }
     for (machine, chain) in chains.points.iter().chain(&chains.regions) {
         if machine == of {
@@ -3810,36 +3817,40 @@ fn uncertain(of: &MachineId, region: &Region, chains: &Chains) -> Option<String>
             ));
         }
     }
+    if sure == Sure::Certain
+        && let Some(top) = base.last()
+    {
+        let source = named[lowest - 1].unwrap_or_default();
+        let shows = |chains: &[(MachineId, Vec<MemoryLayerName>)], longer: bool| {
+            chains.iter().any(|(machine, chain)| {
+                machine.0 == source
+                    && chain.starts_with(base)
+                    && (!longer || chain.len() > base.len())
+            })
+        };
+        if !shows(&chains.points, false) && !shows(&chains.regions, true) {
+            return Some(format!(
+                "the point shows more than one region there, and the layers under the machine's own, up to {top}, are of no point and no region the record has"
+            ));
+        }
+    }
     None
 }
 
 /// The regions of a point a machine is started or woken from, one for each
-/// place: of those the point lists there, the ones certainly the point's
-/// own machine's, `of` ([`uncertain`]), and of those the one made last
-/// (where a run that ended unseen left one beside the next, before #3041).
-/// A place where none is certainly `of`'s refuses the start: nothing that
-/// cannot be told is made. Answers the regions kept, in their order, and
+/// place: the one the point lists there that is the point's own machine's,
+/// `of` ([`uncertain`]). A place where the point shows several regions makes
+/// only what is certainly `of`'s ([`Sure::Certain`]); a place of one region
+/// makes it unless it is disproved ([`Sure::UnlessDisproved`]). A place
+/// where none is made, or where two are (a run that ended unseen, before
+/// #3041, and a borrowed run a merge renamed for the machine look alike),
+/// refuses the start, in words. Answers the regions kept, in their order, and
 /// what was left out, said for the log.
-///
-/// Why "made last" is the run that went on: a hold freezes a machine's
-/// regions in the order its record holds them, each given a new own layer
-/// stamped as it is frozen, and the record keeps that order (take_up keeps
-/// it; make pushes a new region after those it holds). A region left beside
-/// the next came into the record before the region the machine runs on, so
-/// at every freeze after, the region it runs on is frozen later and its
-/// newest layer is stamped later.
 fn one_per_place(
     of: &MachineId,
     regions: Vec<Region>,
     chains: &Chains,
 ) -> Result<(Vec<Region>, Vec<String>), String> {
-    let made = |region: &Region| {
-        region
-            .layers
-            .last()
-            .and_then(own_of)
-            .map_or(0, |(_, made)| made)
-    };
     let mut said = Vec::new();
     let mut kept: Vec<Region> = Vec::new();
     let mut places: Vec<Vec<Region>> = Vec::new();
@@ -3856,8 +3867,12 @@ fn one_per_place(
         let at = place[0].at;
         let mut own = Vec::new();
         let mut why = Vec::new();
+        let sure = match place.len() {
+            1 => Sure::UnlessDisproved,
+            _ => Sure::Certain,
+        };
         for region in place {
-            match uncertain(of, &region, chains) {
+            match uncertain(of, &region, chains, sure) {
                 None => own.push(region),
                 Some(uncertain) => {
                     said.push(format!(
@@ -3868,20 +3883,19 @@ fn one_per_place(
                 }
             }
         }
-        own.sort_by_key(made);
+        if own.len() > 1 {
+            // A run that ended unseen (#3041) and a borrowed run a merge
+            // renamed for the machine look alike: neither is made.
+            return Err(format!(
+                "two regions at one place ({at}) both look like the machine's own; it is not started from this point; a stop boots it from its disks"
+            ));
+        }
         let Some(newest) = own.pop() else {
             return Err(format!(
                 "the point lists no region at {at} that is certainly the machine's own ({}): it is not started from it",
                 why.join("; ")
             ));
         };
-        for older in &own {
-            said.push(format!(
-                "a region at {} beside the one made last there, whose newest layer is {}, is not made",
-                older.at,
-                older.layers.last().map_or("", |layer| layer.0.as_str())
-            ));
-        }
         kept.push(newest);
     }
     Ok((kept, said))
@@ -10722,7 +10736,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             return Ok(());
         };
         let run = self.without_its_base(run).await;
-        let merged = MemoryLayerName::from(fresh(&id.0));
+        let merged = merged_name(id, &run);
         let made = {
             let (name, run, merged) = (region.name.clone(), run.clone(), merged.clone());
             self.with_memory(move |memory| memory.merge(&name, &run, &merged))

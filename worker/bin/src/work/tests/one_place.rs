@@ -3,7 +3,7 @@
 //! wake from it makes one region for that place, the point's own machine's
 //! made last; never another machine's.
 
-use super::super::{Chains, fresh, mergeable, one_per_place};
+use super::super::{Chains, fresh, made_for, mergeable, merged_name, one_per_place};
 use crate::names::{MachineId, MemoryLayerName};
 use crate::state::Region;
 
@@ -27,17 +27,21 @@ fn newest(regions: &[Region]) -> Vec<&str> {
         .collect()
 }
 
-/// Two regions at 0, both the machine's own: the one made last is made.
+/// Two regions at 0, both the machine's own: neither is made, and the start
+/// is refused, in words (#3045 made the one made last): a run that ended
+/// unseen and a borrowed run a merge renamed for the machine look alike.
 #[test]
-fn of_two_own_regions_at_one_place_the_one_made_last_is_made() {
-    let (kept, said) = one_per_place(
+fn two_own_regions_at_one_place_refuse_the_start() {
+    let refused = one_per_place(
         &MachineId::from("m"),
-        vec![region(0, &["base", "m.18ed02"]), region(0, &["m.18ed05"])],
+        vec![region(0, &["m.18ed02"]), region(0, &["m.18ed05"])],
         &Chains::default(),
     )
-    .expect("started");
-    assert_eq!(newest(&kept), ["m.18ed05"]);
-    assert_eq!(said.len(), 1, "{said:?}");
+    .expect_err("refused");
+    assert!(
+        refused.contains("two regions at one place (0) both look like the machine's own"),
+        "{refused}"
+    );
 }
 
 /// The machine's own region and another machine's at one place: only the
@@ -74,13 +78,14 @@ fn a_place_of_only_another_machine_s_regions_refuses_the_start() {
 }
 
 /// A copy started from such a point takes the rule by the POINT's machine:
-/// the source's own regions, never by the copy's id.
+/// the source's own regions, never by the copy's id; two of them at one
+/// place refuse it as they refuse the source.
 #[test]
 fn a_copy_takes_the_rule_by_the_point_s_machine() {
     let (kept, _) = one_per_place(
         &MachineId::from("src"),
         vec![
-            region(0, &["src.10"]),
+            region(0, &["base", "src.10"]),
             region(0, &["src.20"]),
             region(GIB, &["src.30"]),
         ],
@@ -88,6 +93,14 @@ fn a_copy_takes_the_rule_by_the_point_s_machine() {
     )
     .expect("started");
     assert_eq!(newest(&kept), ["src.20", "src.30"]);
+    assert!(
+        one_per_place(
+            &MachineId::from("src"),
+            vec![region(0, &["src.10"]), region(0, &["src.20"])],
+            &Chains::default(),
+        )
+        .is_err()
+    );
 }
 
 /// A sound point, its regions apart, is made as it is: one region all the
@@ -139,14 +152,37 @@ fn started(
 
 /// A copy whose source point is removed, its source running on over the
 /// point's layers: its base lies under the source's own, and it is made.
+/// With its source and its source's points gone too, a place of one region
+/// is still made (a line of copies whose sources are gone starts); where the
+/// point shows two regions there, nothing tells its base, and the start is
+/// refused, saying so.
 #[test]
-fn a_copy_whose_source_point_is_removed_is_made_while_its_source_runs_over_it() {
+fn a_copy_whose_sources_are_gone_is_made_alone_in_its_place_and_refused_beside_another() {
     let copy = vec![region(0, &["src.0a", "cp.01", "cp.02"])];
     assert!(started("cp", copy.clone(), &[], &[("src", &["src.0a", "src.0b"])]).is_ok());
     assert!(
-        started("cp", copy, &[("cp", &["src.0a", "cp.01"])], &[]).is_err(),
-        "with its source and its source's points gone, nothing tells its base: refused"
+        started("cp", copy, &[], &[]).is_ok(),
+        "alone in its place: made"
     );
+    let beside = vec![
+        region(0, &["src.0a", "cp.01", "cp.02"]),
+        region(0, &["src.0a", "cp.01", "cp.03"]),
+    ];
+    let refused = started("cp", beside, &[], &[]).expect_err("two in one place, untold: refused");
+    assert!(
+        refused.contains("the point shows more than one region there"),
+        "{refused}"
+    );
+}
+
+/// A borrowed region alone in its place (a record that kept a region of a
+/// run before whose place the machine's run since does not cover) is
+/// refused where something proves it another machine's: here, the other
+/// runs on the layer under the machine's own.
+#[test]
+fn a_borrowed_region_alone_in_its_place_is_refused_on_proof() {
+    let regions = vec![region(0, &["a.01"]), region(4 * GIB, &["b.01", "a.02"])];
+    assert!(started("a", regions, &[], &[("b", &["b.01"])]).is_err());
 }
 
 /// A copy of a copy: its base is the whole region of a point of the copy it
@@ -191,10 +227,23 @@ fn a_region_whose_own_layer_lies_over_another_s_in_its_chain_is_not_made() {
     );
 }
 
-/// A layer whose name says no machine is never taken for the machine's own.
+/// A layer whose name says no machine is never taken for the machine's own
+/// where the point shows several regions in that place; alone in its place,
+/// the region is made as before.
 #[test]
-fn a_region_with_a_layer_that_names_no_machine_is_not_made() {
-    assert!(started("m", vec![region(0, &["base", "m.18ed01"])], &[], &[]).is_err());
+fn a_region_with_a_layer_that_names_no_machine_is_made_only_alone_in_its_place() {
+    assert!(started("m", vec![region(0, &["base", "m.18ed01"])], &[], &[]).is_ok());
+    let refused = started(
+        "m",
+        vec![
+            region(0, &["base", "m.18ed01"]),
+            region(0, &["base", "m.18ed02"]),
+        ],
+        &[],
+        &[],
+    )
+    .expect_err("refused");
+    assert!(refused.contains("names no machine"), "{refused}");
 }
 
 /// Three machines whose records an older build left naming each other's
@@ -322,5 +371,56 @@ fn a_merge_takes_nothing_of_a_region_not_certainly_the_machine_s_own() {
         ),
         layers(&["a.00", "a.01"]),
         "the machine's own region merges as before"
+    );
+}
+
+/// A point the machine took after a start made its one region over another
+/// machine's frozen layers (as 0.1.27's pick could): one region alone in its
+/// place, the other machine still running over the layer under ours. It is
+/// refused on that sign.
+#[test]
+fn a_point_taken_after_a_wrong_pick_is_refused_while_the_other_runs() {
+    let regions = vec![region(0, &["b.01", "a.02", "a.05", "a.07"])];
+    let refused = started("a", regions, &[], &[("b", &["b.01"])]).expect_err("refused");
+    assert!(refused.contains("one machine b runs on"), "{refused}");
+    let regions = vec![region(0, &["b.01", "a.02", "a.05", "a.07"])];
+    assert!(
+        started("a", regions, &[], &[("b", &["b.01", "a.02", "b.03"])]).is_err(),
+        "once the other captured over ours, (iii) says so"
+    );
+}
+
+/// A merge inside a copy's base (a line of copies merges the layers its
+/// sources left) names the merged layer for the machine the run's top was
+/// made for, so the chain still reads as a copy's: its points start, and so
+/// does a point of the source above it.
+#[test]
+fn a_merge_inside_a_copy_s_base_keeps_the_base_s_name_and_the_copy_still_starts() {
+    let copy = MachineId::from("s-m32");
+    let run = layers(&["s-m30.0a", "s-m31.0b"]);
+    let merged = merged_name(&copy, &run);
+    assert_eq!(made_for(&merged), Some("s-m31"));
+    let reaching = merged_name(&copy, &layers(&["s-m31.0c", "s-m32.0d"]));
+    assert_eq!(made_for(&reaching), Some("s-m32"));
+    let after = vec![merged.0.as_str(), "s-m31.0c", "s-m32.0d", "s-m32.0e"];
+    let parent: &[&str] = &["s-m30.0a", "s-m31.0b", "s-m31.0c"];
+    assert!(
+        started("s-m32", vec![region(0, &after)], &[], &[]).is_ok(),
+        "the copy's point starts after its merge"
+    );
+    assert!(
+        started("s-m31", vec![region(0, parent)], &[], &[("s-m32", &after)]).is_ok(),
+        "the source's point still starts beside the merged copy"
+    );
+    let named_for_the_copy = vec!["s-m32.09", "s-m31.0c", "s-m32.0d"];
+    assert!(
+        started(
+            "s-m31",
+            vec![region(0, parent)],
+            &[],
+            &[("s-m32", &named_for_the_copy)]
+        )
+        .is_err(),
+        "named for the copy, as before, the source's point read as frozen into the copy's region"
     );
 }

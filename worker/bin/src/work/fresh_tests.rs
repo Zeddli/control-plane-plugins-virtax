@@ -39,7 +39,7 @@ fn names_made_at_once_at_one_instant_are_all_different() {
 
 /// A name is stamped no earlier than the clock it was made at, a name made
 /// after it later still, and an own layer's name is read back as the stamp
-/// it was made with (`own_of`). Order, not equality: other tests of this
+/// it was made with (`made_for`). Order, not equality: other tests of this
 /// process make names meanwhile, and the clock read now moves no stamp of
 /// theirs ahead of it.
 #[test]
@@ -64,7 +64,8 @@ fn a_name_is_stamped_no_earlier_than_its_clock_and_read_back_as_made() {
         "{second} comes after {first}"
     );
     let layer = MemoryLayerName::from(second.clone());
-    assert_eq!(own_of(&layer), Some(("mch", stamp(&second))));
+    assert_eq!(made_for(&layer), Some("mch"));
+    assert_eq!(stamp(&layer.0), stamp(&second));
 }
 
 /// A take the vmm refuses because it holds a machine already, in the vmm's
