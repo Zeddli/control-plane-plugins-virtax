@@ -43,18 +43,21 @@ impl Steps for Disk {
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::fs::PermissionsExt;
-        // Its owner's alone: what the worker keeps is of its machines. The
-        // mode is set through the descriptor before the first byte, as a
-        // file there already (a `.new` left behind) keeps its own at open.
-        let mut opened = std::fs::OpenOptions::new()
+        // Its owner's alone: what the worker keeps is of its machines. A
+        // file left at the name (a `.new` from a write cut short) is let go
+        // first, and a new one made in its place: a descriptor opened on
+        // the one left sees nothing of what is written now.
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
-            .open(path)?;
-        opened.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        opened.write_all(bytes)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?
+            .write_all(bytes)
     }
 
     fn sync(&self, path: &Path) -> std::io::Result<()> {
@@ -940,8 +943,9 @@ mod tests {
     }
 
     /// A `.new` left beside the file, of any mode (one a worker stopped
-    /// between its write and its rename left, or one from before), is
-    /// written as its owner's alone, and so is the file it becomes.
+    /// between its write and its rename left, or one from before), is let
+    /// go and made anew, its owner's alone, and so is the file it becomes:
+    /// a descriptor opened on the one left receives nothing of it.
     #[test]
     fn a_file_kept_on_disk_over_a_new_one_left_behind_is_its_owner_s_alone() {
         use std::os::unix::fs::PermissionsExt;
@@ -950,10 +954,17 @@ mod tests {
         let left = directory.path().join("held.json.new");
         std::fs::write(&left, b"[1]").unwrap();
         std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut held = std::fs::File::open(&left).unwrap();
         replace(&Disk, &path, b"{}", Keeping::Synced).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o600);
         assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        let mut seen = Vec::new();
+        std::io::Read::read_to_end(&mut held, &mut seen).unwrap();
+        assert_eq!(
+            seen, b"[1]",
+            "a descriptor opened on the one left sees nothing of what is written next"
+        );
     }
 
     #[test]

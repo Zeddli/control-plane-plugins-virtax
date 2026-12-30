@@ -228,17 +228,22 @@ impl Processes for Program {
 
     fn spawn(&self, socket: &Path) -> anyhow::Result<()> {
         let log = {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let log = std::fs::OpenOptions::new()
+            use std::os::unix::fs::OpenOptionsExt;
+            // One left at its name is let go first, and a new one made: a
+            // descriptor opened on the one left sees nothing of this vmm's.
+            let log = log_of(socket);
+            match std::fs::remove_file(&log) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+            std::fs::OpenOptions::new()
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .mode(0o600)
-                .open(log_of(socket))?;
-            // One left there keeps its mode at open: set through the
-            // descriptor before the vmm writes a byte to it.
-            log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            log
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&log)?
         };
         let mut command = tokio::process::Command::new(&self.program);
         command
@@ -810,6 +815,7 @@ mod tests {
         std::fs::write(log_of(&socket), b"what one before said").expect("a log left");
         std::fs::set_permissions(log_of(&socket), std::fs::Permissions::from_mode(0o644))
             .expect("0644");
+        let mut held = std::fs::File::open(log_of(&socket)).expect("held open");
         let program = Program {
             program: PathBuf::from("/bin/true"),
             blocks: PathBuf::from("/nonexistent/blocks"),
@@ -822,6 +828,12 @@ mod tests {
             .mode()
             & 0o7777;
         assert_eq!(mode, 0o600);
+        let mut seen = Vec::new();
+        std::io::Read::read_to_end(&mut held, &mut seen).expect("read");
+        assert_eq!(
+            seen, b"what one before said",
+            "a descriptor opened on the log left sees nothing of this vmm's"
+        );
     }
 
     #[tokio::test]

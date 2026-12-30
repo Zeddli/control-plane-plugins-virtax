@@ -59,6 +59,10 @@ pub enum Remade {
     /// The file system does not say which of the file's extents are written
     /// (no FIEMAP), so it is written to be sure.
     Unknown,
+    /// Another open of the file was there from before it was made private
+    /// (the kernel refused the worker a write lease on it), so it is made
+    /// anew, a new file at its path, which that open does not reach.
+    HeldOpen,
 }
 
 impl Remade {
@@ -68,6 +72,7 @@ impl Remade {
             Self::OtherSize => "the file at its path was of another size",
             Self::Unwritten => "the file at its path had extents not written yet",
             Self::Unknown => "the file system does not say whether its extents are written",
+            Self::HeldOpen => "another process had the file open from before it was made private",
         }
     }
 }
@@ -527,6 +532,309 @@ pub fn made_private(file: &Path) -> Private {
     Private::Made { mode, owner }
 }
 
+/// A process that holds the file to put memory away in open or mapped, as
+/// `/proc` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: u32,
+    pub user: u32,
+    pub command: String,
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "pid {} of user {} ({})",
+            self.pid, self.user, self.command
+        )
+    }
+}
+
+/// What the kernel answers when the worker asks it for a write lease on
+/// the file: granted only when no other open of that inode is there
+/// anywhere on the host.
+#[derive(Debug)]
+enum Lease {
+    /// Nobody else holds the file: the lease was let go at once.
+    Granted,
+    /// Another open holds it (EAGAIN).
+    Refused,
+    /// The kernel cannot say (a file system without leases, NFS or some
+    /// FUSE: EINVAL; or another failure), so the look is `/proc`'s.
+    CannotSay(std::io::Error),
+}
+
+/// How many times the worker asks for a write lease before it takes a
+/// refusal for another's open.
+const LEASE_TRIES: usize = 5;
+
+/// Asks the kernel for a write lease on `file` through a descriptor of the
+/// worker's own, opened read-only without following a link, and lets it go
+/// at once. A write lease is granted only if no other open file description
+/// of the inode is there, the kernel's own count: a process of any PID
+/// namespace, a descriptor in flight over a socket, a registered io_uring
+/// file, a loop device or an overlay over it, a mapping. The worker's own
+/// other descriptors of it count too, so none may be open when it asks.
+fn write_lease(file: &Path) -> Lease {
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(file)
+    {
+        Ok(opened) => opened,
+        Err(error) => return Lease::CannotSay(error),
+    };
+    // A process this worker forks holds a copy of each of its descriptors
+    // until its exec closes them, and the kernel counts that copy: a
+    // refusal is asked again a few times, a moment apart, before it is
+    // taken for another's open.
+    for _ in 0..LEASE_TRIES {
+        // SAFETY: fcntl takes an open descriptor and a lease kind, and touches nothing else.
+        if unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } == 0 {
+            // SAFETY: as above; the lease is let go.
+            unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+            return Lease::Granted;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EAGAIN) {
+            return Lease::CannotSay(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Lease::Refused
+}
+
+/// The processes other than this worker that hold `file` (its device and
+/// inode) open or mapped, or as a registered file of an io_uring, as
+/// `/proc` shows them, read as root. It misses what the kernel holds for
+/// no process: a loop device set on the file, an overlay whose lower layer
+/// it is, a descriptor in flight between processes over a socket. A
+/// process of another PID namespace is under `/proc` for root.
+pub fn holders(file: &Path) -> Vec<Holder> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(found) = std::fs::metadata(file) else {
+        return Vec::new();
+    };
+    holders_of(found.dev(), found.ino(), std::fs::canonicalize(file).ok())
+}
+
+/// As [`holders`], of the inode `ino` on device `dev`, `named` the path it
+/// had, for io_uring's fdinfo, which names registered files by path.
+fn holders_of(dev: u64, ino: u64, named: Option<std::path::PathBuf>) -> Vec<Holder> {
+    use std::os::unix::fs::MetadataExt;
+    let (major, minor) = (
+        ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff),
+        (dev & 0xff) | ((dev >> 12) & !0xff),
+    );
+    let me = std::process::id();
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for process in processes.flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let at = process.path();
+        let opened = std::fs::read_dir(at.join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|fd| {
+                if std::fs::metadata(fd.path())
+                    .is_ok_and(|held| held.dev() == dev && held.ino() == ino)
+                {
+                    return true;
+                }
+                // A registered file of an io_uring is named in its fdinfo.
+                std::fs::read_link(fd.path())
+                    .is_ok_and(|target| target.as_os_str() == "anon_inode:[io_uring]")
+                    && named.as_ref().is_some_and(|named| {
+                        std::fs::read_to_string(at.join("fdinfo").join(fd.file_name()))
+                            .is_ok_and(|info| info.contains(named.to_string_lossy().as_ref()))
+                    })
+            });
+        let mapped = !opened
+            && std::fs::read_to_string(at.join("maps")).is_ok_and(|maps| {
+                maps.lines().any(|line| {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    let Some((map_major, map_minor)) =
+                        fields.get(3).and_then(|dev| dev.split_once(':'))
+                    else {
+                        return false;
+                    };
+                    u64::from_str_radix(map_major, 16).ok() == Some(major)
+                        && u64::from_str_radix(map_minor, 16).ok() == Some(minor)
+                        && fields.get(4).and_then(|inode| inode.parse::<u64>().ok()) == Some(ino)
+                })
+            });
+        if opened || mapped {
+            let user = std::fs::metadata(&at).map_or(u32::MAX, |found| found.uid());
+            let command = std::fs::read(at.join("cmdline"))
+                .ok()
+                .map(|line| {
+                    String::from_utf8_lossy(&line)
+                        .split('\0')
+                        .filter(|word| !word.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|line| !line.is_empty())
+                .or_else(|| {
+                    std::fs::read_to_string(at.join("comm"))
+                        .ok()
+                        .map(|comm| comm.trim().to_owned())
+                })
+                .unwrap_or_default();
+            found.push(Holder { pid, user, command });
+        }
+    }
+    found
+}
+
+/// What came of looking for another open of the file to put memory away in,
+/// once it is private.
+#[derive(Debug)]
+pub enum Holding {
+    /// The kernel says nobody else holds it: kept as it is.
+    Nobody,
+    /// Another open held it: the file was made anew, a new file at its path,
+    /// and these were found holding the old one. `weaker` when the kernel
+    /// could not say, and `/proc` alone was looked at.
+    MadeAnew { holders: Vec<Holder>, weaker: bool },
+    /// The module holds the file with memory put away in it, so it is not
+    /// made anew; these hold it besides, as `/proc` shows them.
+    HeldBesides(Vec<Holder>),
+}
+
+/// Makes sure no open of the file to put memory away in from before it was
+/// made private reads what is put away into it from now on. With the module
+/// not holding the file, the kernel is asked for a write lease: refused,
+/// another open holds it, and the file is made anew under a temporary name
+/// beside it, renamed over the old one (a new inode, written once with the
+/// lock and progress lines of [`prepared`]); `/proc` then names who held it.
+/// A file system without leases is looked at through `/proc` alone. With
+/// the module holding the file (memory put away in it), it cannot be made
+/// anew under it, and `/proc` alone names who else holds it. The worker's
+/// own descriptors of the file are all closed here.
+pub fn let_go_of_holders(file: &Path, size: u64, module_holds: bool) -> anyhow::Result<Holding> {
+    if module_holds {
+        return Ok(Holding::HeldBesides(holders(file)));
+    }
+    let weaker = match write_lease(file) {
+        Lease::Granted => return Ok(Holding::Nobody),
+        Lease::Refused => false,
+        Lease::CannotSay(error) => {
+            tracing::warn!(file = %file.display(), %error, "the kernel cannot say whether another process holds the file to put memory away in (no lease on this file system): /proc is looked at instead, which does not see a loop device, an overlay or a descriptor in flight");
+            if holders(file).is_empty() {
+                return Ok(Holding::Nobody);
+            }
+            true
+        }
+    };
+    // Named by the old file's inode, read before it is replaced.
+    let old = std::fs::metadata(file)
+        .with_context(|| format!("the file to put memory away in, {}", file.display()))?;
+    let named = std::fs::canonicalize(file).ok();
+    made_anew(file, size)?;
+    Ok(Holding::MadeAnew {
+        holders: {
+            use std::os::unix::fs::MetadataExt;
+            holders_of(old.dev(), old.ino(), named)
+        },
+        weaker,
+    })
+}
+
+/// Makes the file to put memory away in anew: written whole under a
+/// temporary name beside it, then renamed over it, so that its path names
+/// a new inode, which no open of the old one reaches. The old one is
+/// locked meanwhile, as for any making, and its holders keep it alive
+/// until they let go.
+fn made_anew(file: &Path, size: u64) -> anyhow::Result<()> {
+    let name = file.file_name().ok_or_else(|| {
+        anyhow::anyhow!(
+            "the file to put memory away in, {}, has no name",
+            file.display()
+        )
+    })?;
+    let beside = file.with_file_name(format!("{}.anew", name.to_string_lossy()));
+    let _ = std::fs::remove_file(&beside);
+    let _writing = writing(file, |waited| {
+        tracing::warn!(file = %file.display(), waited_s = waited.as_secs(), "{}", waiting_said(file, waited));
+    })?;
+    tracing::info!(file = %file.display(), size, why = Remade::HeldOpen.said(), "{}", writing_said(Remade::HeldOpen));
+    made(&beside, size)?;
+    written(&beside, size, Remade::HeldOpen)?;
+    std::fs::rename(&beside, file).with_context(|| {
+        format!(
+            "{} cannot be put in place of {}",
+            beside.display(),
+            file.display()
+        )
+    })?;
+    if let Some(directory) = file.parent() {
+        std::fs::File::open(directory)
+            .and_then(|directory| directory.sync_all())
+            .with_context(|| format!("{} cannot be synced", directory.display()))?;
+    }
+    Ok(())
+}
+
+fn said_holders(holders: &[Holder]) -> String {
+    holders
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a worker says at every start while the module holds the file to
+/// put memory away in, memory put away in it, and other processes hold it
+/// too: who, what they can do, and how a person ends it now.
+fn held_besides_said(holders: &[Holder]) -> String {
+    format!(
+        "{} opened the file to put memory away in before it was made private and can still read what is put away into it: end that process, or turn the putting away off in the worker's configuration and start the worker again (once nothing is put away the module lets go of the file, and the next start with putting away on makes it anew); a holder may also be a loop device, an overlay or a descriptor in flight, which this look does not see",
+        said_holders(holders)
+    )
+}
+
+/// The directories on the put-away file's resolved path, above it, that
+/// someone other than root can change: owned by another user, or writable
+/// by its group or others without the sticky bit. Such a user can put
+/// another file in its place. Each with its owner and mode.
+pub fn writable_above(file: &Path) -> Vec<(std::path::PathBuf, u32, u32)> {
+    writable_above_for(file, 0)
+}
+
+fn writable_above_for(file: &Path, owner: u32) -> Vec<(std::path::PathBuf, u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(target) = std::fs::canonicalize(file) else {
+        return Vec::new();
+    };
+    target
+        .ancestors()
+        .skip(1)
+        .filter_map(|dir| {
+            let metadata = std::fs::metadata(dir).ok()?;
+            let mode = metadata.mode() & 0o7777;
+            let sticky = mode & 0o1000 != 0;
+            let others_write = mode & 0o022 != 0 && !sticky;
+            (metadata.uid() != owner || others_write)
+                .then(|| (dir.to_path_buf(), metadata.uid(), mode))
+        })
+        .collect()
+}
+
 /// The oldest ABI of the host module a worker that puts memory away runs
 /// on: one whose writes make room themselves and say when the file is full.
 pub const PUT_AWAY_ABI: u32 = 2;
@@ -623,6 +931,9 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
         tracing::warn!("{said}");
     }
     refuse_in_memory(&put_away.file)?;
+    for (dir, owner, mode) in writable_above(&put_away.file) {
+        tracing::warn!(file = %put_away.file.display(), dir = %dir.display(), owner, mode = format!("{mode:o}"), "a directory above the file to put memory away in can be changed by a user who is not root: that user can put another file in its place, so the file is not private to root");
+    }
     refuse_an_older_module(
         virtax_host_module::module_abi().context("the host module's ABI does not read")?,
     )?;
@@ -668,6 +979,41 @@ pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
             "the file to put memory away in is made readable and writable by the worker alone (0600)"
         ),
         Private::Not(why) => tracing::error!(file = %put_away.file.display(), "{why}"),
+    }
+    // Then, private, no open of it from before reads what is put away.
+    let now = control
+        .held()
+        .context("the host module does not say what it holds")?;
+    let mut module_holds = now.put_away.0 + now.room.0 != 0;
+    if module_holds && now.put_away.0 == 0 {
+        // Nothing put away: the module lets go of the file while it is
+        // looked at, and takes it again below.
+        match control.put_away(None, None) {
+            Ok(_) => module_holds = false,
+            Err(error) => {
+                tracing::warn!(file = %put_away.file.display(), "the host module holds the file to put memory away in with nothing put away, and cannot let go of it to look for other opens of it ({error}): /proc alone is looked at")
+            }
+        }
+    }
+    match let_go_of_holders(&put_away.file, put_away.size.0, module_holds)? {
+        Holding::Nobody => {}
+        Holding::MadeAnew { holders, weaker } => tracing::warn!(
+            file = %put_away.file.display(),
+            holders = %said_holders(&holders),
+            weaker,
+            "another open of the file to put memory away in was there from before it was made private: the file is made anew, a new file at its path, which that open does not reach{}",
+            match holders.is_empty() {
+                true => "; no process holds it in /proc: it is held by a loop device, an overlay or a descriptor in flight",
+                false => "",
+            }
+        ),
+        Holding::HeldBesides(holders) if holders.is_empty() => {}
+        Holding::HeldBesides(holders) => tracing::error!(
+            file = %put_away.file.display(),
+            holders = %said_holders(&holders),
+            "{}",
+            held_besides_said(&holders)
+        ),
     }
     let keep = keep(put_away, memory);
     let keeping = control
@@ -1359,6 +1705,162 @@ mod abi_tests {
             assert!(said.contains(words), "{why:?}: {said}");
             assert!(said.starts_with("the file to put memory away in is made and written once with zeros before the worker begins"), "{said}");
         }
+    }
+
+    /// A written, private file to put memory away in, of `size` bytes, its
+    /// first bytes `first`.
+    fn private_file(directory: &Path, size: u64, first: &[u8]) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = directory.join("memory");
+        let mut bytes = vec![0; size as usize];
+        bytes[..first.len()].copy_from_slice(first);
+        std::fs::write(&file, bytes).expect("a file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        file
+    }
+
+    fn inode(file: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(file).expect("there").ino()
+    }
+
+    /// A process of the test's that holds `file` open, as one that opened
+    /// it before it was made private would.
+    fn held_by_another(file: &Path) -> std::process::Child {
+        std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::fs::File::open(file).expect("opened"))
+            .spawn()
+            .expect("a process that holds the file")
+    }
+
+    /// No other open of the file: the kernel grants the worker's lease, and
+    /// the file is kept, the same inode, written no more.
+    #[test]
+    fn a_put_away_file_nobody_else_holds_is_kept_as_it_is() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let file = private_file(directory.path(), 1 << 20, b"kept");
+        let before = inode(&file);
+        assert!(matches!(
+            let_go_of_holders(&file, 1 << 20, false).expect("looked"),
+            Holding::Nobody
+        ));
+        assert_eq!(inode(&file), before, "the same file");
+        assert_eq!(
+            &std::fs::read(&file).expect("read")[..4],
+            b"kept",
+            "not written again"
+        );
+    }
+
+    /// A descriptor another process opened on the file before it was made
+    /// private: the kernel refuses the worker's lease, the file is made
+    /// anew at its path, and the old descriptor reads nothing written into
+    /// the new one; that process is named.
+    #[test]
+    fn a_put_away_file_another_process_holds_is_made_anew_and_the_holder_named() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let size = 1 << 20;
+        let file = private_file(directory.path(), size, b"old!");
+        let before = inode(&file);
+        let mut holder = held_by_another(&file);
+        let looked = let_go_of_holders(&file, size, false).expect("looked");
+        let Holding::MadeAnew { holders, weaker } = looked else {
+            let _ = holder.kill();
+            panic!("made anew: {looked:?}");
+        };
+        assert!(!weaker, "the kernel said");
+        assert!(
+            holders
+                .iter()
+                .any(|named| named.pid == holder.id() && named.command.contains("sleep")),
+            "{holders:?}"
+        );
+        assert_ne!(inode(&file), before, "a new file at its path");
+        assert_eq!(mode_of(&file), 0o600);
+        assert_eq!(std::fs::metadata(&file).expect("there").len(), size);
+        assert!(
+            !file.with_file_name("memory.anew").exists(),
+            "nothing left beside it"
+        );
+        {
+            use std::os::unix::fs::FileExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .expect("the new file")
+                .write_all_at(b"new!", 0)
+                .expect("put away into it");
+        }
+        let through =
+            std::fs::read(format!("/proc/{}/fd/0", holder.id())).expect("what the holder reads");
+        let _ = holder.kill();
+        let _ = holder.wait();
+        assert_eq!(
+            &through[..4],
+            b"old!",
+            "the old descriptor reads nothing of the new file"
+        );
+    }
+
+    /// The module holds the file, memory put away in it, and another process
+    /// holds it besides: it is not made anew under the module, and the
+    /// holder is named with what a person does to end it.
+    #[test]
+    fn a_put_away_file_the_module_and_another_hold_is_left_and_the_holder_named() {
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let size = 1 << 20;
+        let file = private_file(directory.path(), size, b"held");
+        let before = inode(&file);
+        let mut holder = held_by_another(&file);
+        let looked = let_go_of_holders(&file, size, true).expect("looked");
+        let pid = holder.id();
+        let _ = holder.kill();
+        let _ = holder.wait();
+        let Holding::HeldBesides(holders) = looked else {
+            panic!("left under the module: {looked:?}");
+        };
+        assert!(holders.iter().any(|named| named.pid == pid), "{holders:?}");
+        assert_eq!(inode(&file), before, "not made anew under the module");
+        let said = held_besides_said(&holders);
+        for words in [
+            &format!("pid {pid} of user"),
+            "opened the file to put memory away in before it was made private and can still read what is put away into it",
+            "end that process, or turn the putting away off in the worker's configuration and start the worker again",
+            "a holder may also be a loop device, an overlay or a descriptor in flight, which this look does not see",
+        ] {
+            assert!(said.contains(words), "it says {words:?}: {said}");
+        }
+    }
+
+    /// A directory above the put-away file that another user may write in
+    /// is named, with its owner and mode; one only its owner may change is
+    /// not.
+    #[test]
+    fn a_directory_above_the_put_away_file_others_may_change_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .expect("a directory on the build's disk");
+        let open = directory.path().join("open");
+        std::fs::create_dir(&open).expect("a directory");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("0777");
+        let file = open.join("memory");
+        std::fs::write(&file, b"").expect("a file");
+        // SAFETY: geteuid takes nothing and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let named = writable_above_for(&file, me);
+        let open = std::fs::canonicalize(&open).expect("resolved");
+        assert!(named.contains(&(open.clone(), me, 0o777)), "{named:?}");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o700)).expect("0700");
+        assert!(
+            !writable_above_for(&file, me)
+                .iter()
+                .any(|(dir, ..)| *dir == open),
+            "a directory its owner alone may change is not named"
+        );
     }
 
     /// Punches a hole of `length` bytes at `at` into `file`, its size kept;
