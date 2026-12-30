@@ -11,7 +11,12 @@ on:
   workflow_dispatch:
   push:
     branches: [lockstep]
-    paths-ignore: ["**.md", "plugins/lab/**", ".github/workflows/lab.yml"]
+    paths-ignore:
+      - "**.md"
+      - "plugins/lab/**"
+      - ".github/workflows/lab.yml"
+      - ".github/workflows/cost.yml"
+      - ".github/workflows/check.yml"
 
 concurrency:
   group: agree-${{ github.ref }}

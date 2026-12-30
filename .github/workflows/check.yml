@@ -1,0 +1,225 @@
+# Lockstep's look at virtax itself: with plugins in it (plugins/), do virtax's
+# own checks still pass? These are the parts of ./check that this build
+# touches, each on a runner of its own. Left out is what no change here
+# reaches: the crates below the worker, the arm64 build, and the tests that
+# run as root or boot a kernel. plugins/lab runs real machines.
+#
+# It runs when its branch is pushed to, and by hand. It holds to the rules
+# release.yml begins with: it reads the repository, publishes nothing and has
+# no secret, and every action is pinned by commit.
+name: Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lockstep]
+    paths-ignore:
+      - "**.md"
+      - "plugins/lab/**"
+      - ".github/workflows/lab.yml"
+      - ".github/workflows/agree.yml"
+      - ".github/workflows/cost.yml"
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  # As ./check has them, but for what a debugger needs, which takes the disk.
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_WARNINGS: deny
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  tests:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: The cluster's units
+            tests: --package virtax-cluster --lib
+          - part: The cluster's other tests
+            tests: --package virtax-cluster --test *
+          - part: The control node
+            tests: --package virtax-control --package virtax-control-api
+          - part: The worker and the ingress
+            tests: --package virtax-worker --package virtax-ingress
+          - part: The clients and the installer
+            tests: >-
+              --package virtax-cli --package virtax-client --package virtax --package virtax-install
+              --package virtax-console --package virtax-cluster-proto --package virtax-machine --package virtax-program
+              --package lockstep-types --package lockstep-host --package lockstep-plugin --package lockstep-built
+    env:
+      PART: ${{ matrix.part }}
+      TESTS: ${{ matrix.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up what virtax is built with
+        run: ./setup --release
+
+      # The control node's tests of certificates ask it for some. A release's
+      # build has no use for it, so the step above leaves it out.
+      - name: Set up pebble
+        if: matrix.part == 'The control node'
+        run: |
+          set -euo pipefail
+          of() { sed -n "s/^ *$1=//p" "$GITHUB_WORKSPACE/setup" | head -n 1; }
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o pebble.tar.gz \
+            "https://github.com/letsencrypt/pebble/releases/download/v$(of pebble_version)/pebble-linux-amd64.tar.gz"
+          echo "$(of pebble_sha256)  pebble.tar.gz" | sha256sum --check
+          tar -xzf pebble.tar.gz
+          sudo install -m 755 pebble-linux-amd64/linux/amd64/pebble /usr/local/bin/pebble
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          read -ra tests <<<"$TESTS"
+          cargo test --locked --no-fail-fast "${tests[@]}" 2>&1 | tee "$RUNNER_TEMP/said"
+
+      - name: Say how it went
+        if: ${{ !cancelled() }}
+        run: |
+          said=$RUNNER_TEMP/said
+          [ -e "$said" ] || exit 0
+          passed=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9]*\) passed.*/\1/p' "$said" | awk '{ n += $1 } END { print n + 0 }')
+          echo "::notice title=$PART::$passed tests passed"
+          failed=$(grep -E '^test .* \.\.\. FAILED$|^error' "$said" | sort -u | head -n 30)
+          [ -z "$failed" ] || echo "::error title=$PART failed::$(printf '%s\n' "$failed" "" "$(tail -n 40 "$said")" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
+          df -h / | tail -n 1
+
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up what virtax is built with
+        run: ./setup --release
+
+      - name: Format
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo fmt --all --check
+          (cd plugins/examples && cargo fmt --all --check)
+
+      - name: Lint
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo clippy --locked --workspace --all-targets
+          (cd plugins/examples && cargo clippy --locked --workspace --release --target wasm32v1-none)
+
+      - name: Test the example plugins
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd plugins/examples && cargo test --locked
+
+  # The other clients speak by the same .proto files, which have the plugins'
+  # calls now.
+  clients:
+    name: The other clients and the console
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up what virtax is built with
+        run: ./setup --release
+
+      - name: TypeScript
+        run: |
+          cd sdk/typescript
+          bun install --frozen-lockfile && bun run check && bun test --timeout 120000 && bun run build && node test/node.mjs
+
+      - name: The console
+        if: ${{ !cancelled() }}
+        run: cd console/spa && bun install --frozen-lockfile && bun run check
+
+      - name: Python
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH" UV_PROJECT_ENVIRONMENT="$PWD/target/python/venv"
+          cd sdk/python
+          uv sync --frozen --quiet
+          ./generate
+          uv run --frozen ruff format --check src tests tools
+          uv run --frozen ruff check src tests tools
+          uv run --frozen mypy
+          uv run --frozen pytest -q
+
+      - name: What the packages carry
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          release/same-api-test
+          release/published-files-test
+          release/published-files
+
+  # virtax's checks that are scripts: of licenses, of releases, and of how a
+  # cluster is rolled out, for which stand-ins play the hosts.
+  scripts:
+    name: Licenses and rollouts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up what they need
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm >/dev/null
+          rustup show active-toolchain || rustup toolchain install
+          cargo fetch --locked
+
+      - name: Run them
+        run: |
+          failed=0
+          for script in \
+            release/{open-all-the-way-test,open-all-the-way,carries-licenses-test,preview-test,glibc-needed-test} \
+            release/{assemble-test,install-virtax-install-test,python-for-test} \
+            guest/linux/carries-test \
+            worker/try/rollout-{module,record,replay,control-record,gate,large,lists,speaker,rules,controls,shipped}-test \
+            worker/try/{leftover-layers,behind,control-round-trip}-test; do
+            echo "::group::$script"
+            if "$script" </dev/null >"$RUNNER_TEMP/said" 2>&1; then
+              cat "$RUNNER_TEMP/said"
+              echo "::endgroup::"
+              echo "ok      $script"
+            else
+              code=$?
+              cat "$RUNNER_TEMP/said"
+              echo "::endgroup::"
+              echo "::error title=$script::it ended with $code: $(tail -n 20 "$RUNNER_TEMP/said" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
+              failed=1
+            fi
+          done
+          exit $failed
