@@ -3686,6 +3686,18 @@ fn own_of(layer: &MemoryLayerName) -> Option<(&str, u128)> {
     (!machine.is_empty()).then_some((machine, made))
 }
 
+/// The machine a layer of memory named `layer` was made for: the name's part
+/// before its last dot, as the worker names every layer it makes (the
+/// machine's id, a dot, a stamp: [`fresh`]); none for a name with no such
+/// part. Only workers name layers, so the name is what it was made for.
+fn made_for(layer: &MemoryLayerName) -> Option<&str> {
+    layer
+        .0
+        .rsplit_once('.')
+        .map(|(machine, _)| machine)
+        .filter(|machine| !machine.is_empty())
+}
+
 /// The chains of layers the record holds, by the machine each is of: every
 /// point's regions, and every machine's regions as it runs them now (their
 /// own layer last).
@@ -3743,8 +3755,8 @@ fn uncertain(of: &MachineId, region: &Region, chains: &Chains) -> Option<String>
     let layers = &region.layers;
     let mut named = Vec::with_capacity(layers.len());
     for layer in layers {
-        match own_of(layer) {
-            Some((machine, _)) => named.push(machine),
+        match made_for(layer) {
+            Some(machine) => named.push(machine),
             None => return Some(format!("its layer {layer} names no machine")),
         }
     }
@@ -3788,7 +3800,7 @@ fn uncertain(of: &MachineId, region: &Region, chains: &Chains) -> Option<String>
         }
         let Some(theirs) = chain
             .iter()
-            .position(|layer| own_of(layer).is_some_and(|(made, _)| made == machine.0))
+            .position(|layer| made_for(layer) == Some(machine.0.as_str()))
         else {
             continue;
         };
