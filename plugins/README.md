@@ -185,16 +185,18 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### On real machines
 
-[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. [Four](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945) [such](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854) [runs](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630006) [so far](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502166) made ten clusters:
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. Seven such runs so far ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630006), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502166), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770152446), [6](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770847338), [7](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52774583067)) made 20 clusters:
 
 | Demo | What it does | What came of it |
 | --- | --- | --- |
-| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 10 of 10 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 261 MiB in place of 473 to 480 |
-| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 10 of 10 there were 10 machines, the same on every control node, and 90 creates were refused |
-| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice | On 10 of 10 every control node had the same sums, and so had a count of its log by another program |
-| [`stock`](lab/stock) | Puts virtax's own 0.1.25 on the cluster, by its installer and then by hand | On 7 of 7 it was refused both ways, and the node caught up once it had this build again. The first run gave the installer a file it could not read |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 20 of 20 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 262 MiB in place of 473 to 480 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 20 of 20 there were 10 machines, the same on every control node, and 90 creates were refused |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice | On 20 of 20 every control node had the same sums, and so had a count of its log by another program |
+| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 7 of 7 all five were made, every control node noted the two it would have refused, and the sixth was refused |
+| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 4 of 4 all of it went as it should. On the six before that its machines were larger, and the workers were full before its last step |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.25 on the cluster, by its installer and then by hand | On 17 of 17 it was refused both ways, and the node caught up once it had this build again. The first run gave the installer a file it could not read |
 
-`near` saves memory, and no time. Of 100 starts with it and 100 without, half took up to 0.17 s and 0.16 s. Three of each took a little over 3 s: a start does that now and then, whether there are plugins or not.
+`near` saves memory, and no time. Of 170 starts with it and 170 without, half took up to 0.19 s and 0.17 s. Seven of the first and four of the second took about 3 s more. We do not know why, and they are too few to say whether `near` has a part in it.
 
 This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for sixteen computers and uses those that fit.
 
