@@ -1,8 +1,8 @@
 #!/bin/bash
 # Keeps what the nodes of a lab say of themselves in a folder, for a look at
-# it once the machines are gone. It says how long they took to start, and with
-# FAILED set the ends of all it has, as annotations of a GitHub run, which can
-# be read without the run's logs.
+# it once the machines are gone. It says how long they took to start and how
+# each demo went, and with FAILED set the ends of all it has: as annotations of
+# a GitHub run, which can be read without the run's logs.
 #
 # usage: LAB=... plugins/lab/logs OUT
 set -uo pipefail
@@ -23,6 +23,11 @@ done <"$LAB/nodes"
 if grep -q 'the cluster is up$' "$out/up" 2>/dev/null; then
     plain "$out/up" | grep -E '^ *[0-9]+s  ' | annotate up notice
 fi
+
+# And each demo as it went.
+for demo in meter near quota stock; do
+    [ ! -s "$out/$demo.timing" ] || "${0%/*}/session" "$out/$demo" | annotate "how $demo went" notice
+done
 
 [ -n "${FAILED:-}" ] || exit 0
 for step in up meter near quota stock; do
