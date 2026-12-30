@@ -84,6 +84,7 @@ virtax.cluster.Http01
 virtax.cluster.Identify
 virtax.cluster.ImageCredentials
 virtax.cluster.ImageLayer
+virtax.cluster.InShadow
 virtax.cluster.IncludeNode
 virtax.cluster.Ingress
 virtax.cluster.InstallPlugin
