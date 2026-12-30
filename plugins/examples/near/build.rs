@@ -1,8 +1,11 @@
 //! A plugin's memory has one size from its start to its end, so that a node
 //! with little memory finds out before the plugin runs, and never halfway.
+//! Every call has a memory of its own, and the node clears all of it first:
+//! more than a plugin needs makes each of its calls slower.
 
-/// Room for the longest names of ten thousand workers and their records.
-const MEMORY: u32 = 2 << 20;
+/// Room for the longest names of ten thousand workers and their records, and
+/// for the largest machine.
+const MEMORY: u32 = 3 << 19;
 const STACK: u32 = 64 << 10;
 
 fn main() {

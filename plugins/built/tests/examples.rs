@@ -105,6 +105,15 @@ const GIB: u64 = 1 << 30;
 /// names are `long`: one in `one_in` has all of that memory, and each is of
 /// another size than the next.
 fn input(workers: usize, long: usize, one_in: u64) -> Vec<u8> {
+    let machine = Machine {
+        id: String::from("mch_1"),
+        name: String::from("m1"),
+        ..Machine::default()
+    };
+    input_for(&machine, workers, long, one_in)
+}
+
+fn input_for(machine: &Machine, workers: usize, long: usize, one_in: u64) -> Vec<u8> {
     let names: Vec<String> = (0..workers).map(|at| format!("{at:0long$}")).collect();
     let workers: Vec<Worker<'_>> = names
         .iter()
@@ -120,16 +129,11 @@ fn input(workers: usize, long: usize, one_in: u64) -> Vec<u8> {
             ..Worker::default()
         })
         .collect();
-    let view = Machine {
-        id: String::from("mch_1"),
-        name: String::from("m1"),
-        ..Machine::default()
-    };
     let placing = Placing {
         why: Why::Create,
         cpus: 2,
         memory: GIB,
-        view: &view.encode_to_vec(),
+        view: &machine.encode_to_vec(),
     };
     write(&placing, &workers).expect("short enough")
 }
@@ -172,6 +176,30 @@ fn near_puts_a_machine_beside_its_memory() {
     assert_eq!(ran.answer, Ok(Placed::On(0)));
 }
 
+/// The largest machine there can be: as many labels and tags as one may have,
+/// in the longest letters.
+fn largest(on: &str) -> Machine {
+    let long = |start: String, letters: usize| -> String {
+        let more = letters - start.chars().count();
+        start + &"\u{10348}".repeat(more)
+    };
+    Machine {
+        id: String::from("mch_0123456789abcdefghij"),
+        name: long(String::new(), 128),
+        labels: (0..63)
+            .map(|at| (long(format!("{at:02}"), 63), long(String::new(), 255)))
+            .chain([(String::from("team"), String::from("blue"))])
+            .map(|(key, value)| Label { key, value })
+            .collect(),
+        tags: (0..64).map(|at| long(format!("{at}"), 63)).collect(),
+        cpus: 2,
+        memory: 4 * GIB,
+        wanted: Phase::Running.into(),
+        on: Some(String::from(on)),
+        ..Machine::default()
+    }
+}
+
 /// The largest cluster the limits are made for: ten thousand workers, with
 /// names as long as names in DNS are, and at the worst every one of them with
 /// the memory, so that each is weighed against another.
@@ -185,7 +213,7 @@ fn near_chooses_among_ten_thousand_workers_with_fuel_to_spare() {
         (10_000, 10, 7),
         (10_000, 63, 1),
     ] {
-        let input = input(workers, long, one_in);
+        let input = input_for(&largest("worker-1"), workers, long, one_in);
         let ran = asked_of(&near, workers, &input, &Settings::default());
         println!(
             "{workers} workers, names of {long}, one in {one_in} has it: {} fuel",
@@ -402,26 +430,6 @@ fn quota_holds_a_team_to_its_limits() {
 #[test]
 fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
     let quota = Plugin::new(QUOTA).expect("quota");
-    // The most labels and tags a machine may have, in the longest letters.
-    let long = |start: String, letters: usize| -> String {
-        let more = letters - start.chars().count();
-        start + &"\u{10348}".repeat(more)
-    };
-    let largest = |on: &str| Machine {
-        id: String::from("mch_0123456789abcdefghij"),
-        name: long(String::new(), 128),
-        labels: (0..63)
-            .map(|at| (long(format!("{at:02}"), 63), long(String::new(), 255)))
-            .chain([(String::from("team"), String::from("blue"))])
-            .map(|(key, value)| Label { key, value })
-            .collect(),
-        tags: (0..64).map(|at| long(format!("{at}"), 63)).collect(),
-        cpus: 2,
-        memory: 4 * GIB,
-        wanted: Phase::Running.into(),
-        on: Some(String::from(on)),
-        ..Machine::default()
-    };
     // As many others as are told, with as many labels as fit.
     let short = |on: &str| Machine {
         labels: (0..64)
@@ -724,15 +732,50 @@ fn quota_tells_what_each_team_has_and_may_have() {
         ["blue 3 10 6  12 GiB 64 GiB", "green 1  2  4 GiB "]
     );
     // More teams than one answer holds: then it is asked for one by name.
-    for team in 0..1_000 {
-        of.teams.insert(format!("team-{team:05}"), total(1));
+    for teams in [1_000, 5_000] {
+        for team in 0..teams {
+            of.teams.insert(format!("team-{team:05}"), total(1));
+        }
+        let ran = calls(&quota, CallKind::Query, &usage, &of);
+        println!("{teams} teams: {} fuel", ran.fuel);
+        let why = ran.answer.expect("it does not fail").refused;
+        let why = why.expect("it is refused");
+        let rows = format!("the answer has {} rows", teams + 2);
+        assert!(why.starts_with(&rows), "{why}");
     }
-    let ran = calls(&quota, CallKind::Query, &usage, &of);
-    println!("1,000 teams: {} fuel", ran.fuel);
-    let why = ran.answer.expect("it does not fail").refused;
-    let why = why.expect("it is refused");
-    assert!(why.starts_with("the answer has 1002 rows"), "{why}");
     let usage = called("usage", NOON, &[("team", "blue")]);
     let ran = calls(&quota, CallKind::Query, &usage, &of);
     assert_eq!(rows(ran), ["blue 3 10 6  12 GiB 64 GiB"]);
+}
+
+/// Both read all the settings a plugin may have, of whatever length each is:
+/// were it not so, the last of them could not be set.
+#[test]
+fn all_the_settings_there_may_be_are_read() {
+    for (many, long) in [(limits::SETTINGS, 100), (4, limits::SETTING_VALUE - 100)] {
+        let settings = |key: fn(usize) -> String| Init {
+            step: Step::Configured.into(),
+            at: NOON,
+            settings: (0..many)
+                .map(|at| Label {
+                    key: key(at),
+                    value: format!("{:0>long$}", 5),
+                })
+                .collect(),
+            ..Init::default()
+        };
+        let teams = settings(|team| format!("team.{team:05}.machines"));
+        let bytes: usize = teams.settings.iter().map(Message::encoded_len).sum();
+        assert!(bytes > limits::SETTINGS_BYTES * 9 / 10, "{bytes} bytes");
+        let quota = Plugin::new(QUOTA).expect("quota");
+        let none = Settings::default();
+        let ran = quota.init(&teams.encode_to_vec(), &none).expect("it runs");
+        println!("{many} settings: {} fuel", ran.fuel);
+        assert_eq!(ran.answer, Ok(Verdict::default()));
+        assert!(ran.fuel < limits::fuel::INIT * 9 / 10, "{} fuel", ran.fuel);
+        let meter = Plugin::new(METER).expect("meter");
+        let labels = settings(|_| String::from("label"));
+        let ran = meter.init(&labels.encode_to_vec(), &none).expect("it runs");
+        assert_eq!(ran.answer, Ok(Verdict::default()));
+    }
 }

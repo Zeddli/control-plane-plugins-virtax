@@ -74,7 +74,7 @@ fn admit(change: &Admit, cluster: &Cluster) -> Verdict {
             };
             return refuse!("machine {called} has no team label");
         };
-        let limit = |of: &str| cluster.setting(&format!("team.{team}.{of}"));
+        let limit = |of: &str| cluster.setting(&["team.", team, ".", of].concat());
         let has = cluster.total(TEAM, team);
         if machine.by.memory > 0
             && let Some(most) = limit("memory").bytes()
@@ -119,7 +119,7 @@ fn usage(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
     }
     let mut answer = Answer::new();
     let mut tell = |team: &str, has: Total| {
-        let limit = |of: &str| cluster.setting(&format!("team.{team}.{of}"));
+        let limit = |of: &str| cluster.setting(&["team.", team, ".", of].concat());
         let number = |limit: Setting| {
             let limit = limit.number();
             limit.map_or_else(String::new, |most| most.to_string())

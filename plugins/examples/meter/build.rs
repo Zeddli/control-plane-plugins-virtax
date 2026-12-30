@@ -1,8 +1,11 @@
 //! A plugin's memory has one size from its start to its end, so that a node
 //! with little memory finds out before the plugin runs, and never halfway.
+//! Every call has a memory of its own, and the node clears all of it first:
+//! more than a plugin needs makes each of its calls slower.
 
-/// Room for all that one change can alter, as it comes and as it is read.
-const MEMORY: u32 = 2 << 20;
+/// Room for all that one change can alter, as it comes and as it is read, and
+/// for all the settings a plugin may have.
+const MEMORY: u32 = 1 << 20;
 const STACK: u32 = 64 << 10;
 
 fn main() {
