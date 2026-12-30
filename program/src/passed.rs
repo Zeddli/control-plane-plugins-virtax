@@ -270,6 +270,54 @@ const READERS_AT_MOST: usize = 4096;
 
 static READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+// program only:
+/// Told once the process is told to end ([`end_reading`]): a body still read
+/// on is let go then, and none is read on after, so that a server's graceful
+/// end never waits on the input of calls already over. The process's stop
+/// alone tells it, never one server's own: a server that ends while the
+/// process lives leaves the others' reading as it was. Init keeps no such
+/// end: its library serves again after one, and its own grace bounds it.
+static ENDING: std::sync::LazyLock<tokio_util::sync::CancellationToken> =
+    std::sync::LazyLock::new(tokio_util::sync::CancellationToken::new);
+
+/// Ends the reading on of let-go bodies for the rest of the process: called
+/// by [`crate::stop_on_signals`]'s stop, before the servers wait for their
+/// calls to close.
+pub fn end_reading() {
+    ENDING.cancel();
+}
+
+/// A let-go body read on until `ending` is told, then at its end.
+struct Ending<B> {
+    body: B,
+    ending: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
+}
+
+impl<B> Ending<B> {
+    fn new(body: B, ending: tokio_util::sync::CancellationToken) -> Self {
+        Self {
+            body,
+            ending: Box::pin(ending.cancelled_owned()),
+        }
+    }
+}
+
+impl<B: http_body::Body<Data = Bytes> + Unpin> http_body::Body for Ending<B> {
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        if self.ending.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+}
+// :program only
+
 /// A place among [`READERS_AT_MOST`] readers of `readers`, given back when
 /// dropped; none when all are taken.
 struct Reader(&'static std::sync::atomic::AtomicUsize);
@@ -325,10 +373,18 @@ impl Drop for Uncancelled {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        // program only:
+        if ENDING.is_cancelled() {
+            return;
+        }
+        // :program only
         let Some(reader) = Reader::of(&READERS, READERS_AT_MOST) else {
             return;
         };
         let rest = std::mem::replace(&mut self.0, tonic::body::Body::empty());
+        // program only:
+        let rest = Ending::new(rest, ENDING.clone());
+        // :program only
         runtime.spawn(async move {
             let _ = tokio::time::timeout(READ_TO_THE_END, read_on(rest)).await;
             drop(reader);
@@ -363,23 +419,121 @@ impl http_body::Body for Uncancelled {
 
 #[cfg(test)]
 mod tests {
-    /// What a copy of this file says beyond its header and its tests.
-    fn body(file: &str) -> &str {
+    use super::*;
+
+    /// What a copy of this file says beyond its header and its tests,
+    /// without its blocks fenced `// program only:` … `// :program only`,
+    /// which init has not.
+    fn body(file: &str) -> String {
         let start = file
             .lines()
             .take_while(|line| line.starts_with("//!") || line.is_empty())
             .map(|line| line.len() + 1)
             .sum::<usize>();
         let end = file.find("\n#[cfg(test)]").unwrap_or(file.len());
-        file[start..end].trim_end()
+        let (mut fenced, mut closed) = (false, false);
+        let mut kept = String::new();
+        for line in file[start..end].trim_end().lines() {
+            match line.trim() {
+                "// program only:" => fenced = true,
+                "// :program only" => (fenced, closed) = (false, true),
+                _ if fenced => {}
+                // The blank line that parts a fenced block from what follows
+                // goes with it.
+                "" if closed => closed = false,
+                _ => {
+                    closed = false;
+                    kept.push_str(line);
+                    kept.push('\n');
+                }
+            }
+        }
+        kept
+    }
+
+    /// The copy's comparison leaves out program's fenced blocks, and those
+    /// alone: a line beside them still counts.
+    #[test]
+    fn only_program_s_fenced_blocks_are_left_out_of_the_copy() {
+        let fenced = "use a;\n\n// program only:\nfn b() {}\n// :program only\n\nfn c() {}\n";
+        assert_eq!(body(fenced), "use a;\n\nfn c() {}\n");
+    }
+
+    /// A body whose caller holds it open and sends nothing.
+    struct Held;
+
+    impl http_body::Body for Held {
+        type Data = Bytes;
+        type Error = Status;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
+            Poll::Pending
+        }
+    }
+
+    /// A body of `count` frames of nine bytes.
+    struct Frames(usize);
+
+    impl http_body::Body for Frames {
+        type Data = Bytes;
+        type Error = Status;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
+            if self.0 == 0 {
+                return Poll::Ready(None);
+            }
+            self.0 -= 1;
+            Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(&[0; 9])))))
+        }
+    }
+
+    /// A body read on is let go as soon as the process is told to end, not
+    /// after its time.
+    #[tokio::test]
+    async fn a_body_read_on_is_let_go_once_the_process_is_told_to_end() {
+        let ending = tokio_util::sync::CancellationToken::new();
+        let told = ending.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            told.cancel();
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            read_on(Ending::new(Held, ending)),
+        )
+        .await
+        .expect("let go once the process is told to end");
+    }
+
+    /// While the process is not ending, a body let go is read on to its end
+    /// as before.
+    #[tokio::test]
+    async fn a_body_let_go_is_read_to_its_end_while_the_process_is_not_ending() {
+        let ending = tokio_util::sync::CancellationToken::new();
+        assert_eq!(read_on(Ending::new(Frames(3), ending)).await, 3);
     }
 
     /// The guest cannot use this crate, so init keeps a copy of this file:
     /// the two say the same, header and tests left out.
     #[test]
     fn inits_copy_is_kept_in_step() {
+        let init_file = include_str!("../../guest/init/src/passed.rs");
+        assert!(
+            !init_file.contains("// program only:"),
+            "init's copy carries no program-only block"
+        );
+        assert!(
+            !init_file.contains("// :program only"),
+            "init's copy carries no program-only block's end"
+        );
         let here = body(include_str!("passed.rs"));
-        let init = body(include_str!("../../guest/init/src/passed.rs"));
+        let init = body(init_file);
         assert!(here.starts_with("use "), "the header is left out");
         assert_eq!(
             here, init,
