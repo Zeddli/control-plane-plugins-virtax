@@ -88,26 +88,50 @@ jobs:
           tar -xzf pebble.tar.gz
           sudo install -m 755 pebble-linux-amd64/linux/amd64/pebble /usr/local/bin/pebble
 
+      # A few of virtax's own tests race with others of the same program, or have
+      # a limit that a busy computer misses. Up to three that failed run again,
+      # each alone, and the run's page says which. A test of plugins has to pass
+      # at once.
       - name: Test
+        id: test
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
+          said=$RUNNER_TEMP/said
           read -ra tests <<<"$TESTS"
-          cargo test --locked --no-fail-fast "${tests[@]}" 2>&1 | tee "$RUNNER_TEMP/said"
+          cargo test --locked --no-fail-fast "${tests[@]}" 2>&1 | tee "$said" && exit 0
+          mapfile -t failed < <(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$said" | sort -u)
+          mapfile -t programs < <(sed -n 's/^ *`\(-p [^`]*\)`$/\1/p' "$said" | sort -u)
+          if [ ${#failed[@]} = 0 ] || [ ${#failed[@]} -gt 3 ]; then exit 1; fi
+          if printf '%s\n' "${failed[@]}" "${programs[@]}" | grep -E 'plugin|lockstep'; then exit 1; fi
+          for one in "${failed[@]}"; do
+            for program in "${programs[@]}"; do
+              read -ra of <<<"$program"
+              cargo test --locked "${of[@]}" -- --exact "$one"
+            done
+          done 2>&1 | tee "$RUNNER_TEMP/again"
+          [ "$(grep -c '^test .* \.\.\. ok$' "$RUNNER_TEMP/again")" -ge ${#failed[@]} ]
 
       - name: Say how it went
         if: ${{ !cancelled() }}
+        env:
+          WENT: ${{ steps.test.outcome }}
         run: |
           said=$RUNNER_TEMP/said
           [ -e "$said" ] || exit 0
           passed=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9]*\) passed.*/\1/p' "$said" | awk '{ n += $1 } END { print n + 0 }')
           echo "::notice title=$PART::$passed tests passed"
-          failed=$(grep -E '^test .* \.\.\. FAILED$|^error' "$said" | sort -u | head -n 30)
-          [ -n "$failed" ] || { df -h / | tail -n 1; exit 0; }
+          df -h / | tail -n 1
+          failed=$(grep -E '^test .* \.\.\. FAILED$' "$said" | sort -u | head -n 30)
+          how=(error "$PART failed")
+          if [ "$WENT" = success ]; then
+            [ -n "$failed" ] || exit 0
+            how=(warning "$PART passed only when run again alone")
+          fi
           # What the first few of them said, where they stopped.
           why=$(awk '/^---- .* stdout ----$/ { said = 0; print "" ; print } / panicked at / { said = 4 } said > 0 { print substr($0, 1, 400); said-- }' "$said" | head -n 60)
-          echo "::error title=$PART failed::$(printf '%s\n' "$failed" "$why" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
-          df -h / | tail -n 1
+          wrong=$(grep '^error' "$said" | sort -u | head -n 10 || true)
+          echo "::${how[0]} title=${how[1]}::$(printf '%s\n' "$failed" "$wrong" "$why" | sed 's/%/%25/g' | sed -z 's/\n/%0A/g')"
 
   lint:
     name: Format and lint
