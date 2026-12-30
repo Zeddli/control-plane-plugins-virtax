@@ -367,7 +367,7 @@ pub async fn run(target: &str, remote_cmd: &str) -> Result<CommandOutput> {
 }
 
 pub async fn run_stdin(target: &str, remote_cmd: &str, stdin_data: &[u8]) -> Result<CommandOutput> {
-    let mut child = Command::new(client())
+    let child = Command::new(client())
         .args(base_args()?)
         .arg("--")
         .arg(target)
@@ -377,7 +377,16 @@ pub async fn run_stdin(target: &str, remote_cmd: &str, stdin_data: &[u8]) -> Res
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("failed to spawn ssh for {target}"))?;
+    sent(child, target, stdin_data).await
+}
 
+/// What `child`, an ssh to `target` whose input and outputs are pipes, did
+/// with `stdin_data`: its output when it ended well, else its own words.
+async fn sent(
+    mut child: tokio::process::Child,
+    target: &str,
+    stdin_data: &[u8],
+) -> Result<CommandOutput> {
     // The input is written while ssh's output is read: a command that says
     // more than a pipe holds before it has read all of its input would else
     // wait on the installer, and the installer on it, for ever. The input's
@@ -521,6 +530,33 @@ mod tests {
             Ok(_) => panic!("nothing listens there"),
             Err(said) => format!("{said:#}"),
         }
+    }
+
+    #[cfg_attr(windows, ignore = "a stand-in for ssh run by sh")]
+    #[test]
+    fn a_command_that_says_more_than_a_pipe_holds_before_it_reads_its_input_ends() {
+        let said = tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(async {
+                let child = tokio::process::Command::new("sh")
+                    .arg("-c")
+                    .arg("head -c 200000 /dev/zero; cat >/dev/null")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .expect("sh runs");
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    super::sent(child, "a stand-in", &vec![b'#'; 1 << 20]),
+                )
+                .await
+            });
+        let said = said.expect(
+            "the input is written while the output is read: neither waits on the other for ever",
+        );
+        assert_eq!(said.expect("the stand-in ends well").stdout.len(), 200_000);
     }
 
     #[cfg_attr(windows, ignore = "the computer's own ssh, as Linux and macOS have it")]
