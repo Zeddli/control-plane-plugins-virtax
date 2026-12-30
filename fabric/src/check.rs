@@ -2,8 +2,9 @@
 //! it, session by session. A switch that is heard speaking BFD on a session
 //! is taken to run it, and the session carries once BFD is up on it and
 //! until BFD finds the path gone; one that says nothing of BFD a while after
-//! the session came up, says its BFD is administratively down, or a host
-//! that cannot run BFD itself, leaves the session to its own hold time, and
+//! the session came up, falls silent for as long while BFD is not up, says
+//! its BFD is administratively down, or a host that cannot run BFD itself,
+//! leaves the session to its own hold time, and
 //! it carries from then on (RFC 5882 4.1 and 5: a client blocks nothing for
 //! a neighbour taken not to run BFD, and withdraws a route while BFD is not
 //! up with one taken to run it). Each session begins anew: what an earlier
@@ -13,11 +14,13 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::bfd::{Change, State};
+use crate::bfd::{Bfd, Change, Packet, State};
 
 /// How long a session that came up waits to hear BFD from its switch before
 /// it takes the switch not to run it: three of the slowest packets a switch
 /// sends while its session is not up (RFC 5880 6.8.3: one a second at most).
+/// A switch heard speaking BFD whose BFD is not up is taken not to run it once
+/// it is silent as long.
 pub const WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,8 +30,10 @@ pub enum Check {
     /// The session is up and nothing of BFD has been heard on it yet: it
     /// carries nothing until `until`, when the switch is taken not to run it.
     Waiting { until: Instant },
-    /// The switch speaks BFD on this session, and its check has not come up.
-    Speaking,
+    /// The switch speaks BFD on this session, and its check has not come up:
+    /// it carries nothing, and if nothing more is heard by `until` the switch
+    /// is taken not to run it.
+    Speaking { until: Instant },
     /// BFD is up on this session.
     Up,
     /// BFD does not check this session: the switch said nothing of it in
@@ -56,15 +61,19 @@ impl Check {
         }
     }
 
-    /// A packet of BFD heard from the switch, in the state it says.
+    /// A packet of BFD that BFD took in from the switch, at `now`, in the
+    /// state it says.
     #[must_use]
-    pub const fn heard(self, state: State) -> Self {
+    pub fn heard(self, state: State, now: Instant) -> Self {
         match (self, state) {
             (Self::Idle, _) => Self::Idle,
-            (Self::Waiting { .. } | Self::Speaking | Self::Failed, State::AdminDown) => {
+            (Self::Waiting { .. } | Self::Speaking { .. } | Self::Failed, State::AdminDown) => {
                 Self::NotRun
             }
-            (Self::Waiting { .. }, State::Down | State::Init | State::Up) => Self::Speaking,
+            (
+                Self::Waiting { .. } | Self::Speaking { .. },
+                State::Down | State::Init | State::Up,
+            ) => Self::Speaking { until: now + WAIT },
             (check, _) => check,
         }
     }
@@ -85,7 +94,7 @@ impl Check {
     #[must_use]
     pub fn waited(self, now: Instant) -> Self {
         match self {
-            Self::Waiting { until } if now >= until => Self::NotRun,
+            Self::Waiting { until } | Self::Speaking { until } if now >= until => Self::NotRun,
             check => check,
         }
     }
@@ -102,7 +111,7 @@ impl Check {
     #[must_use]
     pub const fn deadline(self) -> Option<Instant> {
         match self {
-            Self::Waiting { until } => Some(until),
+            Self::Waiting { until } | Self::Speaking { until } => Some(until),
             _ => None,
         }
     }
@@ -160,8 +169,13 @@ impl Checker {
         self.said = None;
     }
 
-    pub fn heard(&mut self, state: State) -> Option<bool> {
-        self.to(self.check.heard(state))
+    /// A packet heard from the switch: only one `bfd` takes in counts, so a
+    /// stray packet neither ends a failure nor holds a session dark.
+    pub fn heard(&mut self, bfd: &Bfd, packet: &Packet, now: Instant) -> Option<bool> {
+        if !bfd.accepts(packet) {
+            return None;
+        }
+        self.to(self.check.heard(packet.state, now))
     }
 
     pub fn changed(&mut self, change: Change) -> Option<bool> {

@@ -1264,8 +1264,8 @@ async fn a_session_after_a_failed_check_carries_the_same_route_again() {
     assert!(!held(), "nothing is carried before BFD is heard");
     for _ in 0..3 {
         let to_us = switch.packet();
+        say(&mut bench, checker.heard(&ours, &to_us, now));
         let change = ours.received(&to_us, now);
-        say(&mut bench, checker.heard(to_us.state));
         if let Some(change) = change {
             say(&mut bench, checker.changed(change));
         }
@@ -1313,7 +1313,7 @@ async fn a_session_after_a_failed_check_carries_the_same_route_again() {
             0 => {
                 let mut down = switch.packet();
                 down.state = State::AdminDown;
-                checker.heard(down.state)
+                checker.heard(&ours, &down, back)
             }
             _ => checker.cannot_run(),
         };

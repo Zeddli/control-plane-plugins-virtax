@@ -862,13 +862,13 @@ async fn speak_on(
                     && *from.ip() == *checking.to.ip()
                     && let Some(packet) = bfd::Packet::read(&bfd_buffer[..received.length])
                 {
+                    say(link, &mut checker, |checker| checker.heard(&checking.bfd, &packet, Instant::now()), &tell);
                     let change = checking.bfd.received(&packet, Instant::now());
                     checking.next_send = no_later(checking.next_send, checking.bfd.interval(), Instant::now());
                     if checking.bfd.must_answer() {
                         let answer = checking.bfd.packet();
                         let _ = checking.send.send_to(&answer.write(), checking.to).await;
                     }
-                    say(link, &mut checker, |checker| checker.heard(packet.state), &tell);
                     if let Some(change) = change {
                         checked(link, change, &connections, &running, &tell);
                         say(link, &mut checker, |checker| checker.changed(change), &tell);
@@ -923,8 +923,8 @@ fn say(
         Check::Waiting { .. } => {
             tracing::info!(%link, wait = ?crate::check::WAIT, "the link's session waits for BFD from its switch before it carries");
         }
-        Check::Speaking => {
-            tracing::info!(%link, "the switch speaks BFD on the link's session: the link carries once BFD is up");
+        Check::Speaking { .. } => {
+            tracing::info!(%link, wait = ?crate::check::WAIT, "the switch speaks BFD on the link's session: the link carries once BFD is up, or once the switch has said nothing for the wait");
         }
         Check::Up => tracing::info!(%link, "BFD is up on the link's session: the link carries"),
         Check::NotRun => {
