@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::codegen::BoxStream;
 use tonic::{Code, Request, Response, Status, async_trait};
-use virtax_cluster_proto::{Control, NoSuchPlugin, PluginRefused};
+use virtax_cluster_proto::{Control, NoSuchPlugin, NoSuchPluginCall, PluginRefused};
 use virtax_control_api::cluster as c;
 use virtax_control_api::plugin as p;
 use virtax_machine::proto::{Described, Labels, Tags};
@@ -253,6 +253,45 @@ impl p::plugin_server::Plugin for Fake {
             .retain(|plugin| plugin.id != removed);
         Ok(Response::new(p::RemoveAnswer { removed }))
     }
+
+    /// `usage` answers with what it was given and what it has, and `forget`
+    /// with nothing.
+    async fn call(
+        &self,
+        request: Request<p::CallRequest>,
+    ) -> Result<Response<p::CallAnswer>, Status> {
+        let request = request.into_inner();
+        let value = |name: &str, value: &str| p::Value {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        };
+        let has = [value("machines", "3"), value("most_machines", "")];
+        let rows = match request.call.as_str() {
+            "usage" => vec![
+                p::Row {
+                    values: [request.args, has.to_vec()].concat(),
+                },
+                p::Row {
+                    values: vec![value("machines", "1"), value("most_machines", "10")],
+                },
+            ],
+            "forget" => Vec::new(),
+            other => {
+                let which = NoSuchPluginCall {
+                    plugin: request.plugin,
+                    call: other.to_owned(),
+                    has: vec!["usage".to_owned(), "forget".to_owned()],
+                };
+                return Err(refused(
+                    "virtax.cluster.NoSuchPluginCall",
+                    Code::NotFound,
+                    "the plugin has no such call",
+                    &which,
+                ));
+            }
+        };
+        Ok(Response::new(p::CallAnswer { rows }))
+    }
 }
 
 async fn serve(last: u8) -> Fake {
@@ -406,19 +445,48 @@ async fn plugins_are_listed_with_how_they_do() {
         failures: 5,
         set_aside: true,
         last: "it used all its fuel".to_owned(),
+        ..Default::default()
+    };
+    let at = |seconds| Some(prost_types::Timestamp { seconds, nanos: 0 });
+    // It answered again since, and lacks what it was not told.
+    let missed = p::HookSeen {
+        hook: "event".to_owned(),
+        missed: 4,
+        missed_since: at(1_798_500_100),
+        ..Default::default()
+    };
+    let meter = p::PluginSeen {
+        installed: at(1_798_500_000),
+        calls: vec![p::CallSeen {
+            name: "usage".to_owned(),
+            command: false,
+            about: "What each team used".to_owned(),
+        }],
+        ..seen("plg_3", "meter", vec![missed])
     };
     *fake.kept.lock().expect("kept") = vec![
         seen("plg_2", "near", Vec::new()),
         seen("plg_1", "mine", vec![failing]),
+        meter,
     ];
     assert_eq!(
         said(&vx(api, &["list"], b"").await),
         "\
-NAME  VERSION  ASKED AT  MODE  FAILURES      ID
-near  0.1.0    place     off                 plg_2
-mine  0.1.0    place     on    5, set aside  plg_1
+NAME   VERSION  ASKED AT  MODE  FAILURES      ID
+near   0.1.0    place     off                 plg_2
+mine   0.1.0    place     on    5, set aside  plg_1
+meter  0.1.0    place     on                  plg_3
 "
     );
+    let meter = said(&vx(api, &["get", "meter"], b"").await);
+    for line in [
+        "    Calls: usage: What each team used\n",
+        "   Missed: 4 changes since 2026-12-28 23:21:40Z\n",
+        "Installed: 2026-12-28 23:20:00Z\n",
+    ] {
+        assert!(meter.contains(line), "{meter}");
+    }
+    assert!(!meter.contains("Failures"), "{meter}");
     let mine = said(&vx(api, &["get", "mine"], b"").await);
     let failures = "Failures: place: failed 5 times in a row, it used all its fuel; it is asked no more until the plugin is enabled again\n";
     assert!(mine.contains(failures), "{mine}");
@@ -435,8 +503,34 @@ mine  0.1.0    place     on    5, set aside  plg_1
             "failures": 5,
             "setAside": true,
             "last": "it used all its fuel",
+            "missed": 0,
         }])
     );
+}
+
+#[tokio::test]
+async fn a_plugin_is_called_and_its_answer_is_a_table() {
+    let fake = serve(5).await;
+    let api = Some(fake.at);
+    let usage = said(&vx(api, &["call", "quota", "usage", "team=blue"], b"").await);
+    assert_eq!(
+        usage,
+        "\
+TEAM  MACHINES  MOST MACHINES
+blue  3
+      1         10
+"
+    );
+    let forget = said(&vx(api, &["call", "quota", "forget"], b"").await);
+    assert_eq!(forget, "The plugin answered with nothing.\n");
+    let json = ["call", "quota", "usage", "team=blue", "--json"];
+    let json: Value = serde_json::from_str(&said(&vx(api, &json, b"").await)).expect("JSON");
+    assert_eq!(json["rows"][0]["team"], "blue");
+    assert_eq!(json["rows"][1]["most_machines"], "10");
+    let (code, said) = failed(&vx(api, &["call", "quota", "usaeg"], b"").await);
+    assert_eq!(code, Some(3));
+    let words = "error: the plugin has no such call\n  call: usaeg\n  has: usage, forget\n  plugin: quota\n";
+    assert_eq!(said, words);
 }
 
 #[tokio::test]
@@ -506,13 +600,16 @@ async fn a_file_is_checked_before_a_cluster_is_asked() {
     for line in [
         "    Name: quota\n",
         "Asked at: init, admit\n",
+        "   Calls: usage: What each team has and what it may have",
         "team.<team>.cpus: The most processors they may have together\n",
     ] {
         assert!(checked.contains(line), "{checked}");
     }
     let checked = said(&vx(None, &["check", "--file", "-", "--json"], QUOTA).await);
     let checked: Value = serde_json::from_str(&checked).expect("JSON");
-    assert_eq!(checked["hooks"], json!(["init", "admit"]));
+    assert_eq!(checked["hooks"], json!(["init", "admit", "call"]));
+    assert_eq!(checked["calls"][0]["name"], "usage");
+    assert_eq!(checked["calls"][0]["command"], false);
     assert_eq!(checked["size"], json!(QUOTA.len()));
     assert_eq!(checked["digest"].as_str().map(str::len), Some(64));
 }

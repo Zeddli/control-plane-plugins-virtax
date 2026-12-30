@@ -10,7 +10,7 @@ use crate::completion::{self, Thing};
 use crate::cx::Cx;
 use crate::failure::Failure;
 use crate::json::Json;
-use crate::machine::answer;
+use crate::machine::{answer, moment};
 use crate::making::{described as describe, filtered, redescribed as redescribe};
 use crate::out::{Item, Shown, Table, View};
 use crate::shown;
@@ -93,6 +93,20 @@ pub struct Upgrade {
     module: Module,
 }
 
+#[derive(Args)]
+pub struct Call {
+    #[command(flatten)]
+    named: Named,
+    #[arg(help = "what to call it for, such as usage: `vx plugin get` lists what there is")]
+    call: String,
+    #[arg(
+        value_name = "NAME=VALUE",
+        value_parser = words::pair,
+        help = "an argument of the call, such as team=blue"
+    )]
+    args: Vec<(String, String)>,
+}
+
 #[derive(Subcommand)]
 pub enum Plugin {
     #[command(
@@ -119,6 +133,8 @@ pub enum Plugin {
         about = "Put another version in the place of a plugin; it keeps its settings and what it wrote down"
     )]
     Upgrade(Upgrade),
+    #[command(about = "Ask a plugin something, or tell it to do something")]
+    Call(Call),
     #[command(about = "Remove a plugin with its settings and all it wrote down")]
     Remove(Named),
     #[command(about = "Check on this computer that a cluster could run a plugin")]
@@ -180,6 +196,7 @@ fn health(plugin: &Seen) -> Vec<String> {
     plugin
         .health
         .iter()
+        .filter(|health| health.failures > 0)
         .map(|health| {
             let times = match health.failures {
                 1 => "failed".to_owned(),
@@ -192,6 +209,47 @@ fn health(plugin: &Seen) -> Vec<String> {
             format!("{}: {times}, {}{set_aside}", health.hook, health.last)
         })
         .collect()
+}
+
+/// What a plugin was not told of, such as "4 changes since …": what it adds
+/// up lacks them.
+fn missed(plugin: &Seen) -> Vec<String> {
+    plugin
+        .health
+        .iter()
+        .filter(|health| health.missed > 0)
+        .map(|health| {
+            let changes = match health.missed {
+                1 => "1 change".to_owned(),
+                many => format!("{many} changes"),
+            };
+            let since = moment(health.missed_since).map(shown::when);
+            let since = since.map_or_else(String::new, |since| format!(" since {since}"));
+            format!("{changes}{since}")
+        })
+        .collect()
+}
+
+/// Where the cluster asks a plugin by itself: what it can be called for is
+/// listed by name.
+fn asked_at(hooks: &[impl AsRef<str>]) -> String {
+    let hooks = hooks.iter().map(AsRef::as_ref);
+    let asked: Vec<&str> = hooks.filter(|hook| *hook != "call").collect();
+    asked.join(", ")
+}
+
+/// What a plugin can be called for, such as "usage: What each team has".
+fn calls(plugin: &Seen) -> Vec<String> {
+    let calls = plugin.calls.iter();
+    calls.map(|call| named(&call.name, &call.about)).collect()
+}
+
+/// A setting or a call by its name, with what it is for.
+fn named(name: &str, about: &str) -> String {
+    match about {
+        "" => name.to_owned(),
+        about => format!("{name}: {about}"),
+    }
 }
 
 fn failures(plugin: &Seen) -> Shown {
@@ -218,10 +276,16 @@ fn plugin_item(plugin: &Seen) -> View {
             ("Mode", mode(plugin).into()),
             ("Version", plugin.version.as_str().into()),
             ("About", plugin.about.as_str().into()),
-            ("Asked at", plugin.hooks.join(", ").into()),
+            ("Asked at", asked_at(&plugin.hooks).into()),
+            ("Calls", calls(plugin).into()),
             ("Settings", shown::labelled(&plugin.config).into()),
             ("Failures", health(plugin).into()),
+            ("Missed", missed(plugin).into()),
             ("Rows", rows),
+            (
+                "Installed",
+                moment(plugin.installed).map(shown::when).into(),
+            ),
             ("Digest", plugin.digest.as_str().into()),
             ("Labels", shown::labelled(&plugin.labels).into()),
             ("Tags", plugin.tags.clone().into()),
@@ -238,7 +302,7 @@ fn plugin_table(plugins: &[Seen]) -> View {
                 vec![
                     plugin.name.as_str().into(),
                     plugin.version.as_str().into(),
-                    plugin.hooks.join(", ").into(),
+                    asked_at(&plugin.hooks).into(),
                     mode(plugin).into(),
                     failures(plugin),
                     plugin.id.as_str().into(),
@@ -259,14 +323,12 @@ fn checked(module: &[u8], plugin: &lockstep_host::Plugin) -> (Json, View) {
     let hooks: Vec<&str> = manifest.hooks.iter().map(|hook| hook.name()).collect();
     let digest = hex(&lockstep_host::digest(module));
     let size = u64::try_from(module.len()).unwrap_or(u64::MAX);
-    let settings: Vec<String> = manifest
-        .settings
-        .iter()
-        .map(|setting| match setting.about.as_str() {
-            "" => setting.key.clone(),
-            about => format!("{}: {about}", setting.key),
-        })
+    let settings = manifest.settings.iter();
+    let settings: Vec<String> = settings
+        .map(|setting| named(&setting.key, &setting.about))
         .collect();
+    let calls = manifest.calls.iter();
+    let calls: Vec<String> = calls.map(|call| named(&call.name, &call.about)).collect();
     let json = json!({
         "name": manifest.name,
         "version": manifest.version,
@@ -277,6 +339,14 @@ fn checked(module: &[u8], plugin: &lockstep_host::Plugin) -> (Json, View) {
             .iter()
             .map(|setting| json!({ "key": setting.key, "about": setting.about }))
             .collect::<Vec<_>>(),
+        "calls": manifest
+            .calls
+            .iter()
+            .map(|call| {
+                let command = call.kind == lockstep_host::CallKind::Command;
+                json!({ "name": call.name, "command": command, "about": call.about })
+            })
+            .collect::<Vec<_>>(),
         "size": size,
         "digest": digest,
     });
@@ -285,13 +355,43 @@ fn checked(module: &[u8], plugin: &lockstep_host::Plugin) -> (Json, View) {
             ("Name", manifest.name.as_str().into()),
             ("Version", manifest.version.as_str().into()),
             ("About", manifest.about.as_str().into()),
-            ("Asked at", hooks.join(", ").into()),
+            ("Asked at", asked_at(&hooks).into()),
+            ("Calls", calls.into()),
             ("Settings", settings.into()),
             ("Size", shown::bytes(size).into()),
             ("Digest", digest.into()),
         ],
     });
     (Json::from(json), item)
+}
+
+/// What a plugin answered, with a column for each name its rows have, in the
+/// order they are first there.
+fn answered(answer: &virtax::PluginAnswer) -> View {
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in answer.rows.iter().flatten() {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let rows = answer
+        .rows
+        .iter()
+        .map(|row| {
+            let value = |name: &&str| {
+                let value = row.iter().find(|(of, _)| of == name);
+                value
+                    .filter(|(_, value)| !value.is_empty())
+                    .map_or(Shown::None, |(_, value)| value.as_str().into())
+            };
+            names.iter().map(value).collect()
+        })
+        .collect();
+    View::Answered {
+        headings: names.iter().map(|name| name.replace('_', " ")).collect(),
+        rows,
+        empty: "The plugin answered with nothing.",
+    }
 }
 
 impl Plugin {
@@ -350,6 +450,15 @@ impl Plugin {
             Self::Enable(command) => client.plugin(command.plugin).enable().await?,
             Self::Disable(command) => client.plugin(command.plugin).disable().await?,
             Self::Upgrade(command) => client.plugin(command.named.plugin).upgrade(module).await?,
+            Self::Call(command) => {
+                let mut call = client.plugin(command.named.plugin).call(command.call);
+                for (name, value) in command.args {
+                    call = call.arg(name, value);
+                }
+                let given = call.await?;
+                out.answer(answer(&given), answered(&given));
+                return Ok(0);
+            }
             Self::Remove(command) => {
                 let gone = client.plugin(command.plugin.clone()).remove().await?;
                 out.answer(

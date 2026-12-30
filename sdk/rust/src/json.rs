@@ -714,6 +714,11 @@ fn missing<M: SerializeMap>(failure: &Missing, out: &mut Object<M>) -> Result<()
         Missing::NoSuchCertificate { certificate } => out.field("certificate", certificate),
         Missing::NothingListens | Missing::NoLicense => Ok(()),
         Missing::NoSuchPlugin { plugin } => out.field("plugin", plugin),
+        Missing::NoSuchPluginCall { plugin, call, has } => {
+            out.field("plugin", plugin)?;
+            out.field("call", call)?;
+            out.field("has", has)
+        }
         Missing::NoSuchExec { exec } => out.field("exec", exec),
         Missing::NoSuchGuestService { service }
         | Missing::NoSuchHostService { service }
@@ -728,6 +733,7 @@ fn missing<M: SerializeMap>(failure: &Missing, out: &mut Object<M>) -> Result<()
 
 fn conflict<M: SerializeMap>(failure: &Conflict, out: &mut Object<M>) -> Result<(), M::Error> {
     match failure {
+        Conflict::PluginIsOff { plugin } => out.field("plugin", plugin),
         Conflict::WrongPhase { phase, toward } => {
             out.field("phase", phase)?;
             out.maybe("toward", *toward)
@@ -1174,6 +1180,7 @@ impl Serialize for crate::Plugin {
         out.field("about", &self.about)?;
         out.field("digest", &self.digest)?;
         out.field("hooks", &self.hooks)?;
+        out.field("calls", &self.calls)?;
         out.field("config", &self.config)?;
         out.field("health", &self.health)?;
         out.field("rows", &self.rows)?;
@@ -1192,6 +1199,36 @@ impl Serialize for crate::HookHealth {
         out.field("failures", &self.failures)?;
         out.field("setAside", &self.set_aside)?;
         out.field("last", &self.last)?;
+        out.field("missed", &self.missed)?;
+        out.maybe("missedSince", self.missed_since.map(Time))?;
+        out.end()
+    }
+}
+
+impl Serialize for crate::PluginCall {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = object(serializer)?;
+        out.field("name", &self.name)?;
+        out.field("command", &self.command)?;
+        out.field("about", &self.about)?;
+        out.end()
+    }
+}
+
+impl Serialize for crate::PluginAnswer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        /// A row, as an object of its texts by their names.
+        struct Row<'a>(&'a [(String, String)]);
+
+        impl Serialize for Row<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_map(self.0.iter().map(|(name, value)| (name, value)))
+            }
+        }
+
+        let rows: Vec<Row<'_>> = self.rows.iter().map(|row| Row(row)).collect();
+        let mut out = object(serializer)?;
+        out.field("rows", &rows)?;
         out.end()
     }
 }

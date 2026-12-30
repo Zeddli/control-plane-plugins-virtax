@@ -1,6 +1,6 @@
-//! Plugins of the cluster's control plane: WebAssembly modules that say where a machine goes, and whether what
-//! somebody asks for may stand. Every control node runs them at the same place in the cluster's one log, so what a
-//! plugin decides holds in the whole cluster, however many ask at once.
+//! Plugins of the cluster's control plane: WebAssembly modules that say where a machine goes, whether what somebody asks
+//! for may stand, and what follows from what happens. Every control node runs them at the same place in the cluster's
+//! one log, so what a plugin decides holds in the whole cluster, however many ask at once.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -34,11 +34,13 @@ pub struct Plugin {
     pub about: String,
     /// The SHA-256 of its module, in hex.
     pub digest: String,
-    /// Where it is asked: `init`, `place`, `admit`.
+    /// Where it is asked: `init`, `place`, `admit`, `event`, `call`.
     pub hooks: Vec<String>,
+    /// What it can be called for: [`PluginHandle::call`].
+    pub calls: Vec<PluginCall>,
     /// Its settings.
     pub config: BTreeMap<String, String>,
-    /// The hooks that failed when they were last asked.
+    /// The hooks that failed when they were last asked, or that missed something.
     pub health: Vec<HookHealth>,
     /// How many rows it keeps in the cluster's state.
     pub rows: u32,
@@ -48,11 +50,24 @@ pub struct Plugin {
     pub labels: BTreeMap<String, String>,
     /// Its tags.
     pub tags: Vec<String>,
-    /// When it was installed, where the cluster knows.
+    /// When it was installed.
     pub installed: Option<SystemTime>,
 }
 
-/// How a hook of a plugin does that failed when it was last asked: [`Plugin::health`].
+/// Something a plugin can be called for: [`Plugin::calls`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginCall {
+    /// Its name.
+    pub name: String,
+    /// Whether it is a command, which every node does at a place in the cluster's log, and not a query, which one node
+    /// answers.
+    pub command: bool,
+    /// What it is for, as the plugin's module says itself.
+    pub about: String,
+}
+
+/// How a hook of a plugin does that failed when it was last asked, or that missed something: [`Plugin::health`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HookHealth {
@@ -62,8 +77,13 @@ pub struct HookHealth {
     pub failures: u32,
     /// Whether it failed so often that it is asked no more until the plugin is enabled again.
     pub set_aside: bool,
-    /// Why it failed last.
+    /// Why it failed last: empty when it never did.
     pub last: String,
+    /// How many changes it was not told of, or not to their end: what the plugin adds up from what it is told lacks
+    /// them.
+    pub missed: u64,
+    /// When the first of them was made.
+    pub missed_since: Option<SystemTime>,
 }
 
 impl Plugin {
@@ -87,6 +107,17 @@ impl Plugin {
                     failures: health.failures,
                     set_aside: health.set_aside,
                     last: health.last,
+                    missed: health.missed,
+                    missed_since: wire::time(health.missed_since.as_ref()),
+                })
+                .collect(),
+            calls: plugin
+                .calls
+                .into_iter()
+                .map(|call| PluginCall {
+                    name: call.name,
+                    command: call.command,
+                    about: call.about,
                 })
                 .collect(),
             rows: plugin.rows,
@@ -225,6 +256,23 @@ impl PluginHandle {
         Ok(Plugin::from_wire(plugin.into_inner()))
     }
 
+    /// Calls it for something it says it can be called for ([`Plugin::calls`]).
+    ///
+    /// # Errors
+    ///
+    /// When awaited: [`Missing::NoSuchPluginCall`](crate::Missing::NoSuchPluginCall) when it has no such call;
+    /// [`Conflict::PluginIsOff`](crate::Conflict::PluginIsOff); and
+    /// [`Invalid::PluginRefused`](crate::Invalid::PluginRefused) when it refuses, or fails. Nothing is left of a
+    /// command then.
+    pub fn call(&self, call: impl Into<String>) -> CallPlugin {
+        CallPlugin {
+            client: self.client.clone(),
+            id: self.id.clone(),
+            call: call.into(),
+            args: Vec::new(),
+        }
+    }
+
     /// Turns it on. How often its hooks failed is forgotten, so that one that was set aside is asked again.
     pub async fn enable(&self) -> Result<Plugin, Error> {
         let request = api::EnableRequest {
@@ -347,6 +395,47 @@ sends!(ConfigurePlugin => Plugin, |this| {
     let plugin = this.client.services.plugin.clone().configure(request).await?;
     Ok(Plugin::from_wire(plugin.into_inner()))
 });
+
+/// Calls a plugin: [`PluginHandle::call`].
+#[derive(Clone, Debug)]
+#[must_use = "a plugin is called only when this is awaited"]
+pub struct CallPlugin {
+    client: Client,
+    id: PluginId,
+    call: String,
+    args: Vec<api::Value>,
+}
+
+impl CallPlugin {
+    /// Gives it an argument.
+    pub fn arg(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.args.push(api::Value {
+            name: name.into(),
+            value: value.into(),
+        });
+        self
+    }
+}
+
+sends!(CallPlugin => PluginAnswer, |this| {
+    let request = api::CallRequest {
+        plugin: this.id.into(),
+        call: this.call,
+        args: this.args,
+    };
+    let answer = this.client.services.plugin.clone().call(request).await?;
+    let rows = answer.into_inner().rows.into_iter();
+    let texts = |row: api::Row| row.values.into_iter().map(|value| (value.name, value.value)).collect();
+    Ok(PluginAnswer { rows: rows.map(texts).collect() })
+});
+
+/// What a plugin answered when it was called: a table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginAnswer {
+    /// Its rows: of each the texts by their names, in the order the plugin gave them.
+    pub rows: Vec<Vec<(String, String)>>,
+}
 
 /// Lists plugins: narrow it with its methods, then `.await` it.
 #[derive(Debug)]

@@ -92,6 +92,12 @@ pub enum View {
     Text(String),
     Item(Item),
     Table(Table),
+    /// A table whose headings came with it.
+    Answered {
+        headings: Vec<String>,
+        rows: Vec<Vec<Shown>>,
+        empty: &'static str,
+    },
     Column(Vec<View>),
     Row(Vec<String>),
 }
@@ -454,7 +460,12 @@ pub fn render(view: &View, stream: Stream) -> String {
         ),
         View::Column(children) => children.iter().map(|child| render(child, stream)).collect(),
         View::Item(item) => render_item(item, stream),
-        View::Table(table) => render_table(table, stream),
+        View::Table(table) => render_table(&table.headings, &table.rows, table.empty, stream),
+        View::Answered {
+            headings,
+            rows,
+            empty,
+        } => render_table(headings, rows, empty, stream),
     }
 }
 
@@ -498,19 +509,22 @@ fn render_item(item: &Item, stream: Stream) -> String {
     text
 }
 
-fn render_table(table: &Table, stream: Stream) -> String {
-    if table.rows.is_empty() {
-        return format!("{}\n", table.empty);
+fn render_table(
+    headings: &[impl AsRef<str>],
+    rows: &[Vec<Shown>],
+    empty: &str,
+    stream: Stream,
+) -> String {
+    if rows.is_empty() {
+        return format!("{empty}\n");
     }
-    let mut cells: Vec<Vec<String>> = table
-        .rows
+    let mut cells: Vec<Vec<String>> = rows
         .iter()
         .map(|row| row.iter().map(Shown::cell).collect())
         .collect();
-    let headings: Vec<String> = table
-        .headings
+    let headings: Vec<String> = headings
         .iter()
-        .map(|heading| heading.to_uppercase())
+        .map(|heading| heading.as_ref().to_uppercase())
         .collect();
     let floor: Vec<usize> = headings
         .iter()

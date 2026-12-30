@@ -28,12 +28,28 @@ fn quota() -> p::PluginSeen {
         }),
         version: "0.1.0".into(),
         digest: "f96d1acc".into(),
-        hooks: vec!["init".into(), "admit".into()],
-        health: vec![p::HookSeen {
-            hook: "admit".into(),
-            failures: 2,
-            set_aside: false,
-            last: "it used all its fuel".into(),
+        hooks: vec!["init".into(), "admit".into(), "event".into()],
+        health: vec![
+            p::HookSeen {
+                hook: "admit".into(),
+                failures: 2,
+                last: "it used all its fuel".into(),
+                ..Default::default()
+            },
+            p::HookSeen {
+                hook: "event".into(),
+                missed: 4,
+                missed_since: Some(prost_types::Timestamp {
+                    seconds: 1_798_500_100,
+                    nanos: 5_000_000,
+                }),
+                ..Default::default()
+            },
+        ],
+        calls: vec![p::CallSeen {
+            name: "usage".into(),
+            command: false,
+            about: "What each team has".into(),
         }],
         installed: Some(prost_types::Timestamp {
             seconds: 1_798_500_000,
@@ -159,6 +175,54 @@ async fn plugins_are_asked_for_with_what_their_builders_were_given() {
         .try_into()
         .unwrap();
     assert_eq!(asked.matching.unwrap().labels["of"], "ops");
+}
+
+#[tokio::test]
+async fn a_plugin_is_called_and_answers_with_a_table() {
+    let (fake, client) = Fake::start().await;
+    let value = |name: &str, value: &str| p::Value {
+        name: name.into(),
+        value: value.into(),
+    };
+    fake.answer(
+        "Plugin.Call",
+        &p::CallAnswer {
+            rows: vec![
+                p::Row {
+                    values: vec![value("team", "blue"), value("machines", "3")],
+                },
+                p::Row {
+                    values: vec![value("team", "red")],
+                },
+            ],
+        },
+    );
+    let quota = client.plugin("quota");
+    let answer = quota
+        .call("usage")
+        .arg("team", "blue")
+        .arg("exact", "yes")
+        .await
+        .unwrap();
+    let [asked] = fake
+        .asked::<p::CallRequest>("Plugin.Call")
+        .try_into()
+        .unwrap();
+    assert_eq!((&*asked.plugin, &*asked.call), ("quota", "usage"));
+    assert_eq!(asked.args, [value("team", "blue"), value("exact", "yes")]);
+    let text = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    assert_eq!(
+        answer.rows,
+        [
+            vec![text("team", "blue"), text("machines", "3")],
+            vec![text("team", "red")]
+        ]
+    );
+    // The names are the plugin's own, so a row is an object with them.
+    assert_eq!(
+        serde_json::to_string(&answer).unwrap(),
+        r#"{"rows":[{"team":"blue","machines":"3"},{"team":"red"}]}"#
+    );
 }
 
 /// Anything a caller asks for may be refused by a plugin, in words that are

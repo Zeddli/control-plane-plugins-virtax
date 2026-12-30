@@ -46,6 +46,32 @@ fn plugins() -> Vec<Sent> {
             is: |e| matches!(e, Error::Missing(Missing::NoSuchPlugin { plugin }) if plugin.as_str() == "quota"),
         },
         Sent {
+            code: Code::NotFound,
+            sentence: "the plugin has no such call",
+            name: "virtax.cluster.NoSuchPluginCall",
+            detail: cluster::NoSuchPluginCall {
+                plugin: "meter".into(),
+                call: "usaeg".into(),
+                has: vec!["usage".into(), "forget".into()],
+            }
+            .encode_to_vec(),
+            shown: &["plugin meter", "call usaeg", "has usage, forget"],
+            class: Class::Missing,
+            is: |e| matches!(e, Error::Missing(Missing::NoSuchPluginCall { call, has, .. }) if call == "usaeg" && has.len() == 2),
+        },
+        Sent {
+            code: Code::FailedPrecondition,
+            sentence: "the plugin is off",
+            name: "virtax.cluster.PluginIsOff",
+            detail: cluster::PluginIsOff {
+                plugin: "meter".into(),
+            }
+            .encode_to_vec(),
+            shown: &["plugin meter"],
+            class: Class::Conflict,
+            is: |e| matches!(e, Error::Conflict(Conflict::PluginIsOff { plugin }) if plugin == "meter"),
+        },
+        Sent {
             code: Code::InvalidArgument,
             sentence: "the cluster does not take this name: another plugin is called quota",
             name: "virtax.cluster.PluginNotTaken",

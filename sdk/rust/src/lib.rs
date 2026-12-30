@@ -91,8 +91,8 @@ pub use nodes::{
     NodeHandle, Nodes, Overcommit, Placement, Worker,
 };
 pub use plugin::{
-    ConfigurePlugin, HookHealth, InstallPlugin, ListPlugins, Plugin, PluginHandle, Plugins,
-    UpdatePlugin,
+    CallPlugin, ConfigurePlugin, HookHealth, InstallPlugin, ListPlugins, Plugin, PluginAnswer,
+    PluginCall, PluginHandle, Plugins, UpdatePlugin,
 };
 pub use point::{
     ListPoints, PinPoint, Point, PointDisk, PointHandle, PointState, Points, ReadyPoint,

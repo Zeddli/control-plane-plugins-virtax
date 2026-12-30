@@ -1467,6 +1467,7 @@ canned!(api::plugin::plugin_server::Plugin, "Plugin" => {
     enable(api::plugin::EnableRequest) -> api::plugin::PluginSeen, "Enable";
     disable(api::plugin::DisableRequest) -> api::plugin::PluginSeen, "Disable";
     remove(api::plugin::RemoveRequest) -> api::plugin::RemoveAnswer, "Remove";
+    call(api::plugin::CallRequest) -> api::plugin::CallAnswer, "Call";
 });
 
 canned!(api::gateway::gateway_server::Gateway, "Gateway" => {

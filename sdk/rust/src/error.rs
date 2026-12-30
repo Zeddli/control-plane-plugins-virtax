@@ -804,6 +804,15 @@ pub enum Missing {
         /// The id or the name given.
         plugin: crate::PluginId,
     },
+    /// The plugin has no such call.
+    NoSuchPluginCall {
+        /// The plugin's name.
+        plugin: String,
+        /// The name given.
+        call: String,
+        /// The calls it has.
+        has: Vec<String>,
+    },
     /// No such node.
     NoSuchNode {
         /// The name given.
@@ -916,6 +925,7 @@ impl Missing {
             Self::NoSuchCredential { .. } => "no such registry credential",
             Self::NoLicense => "the cluster has no license",
             Self::NoSuchPlugin { .. } => "no such plugin",
+            Self::NoSuchPluginCall { .. } => "the plugin has no such call",
             Self::NoSuchNode { .. } => "no such node",
             Self::NoSuchRange { .. } => "no such range",
             Self::NoSuchPort { .. } => "no such public port",
@@ -959,6 +969,10 @@ impl fmt::Display for Missing {
             }
             Self::NoLicense => Said::new(self.reason()),
             Self::NoSuchPlugin { plugin } => Said::new(self.reason()).field("plugin", plugin),
+            Self::NoSuchPluginCall { plugin, call, has } => Said::new(self.reason())
+                .field("plugin", plugin)
+                .field("call", call)
+                .field("has", has.join(", ")),
             Self::NoSuchNode { node } => Said::new(self.reason()).field("node", node),
             Self::NoSuchRange { range } => Said::new(self.reason()).field("range", range),
             Self::NoSuchPort { port } => Said::new(self.reason()).field("port", port),
@@ -994,6 +1008,11 @@ impl fmt::Display for Missing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Conflict {
+    /// The plugin is off: it can be called once it is enabled.
+    PluginIsOff {
+        /// The plugin's name.
+        plugin: String,
+    },
     /// The machine cannot do this in the phase it is in. When it is between phases, ask again once it has arrived:
     /// a `wait()` on the call that moved it there does that.
     WrongPhase {
@@ -1305,6 +1324,7 @@ impl Conflict {
     #[must_use]
     pub fn reason(&self) -> &str {
         match self {
+            Self::PluginIsOff { .. } => "the plugin is off",
             Self::WrongPhase { .. } => "the machine cannot do this in the phase it is in",
             Self::NameInUse { .. } => "the machine has a block or a net of this name already",
             Self::DiskInUse { .. } => "a machine has the disk as a block",
@@ -1388,6 +1408,7 @@ impl Conflict {
 impl fmt::Display for Conflict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PluginIsOff { plugin } => Said::new(self.reason()).field("plugin", plugin),
             Self::WrongPhase { phase, toward } => Said::new(self.reason())
                 .field("phase", phase)
                 .maybe("toward", toward.as_ref()),
@@ -2116,6 +2137,18 @@ fn known(class: Class, name: &str, bytes: &[u8], sentence: &str) -> Option<Error
             Error::Missing(Missing::NoSuchPlugin {
                 plugin: it.plugin.into(),
             })
+        }
+        "virtax.cluster.NoSuchPluginCall" => {
+            let it: cluster::NoSuchPluginCall = decoded(bytes)?;
+            Error::Missing(Missing::NoSuchPluginCall {
+                plugin: it.plugin,
+                call: it.call,
+                has: it.has,
+            })
+        }
+        "virtax.cluster.PluginIsOff" => {
+            let it: cluster::PluginIsOff = decoded(bytes)?;
+            Error::Conflict(Conflict::PluginIsOff { plugin: it.plugin })
         }
         "virtax.cluster.PluginNotTaken" => {
             let it: cluster::PluginNotTaken = decoded(bytes)?;
