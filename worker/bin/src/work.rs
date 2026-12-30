@@ -3737,11 +3737,13 @@ impl Chains {
 /// How sure a start must be of a region before it makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sure {
-    /// Where the point shows several regions in one place: only a region
-    /// certainly the machine's own is made.
+    /// Where the point shows several regions in one place, which only an
+    /// old anomaly leaves: only a region certainly the machine's own is made.
     Certain,
-    /// Where it shows one: made unless something proves it another
-    /// machine's, so that a copy whose sources are gone still starts.
+    /// Where it shows one: made unless a layer of it is one another machine
+    /// runs on, so that a copy whose sources are gone, or that an older
+    /// build merged, still starts. A borrowed region whose lender has
+    /// captured since is not seen so: the residue.
     UnlessDisproved,
 }
 
@@ -3749,8 +3751,11 @@ enum Sure {
 /// own: none when it is. Every layer's name says the machine it was made for
 /// ([`made_for`]); a sound region of `of` is a base, possibly empty, under a
 /// run of `of`'s own layers, and its base is a copy's: the frozen layers of
-/// a point, never another machine's live memory. Read in the record's
-/// chains (`chains`), a region is disproved when:
+/// a point, never another machine's live memory. With
+/// [`Sure::UnlessDisproved`] it is disproved only when one of its layers is
+/// the live layer of a region another machine runs (the top of its chain in
+/// `chains`). With [`Sure::Certain`], read in the record's chains, it is
+/// disproved also when:
 /// - (i) a layer above the lowest of `of`'s is another machine's: a freeze
 ///   another machine made of our memory; or no layer is `of`'s and one is
 ///   another's;
@@ -3759,12 +3764,30 @@ enum Sure {
 /// - (iii) one of `of`'s own layers lies over another machine's in that
 ///   machine's points or regions: a freeze `of` made into its region.
 ///
-/// [`Sure::Certain`] asks more: every layer names a machine, and the base is
+/// and it asks more: every layer names a machine, and the base is
 /// the whole of a region of a point of the machine its top is named for, or
 /// lies under that machine's layers in one of its points or regions; a base
 /// no point and no region of its machine shows cannot be told.
 fn uncertain(of: &MachineId, region: &Region, chains: &Chains, sure: Sure) -> Option<String> {
     let layers = &region.layers;
+    if sure == Sure::UnlessDisproved {
+        // The one sign older builds' merges leave sound: a merge named its
+        // layer for the merging machine, so a sound copy's chain can show
+        // its source's layers over its own, and (i) and (iii) would refuse
+        // it. A sound chain never holds a layer another machine runs on.
+        return chains
+            .regions
+            .iter()
+            .find(|(machine, chain)| {
+                machine != of && chain.last().is_some_and(|live| layers.contains(live))
+            })
+            .map(|(machine, chain)| {
+                format!(
+                    "its layer {} is one machine {machine} runs on",
+                    chain.last().map_or("", |live| live.0.as_str())
+                )
+            });
+    }
     let named: Vec<Option<&str>> = layers.iter().map(made_for).collect();
     if sure == Sure::Certain
         && let Some(at) = named.iter().position(Option::is_none)

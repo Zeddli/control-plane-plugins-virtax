@@ -210,21 +210,21 @@ fn a_region_over_a_layer_another_runs_on_is_not_made_and_the_own_beside_it_is() 
     assert_eq!(newest(&kept), ["a.03"]);
 }
 
-/// Once the other machine captures again over the layer the machine froze
-/// into its region, that layer lies over the other's own there: not made,
-/// though the other's point now shows the base.
+/// Where the point shows two regions in one place, a region whose own layer
+/// lies over the other machine's in that machine's chain is not made (the
+/// strict tests), and the machine's own beside it is; alone in its place it
+/// would be, as `not_caught_…` says.
 #[test]
-fn a_region_whose_own_layer_lies_over_another_s_in_its_chain_is_not_made() {
-    let regions = vec![region(0, &["b.01", "a.02"])];
-    assert!(
-        started(
-            "a",
-            regions,
-            &[("b", &["b.01", "a.02"])],
-            &[("b", &["b.01", "a.02", "b.03"])]
-        )
-        .is_err()
-    );
+fn a_region_whose_own_layer_lies_over_another_s_is_not_made_beside_another() {
+    let regions = vec![region(0, &["b.01", "a.02"]), region(0, &["a.00", "a.03"])];
+    let kept = started(
+        "a",
+        regions,
+        &[("b", &["b.01", "a.02"])],
+        &[("b", &["b.01", "a.02", "b.03"])],
+    )
+    .expect("started");
+    assert_eq!(newest(&kept), ["a.03"]);
 }
 
 /// A layer whose name says no machine is never taken for the machine's own
@@ -383,11 +383,33 @@ fn a_point_taken_after_a_wrong_pick_is_refused_while_the_other_runs() {
     let regions = vec![region(0, &["b.01", "a.02", "a.05", "a.07"])];
     let refused = started("a", regions, &[], &[("b", &["b.01"])]).expect_err("refused");
     assert!(refused.contains("one machine b runs on"), "{refused}");
+}
+
+/// NOT CAUGHT, the residue: a point taken after a wrong pick, once the
+/// lender captured since, alone in its place: no layer of it is one the
+/// lender runs on, and nothing else is read as a sign where a place holds one
+/// region (older builds' merges leave the same names on sound copies). It is
+/// made.
+#[test]
+fn not_caught_a_wrong_pick_after_the_lender_s_own_capture_is_made() {
     let regions = vec![region(0, &["b.01", "a.02", "a.05", "a.07"])];
-    assert!(
-        started("a", regions, &[], &[("b", &["b.01", "a.02", "b.03"])]).is_err(),
-        "once the other captured over ours, (iii) says so"
-    );
+    assert!(started("a", regions, &[], &[("b", &["b.01", "a.02", "b.03"])]).is_ok());
+}
+
+/// The merged deep line, pinned: a copy an older build merged (its merged
+/// layer named for the copy, under its source's layers), alone in its
+/// place, wakes and moves from its own point: one_per_place, which the
+/// start and the move's check before the hold both ask, makes it.
+#[test]
+fn a_copy_an_older_build_merged_wakes_and_moves_from_its_own_point() {
+    let chain = ["copy.0aa", "src.0b0", "src.0b1", "copy.0c0", "copy.0c1"];
+    let regions = vec![region(0, &chain), region(GIB, &["copy.0d0"])];
+    let running: &[&str] = &[
+        "copy.0aa", "src.0b0", "src.0b1", "copy.0c0", "copy.0c1", "copy.0c2",
+    ];
+    let kept =
+        started("copy", regions.clone(), &[], &[("copy", running)]).expect("it wakes and moves");
+    assert_eq!(kept, regions);
 }
 
 /// A merge inside a copy's base (a line of copies merges the layers its
@@ -420,7 +442,7 @@ fn a_merge_inside_a_copy_s_base_keeps_the_base_s_name_and_the_copy_still_starts(
             &[],
             &[("s-m32", &named_for_the_copy)]
         )
-        .is_err(),
-        "named for the copy, as before, the source's point read as frozen into the copy's region"
+        .is_ok(),
+        "beside a copy an older build merged (its merged layer named for the copy), the source's point starts"
     );
 }
