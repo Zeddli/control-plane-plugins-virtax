@@ -19,6 +19,7 @@ name = "chaos"
 version = "0.1.0"
 dependencies = [
  "lockstep-plugin",
+ "prost",
 ]
 
 [[package]]
@@ -49,6 +50,13 @@ name = "lockstep-types"
 version = "0.0.0"
 dependencies = [
  "prost",
+]
+
+[[package]]
+name = "meter"
+version = "0.1.0"
+dependencies = [
+ "lockstep-plugin",
 ]
 
 [[package]]

@@ -6,7 +6,7 @@
 # and try them on your own computer with `cargo test`.
 [workspace]
 resolver = "3"
-members = ["near", "quota", "chaos"]
+members = ["near", "quota", "meter", "chaos"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 lockstep-plugin = { path = "../sdk" }
+prost = { version = "0.14", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

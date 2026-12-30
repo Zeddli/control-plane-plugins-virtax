@@ -2,21 +2,40 @@
 //! as modules what they do on their author's computer, and what they cost.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
-use lockstep_built::{CHAOS, NEAR, QUOTA};
-use lockstep_host::{Cluster, Failure, Hook, Placed, Plugin, Ran, Unfit, Wrote, limits};
+use lockstep_built::{CHAOS, METER, NEAR, QUOTA};
+use lockstep_host::{
+    CallKind, Cluster, Failure, Held, Hook, Placed, Plugin, Ran, Unfit, Wrote, limits,
+};
 use lockstep_types::place::{Placing, Why, Worker, write};
 use lockstep_types::{
-    Action, Admit, Init, Label, Machine, MachineAltered, Phase, Step, Total, Verdict,
+    Action, Admit, Answer, Call, Events, Init, Kind, Label, LabelTotal, Machine, MachineAltered,
+    Phase, Step, Total, Value, Verdict,
 };
 use prost::Message;
 
-/// A cluster of which a plugin sees its settings, and that every label has
-/// the same machines.
+/// A cluster of which a plugin sees its settings, its own rows, and what the
+/// machines of each team come to: `total` for one that is not named.
 #[derive(Default)]
 struct Settings {
     of: BTreeMap<&'static str, String>,
     total: Total,
+    teams: BTreeMap<String, Total>,
+    rows: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl Settings {
+    /// Takes in what a call wrote, as the state does once it ended well.
+    fn takes(&mut self, wrote: Wrote) {
+        for (key, value) in wrote.rows {
+            match value {
+                Some(value) => self.rows.insert(key, value),
+                None => self.rows.remove(&key),
+            };
+        }
+        assert_eq!(self.held(), wrote.held);
+    }
 }
 
 impl Cluster for Settings {
@@ -24,8 +43,49 @@ impl Cluster for Settings {
         self.of.get(key).map(String::as_str)
     }
 
-    fn total(&self, _: &str, _: &str) -> Total {
-        self.total
+    fn things<'a>(
+        &'a self,
+        kind: Kind,
+        _: Option<(&'a str, &'a str)>,
+        after: Option<&'a str>,
+    ) -> Box<dyn Iterator<Item = Option<(String, Vec<u8>)>> + 'a> {
+        let after = after.unwrap_or_default();
+        let teams = self.teams.iter();
+        let teams =
+            teams.filter(move |(team, _)| kind == Kind::LabelTotal && team.as_str() > after);
+        Box::new(teams.map(|(team, total)| {
+            let total = LabelTotal {
+                value: team.clone(),
+                machines: total.machines,
+                cpus: total.cpus,
+                memory: total.memory,
+            };
+            Some((team.clone(), total.encode_to_vec()))
+        }))
+    }
+
+    fn total(&self, _: &str, team: &str) -> Total {
+        self.teams.get(team).copied().unwrap_or(self.total)
+    }
+
+    fn row(&self, key: &[u8]) -> Option<&[u8]> {
+        self.rows.get(key).map(Vec::as_slice)
+    }
+
+    fn rows<'a>(
+        &'a self,
+        from: Bound<&'a [u8]>,
+    ) -> Box<dyn Iterator<Item = (&'a [u8], &'a [u8])> + 'a> {
+        let rows = self.rows.range::<[u8], _>((from, Bound::Unbounded));
+        Box::new(rows.map(|(key, value)| (key.as_slice(), value.as_slice())))
+    }
+
+    fn held(&self) -> Held {
+        let bytes = self.rows.iter().map(|(key, value)| key.len() + value.len());
+        Held {
+            rows: u32::try_from(self.rows.len()).expect("not that many"),
+            bytes: bytes.map(|bytes| bytes as u64).sum(),
+        }
     }
 }
 
@@ -89,6 +149,7 @@ fn virtax_takes_every_example() {
     for (module, name, most) in [
         (NEAR, "near", 8 << 10),
         (QUOTA, "quota", 64 << 10),
+        (METER, "meter", 128 << 10),
         (CHAOS, "chaos", 256 << 10),
     ] {
         let plugin = Plugin::new(module).expect(name);
@@ -135,37 +196,66 @@ fn near_chooses_among_ten_thousand_workers_with_fuel_to_spare() {
     }
 }
 
-/// Every way chaos can fail is met, so that a test with it in a log is one of
-/// all of them.
+/// Every way chaos can fail is met, at each hook, so that a test with it in a
+/// log is one of all of them.
 #[test]
 fn chaos_answers_and_fails_in_every_way() {
     let chaos = Plugin::new(CHAOS).expect("chaos");
-    let mut met = BTreeMap::new();
+    let input = input(5, 3, 7);
+    let told = told(1, 1_000, &["blue"]);
+    let stirs = called("stir", 1_000, &[("to", "stir")]);
+    let look = called("look", 1_000, &[]);
+    let does = |of: &Settings| {
+        let placed = asked_of(&chaos, 5, &input, of).answer.map(|on| match on {
+            Placed::On(_) => "a worker",
+            Placed::NoOpinion => "no opinion",
+        });
+        let heard = tells(&chaos, &told, of).answer.map(|()| "it heard");
+        let stirred = calls(&chaos, CallKind::Command, &stirs, of).answer;
+        let stirred = stirred.map(|answer| match answer.refused {
+            Some(_) => "a refusal",
+            None => "an answer",
+        });
+        [("place", placed), ("event", heard), ("stir", stirred)]
+    };
+    let mut met: BTreeMap<&str, BTreeMap<String, u32>> = BTreeMap::new();
     for seed in 0..400 {
-        let ran = asked(&chaos, 5, 3, &settings(&[("seed", &seed.to_string())]));
-        let kind = match ran.answer {
-            Ok(Placed::On(_)) => String::from("a worker"),
-            Ok(Placed::NoOpinion) => String::from("no opinion"),
-            Err(failure) => failure.to_string(),
-        };
-        *met.entry(kind).or_insert(0) += 1;
-        let calm = settings(&[("seed", &seed.to_string()), ("calm", "yes")]);
-        assert!(matches!(
-            asked(&chaos, 5, 3, &calm).answer,
-            Ok(Placed::On(_))
-        ));
+        let seed = seed.to_string();
+        for (hook, answer) in does(&settings(&[("seed", &seed)])) {
+            let kind = answer.map_or_else(|failure| failure.to_string(), String::from);
+            *met.entry(hook).or_default().entry(kind).or_default() += 1;
+        }
+        let calm = settings(&[("seed", &seed), ("calm", "yes")]);
+        let [placed, heard, stirred] = does(&calm).map(|(_, answer)| answer);
+        assert_eq!(placed, Ok("a worker"));
+        assert_eq!(heard, Ok("it heard"));
+        assert_eq!(stirred, Ok("an answer"));
+        let looked = calls(&chaos, CallKind::Query, &look, &calm).answer;
+        assert_eq!(looked.expect("a query never fails").rows.len(), 1);
     }
-    println!("{met:?}");
+    println!("{met:#?}");
     let failures = [
         Failure::Fuel,
         Failure::Stopped,
         Failure::Memory,
         Failure::TooDeep,
     ];
-    for failure in failures.map(|failure| failure.to_string()) {
-        assert!(met.contains_key(&failure), "{failure} is not in {met:?}");
+    for (hook, answers) in [
+        ("place", &["a worker", "no opinion"][..]),
+        ("event", &["it heard"]),
+        ("stir", &["an answer", "a refusal"]),
+    ] {
+        // A command that overflows its stack is what `admit` does as well.
+        let failures = failures
+            .iter()
+            .filter(|failure| !(hook == "stir" && matches!(failure, Failure::TooDeep)));
+        for kind in failures
+            .map(ToString::to_string)
+            .chain(answers.iter().copied().map(String::from))
+        {
+            assert!(met[hook].contains_key(&kind), "{hook}: {kind} in {met:?}");
+        }
     }
-    assert!(met.contains_key("a worker") && met.contains_key("no opinion"));
 }
 
 /// A module of which some bytes are changed is refused or runs, and does so
@@ -181,11 +271,23 @@ fn a_damaged_module_is_refused_or_runs_alike_every_time() {
     };
     let input = input(5, 3, 7);
     let change = creates(&["blue"]);
+    let told = told(1, 1_000, &["blue"]);
+    let init = Init {
+        step: Step::Installed.into(),
+        at: 1_000,
+        ..Init::default()
+    };
+    let init = init.encode_to_vec();
+    let of = Settings {
+        teams: BTreeMap::from([(String::from("blue"), total(2))]),
+        ..Settings::default()
+    };
     let (mut refused, mut ran) = (0, 0);
     for _ in 0..1500 {
-        let mut module = match roll(3) {
+        let mut module = match roll(4) {
             0 => NEAR.to_vec(),
             1 => QUOTA.to_vec(),
+            2 => METER.to_vec(),
             _ => CHAOS.to_vec(),
         };
         for _ in 0..=roll(3) {
@@ -199,16 +301,26 @@ fn a_damaged_module_is_refused_or_runs_alike_every_time() {
                 ran += 1;
                 let does = |plugin: &Plugin| {
                     let hooks = &plugin.manifest().hooks;
-                    let of = Settings::default();
+                    let begun = hooks.contains(&Hook::Init).then(|| plugin.init(&init, &of));
                     let placed = hooks
                         .contains(&Hook::Place)
                         .then(|| plugin.place(&input, 5, &of));
                     let admitted = hooks
                         .contains(&Hook::Admit)
                         .then(|| plugin.admit(&change, &of));
+                    let heard = hooks
+                        .contains(&Hook::Event)
+                        .then(|| plugin.event(&told, None, &of));
+                    let answered = plugin.manifest().calls.iter().map(|call| {
+                        let ran = plugin.call(call.kind, &called(&call.name, 1_000, &[]), &of);
+                        ran.expect("no damage breaks the node")
+                    });
                     (
+                        answered.collect::<Vec<_>>(),
+                        begun.map(|ran| ran.expect("no damage breaks the node")),
                         placed.map(|ran| ran.expect("no damage breaks the node")),
                         admitted.map(|ran| ran.expect("no damage breaks the node")),
+                        heard.map(|ran| ran.expect("no damage breaks the node")),
                     )
                 };
                 let again = Plugin::new(&module).expect("taken once, taken again");
@@ -372,4 +484,255 @@ fn quota_goes_by_no_setting_it_cannot_read() {
         init("team.blue.memory", "lots").refused.as_deref(),
         Some("team.blue.memory must be a size such as 64GiB, not \"lots\"")
     );
+}
+
+/// The input that tells of a change at `at` that starts `each` machines of
+/// 4 GiB for every one of `teams`.
+fn told(each: usize, at: u64, teams: &[&str]) -> Vec<u8> {
+    let machines = teams.iter().flat_map(|team| vec![*team; each]).zip(0..);
+    let machines = machines.map(|(team, id)| MachineAltered {
+        before: None,
+        after: Some(Machine {
+            id: format!("mch_{id:020x}"),
+            labels: vec![Label {
+                key: String::from("team"),
+                value: String::from(team),
+            }],
+            cpus: 2,
+            memory: 4 * GIB,
+            wanted: Phase::Running.into(),
+            ..Machine::default()
+        }),
+    });
+    Events {
+        at,
+        action: Action::StartMachine.into(),
+        machines: machines.collect(),
+        ..Events::default()
+    }
+    .encode_to_vec()
+}
+
+/// The input for the call `name`.
+fn called(name: &str, at: u64, args: &[(&str, &str)]) -> Vec<u8> {
+    let args = args.iter().map(|(name, value)| Value {
+        name: String::from(*name),
+        value: String::from(*value),
+    });
+    Call {
+        name: String::from(name),
+        args: args.collect(),
+        at,
+        caller: None,
+    }
+    .encode_to_vec()
+}
+
+fn tells(plugin: &Plugin, input: &[u8], of: &Settings) -> Ran<()> {
+    let ran = plugin.event(input, None, of).expect("this node runs it");
+    assert_eq!(plugin.event(input, None, of).expect("again"), ran);
+    ran
+}
+
+fn calls(plugin: &Plugin, kind: CallKind, input: &[u8], of: &Settings) -> Ran<Answer> {
+    let ran = plugin.call(kind, input, of).expect("this node runs it");
+    assert_eq!(plugin.call(kind, input, of).expect("again"), ran);
+    ran
+}
+
+/// The rows of an answer, each of its values after the other.
+fn rows(ran: Ran<Answer>) -> Vec<String> {
+    let answer = ran.answer.expect("it does not fail");
+    assert_eq!(answer.refused, None);
+    let rows = answer.rows.iter().map(|row| {
+        let values = row.values.iter().map(|value| value.value.as_str());
+        values.collect::<Vec<_>>().join(" ")
+    });
+    rows.collect()
+}
+
+/// `machines` machines of 2 processors and 4 GiB.
+fn total(machines: u64) -> Total {
+    Total {
+        machines,
+        cpus: 2 * machines,
+        memory: machines * 4 * GIB,
+    }
+}
+
+/// The meter turned on at `at` in a cluster in which `teams` run a machine
+/// each.
+fn metered(meter: &Plugin, at: u64, teams: usize) -> Settings {
+    let mut of = Settings {
+        teams: (0..teams)
+            .map(|team| (format!("team-{team:05}"), total(1)))
+            .collect(),
+        ..Settings::default()
+    };
+    let init = Init {
+        step: Step::Installed.into(),
+        at,
+        ..Init::default()
+    };
+    let ran = meter.init(&init.encode_to_vec(), &of).expect("it runs");
+    assert_eq!(ran.answer, Ok(Verdict::default()));
+    println!("init with {teams} teams: {} fuel", ran.fuel);
+    of.takes(ran.wrote);
+    of
+}
+
+const HOUR: u64 = 60 * 60 * 1_000;
+const DAY: u64 = 24 * HOUR;
+
+/// Noon of the first day of 2026, in milliseconds.
+const NOON: u64 = 1_767_225_600_000 + 12 * HOUR;
+
+#[test]
+fn meter_adds_up_what_a_team_uses_and_tells_it_to_the_hour() {
+    let meter = Plugin::new(METER).expect("meter");
+    let mut of = metered(&meter, NOON, 2);
+    let one = "team-00000";
+    // A second machine after an hour, and both are gone at 1 in the morning.
+    for (at, runs) in [(NOON + HOUR, 2), (NOON + 13 * HOUR, 0)] {
+        of.teams.insert(String::from(one), total(runs));
+        let ran = tells(&meter, &told(1, at, &[one]), &of);
+        println!("one machine more or less: {} fuel", ran.fuel);
+        assert!(ran.fuel < 100_000, "{} fuel", ran.fuel);
+        assert_eq!(ran.answer, Ok(()));
+        of.takes(ran.wrote);
+    }
+    let at = NOON + 14 * HOUR;
+    let usage = |args: &[(&str, &str)]| {
+        let ran = calls(&meter, CallKind::Query, &called("usage", at, args), &of);
+        assert!(ran.wrote.rows.is_empty(), "a query keeps nothing");
+        rows(ran)
+    };
+    // One machine for an hour and two for twelve, of 4 GiB and 2 processors.
+    assert_eq!(
+        usage(&[]),
+        ["team-00000 100.000 50.000", "team-00001 56.000 28.000"]
+    );
+    assert_eq!(
+        usage(&[("team", one), ("from", "2026-01-02")]),
+        ["team-00000 8.000 4.000"]
+    );
+    assert_eq!(
+        usage(&[("team", one), ("exact", "yes")]),
+        [format!("{one} {} {}", 25 * 4_096 * HOUR, 25 * 2 * HOUR)]
+    );
+}
+
+/// Its hooks are far from what they may use at the sizes the limits are made
+/// for, so no cluster of that size makes it miss a change.
+#[test]
+fn meter_has_fuel_to_spare_in_a_large_cluster() {
+    let meter = Plugin::new(METER).expect("meter");
+    // It can be installed where there are 2,000 teams, and turned on again,
+    // which is more work, where there are 750.
+    let _ = metered(&meter, NOON, 2_000);
+    let mut of = metered(&meter, NOON, 750);
+    let init = Init {
+        step: Step::TurnedOn.into(),
+        at: NOON + 91 * DAY,
+        off_since: Some(NOON + 90 * DAY),
+        ..Init::default()
+    };
+    let ran = meter.init(&init.encode_to_vec(), &of).expect("it runs");
+    assert_eq!(ran.answer, Ok(Verdict::default()));
+    println!("init with 750 teams a quarter later: {} fuel", ran.fuel);
+    assert!(ran.fuel < limits::fuel::INIT * 9 / 10, "{} fuel", ran.fuel);
+    of.takes(ran.wrote);
+
+    // One change that alters a machine of each of as many teams as are told
+    // of in one part, over midnight.
+    let teams: Vec<String> = of.teams.keys().cloned().collect();
+    let most = (1..teams.len())
+        .take_while(|most| {
+            let teams: Vec<&str> = teams[..*most].iter().map(String::as_str).collect();
+            told(1, NOON, &teams).len() <= limits::ALTERED
+        })
+        .last()
+        .expect("one fits");
+    let teams: Vec<&str> = teams[..most].iter().map(String::as_str).collect();
+    let ran = tells(&meter, &told(1, NOON + 190 * DAY, &teams), &of);
+    assert_eq!(ran.answer, Ok(()));
+    println!("a change of {most} teams: {} fuel", ran.fuel);
+    assert!(ran.fuel < limits::fuel::EVENT * 9 / 10, "{} fuel", ran.fuel);
+    of.takes(ran.wrote);
+
+    // Ten years in which one team changed nothing are no more work.
+    let ran = tells(&meter, &told(1, NOON + 3_800 * DAY, &teams[..1]), &of);
+    assert_eq!(ran.answer, Ok(()));
+    println!("ten years at once: {} fuel", ran.fuel);
+    assert!(ran.fuel < 100_000, "{} fuel", ran.fuel);
+
+    // As many rows as a plugin may have, all of them looked at.
+    for day in 1..=21 {
+        for team in of.teams.keys() {
+            let row = format!("used/2025-12-{day:02}/{team}");
+            of.rows.insert(row.into_bytes(), vec![1; 16]);
+        }
+    }
+    println!("{:?}", of.held());
+    let usage = called("usage", NOON + 4 * DAY, &[("exact", "yes")]);
+    let ran = calls(&meter, CallKind::Query, &usage, &of);
+    println!("usage: {} fuel", ran.fuel);
+    assert!(ran.fuel < limits::fuel::QUERY * 9 / 10, "{} fuel", ran.fuel);
+    assert_eq!(rows(ran).len(), 750, "one answer holds them");
+    let args = [("team", "team-00001"), ("to", "2025-12-31")];
+    let usage = called("usage", NOON + 4 * DAY, &args);
+    let ran = calls(&meter, CallKind::Query, &usage, &of);
+    assert_eq!(rows(ran).len(), 1);
+    let forget = called("forget", NOON + 4 * DAY, &[("before", "2026-01-01")]);
+    let ran = calls(&meter, CallKind::Command, &forget, &of);
+    println!("forget: {} fuel", ran.fuel);
+    assert!(
+        ran.fuel < limits::fuel::COMMAND * 9 / 10,
+        "{} fuel",
+        ran.fuel
+    );
+    assert_eq!(rows(ran), ["2500 yes"]);
+}
+
+#[test]
+fn quota_tells_what_each_team_has_and_may_have() {
+    let quota = Plugin::new(QUOTA).expect("quota");
+    let mut of = settings(&[("team.blue.memory", "64GiB"), ("team.blue.machines", "10")]);
+    for (team, machines) in [("blue", 3), ("green", 1)] {
+        of.teams.insert(String::from(team), total(machines));
+    }
+    let usage = called("usage", NOON, &[]);
+    let ran = calls(&quota, CallKind::Query, &usage, &of);
+    let names = ran.answer.as_ref().map(|answer| {
+        let values = answer.rows[0].values.iter();
+        values.map(|value| value.name.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(
+        names.expect("it answers"),
+        [
+            "team",
+            "machines",
+            "most_machines",
+            "cpus",
+            "most_cpus",
+            "memory",
+            "most_memory"
+        ]
+    );
+    assert_eq!(
+        rows(ran),
+        ["blue 3 10 6  12 GiB 64 GiB", "green 1  2  4 GiB "]
+    );
+    // More teams than one answer holds: then it is asked for one by name.
+    for team in 0..1_000 {
+        of.teams.insert(format!("team-{team:05}"), total(1));
+    }
+    let ran = calls(&quota, CallKind::Query, &usage, &of);
+    println!("1,000 teams: {} fuel", ran.fuel);
+    let why = ran.answer.expect("it does not fail").refused;
+    let why = why.expect("it is refused");
+    assert!(why.starts_with("the answer has 1002 rows"), "{why}");
+    let usage = called("usage", NOON, &[("team", "blue")]);
+    let ran = calls(&quota, CallKind::Query, &usage, &of);
+    assert_eq!(rows(ran), ["blue 3 10 6  12 GiB 64 GiB"]);
 }

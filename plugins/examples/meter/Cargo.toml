@@ -1,0 +1,17 @@
+[package]
+name = "meter"
+description = "Adds up the memory and the processor time each team uses."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lockstep-plugin.workspace = true
+
+[lints]
+workspace = true

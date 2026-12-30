@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 lockstep-plugin.workspace = true
+prost.workspace = true
 
 [lints]
 workspace = true

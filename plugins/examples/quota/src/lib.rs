@@ -31,6 +31,9 @@ plugin! {
         "team.<team>.cpus": "The most processors they may have together",
         "team.<team>.machines": "The most machines a team may have",
     },
+    calls: {
+        query usage: "What each team has and what it may have, or the one that team names",
+    },
 }
 
 const TEAM: &str = "team";
@@ -103,6 +106,45 @@ fn admit(change: &Admit, cluster: &Cluster) -> Verdict {
         }
     }
     Verdict::Allow
+}
+
+/// What the teams have that have anything, by what each limit is held against,
+/// and what they may have: nothing where a team has no limit.
+fn usage(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
+    if let Some(other) = call.args.iter().find(|argument| argument.name != TEAM) {
+        return Err(format!(
+            "there is no argument {}: it takes team",
+            other.name
+        ));
+    }
+    let mut answer = Answer::new();
+    let mut tell = |team: &str, has: Total| {
+        let limit = |of: &str| cluster.setting(&format!("team.{team}.{of}"));
+        let number = |limit: Setting| {
+            let limit = limit.number();
+            limit.map_or_else(String::new, |most| most.to_string())
+        };
+        let memory = limit("memory").bytes();
+        answer.row(&[
+            (TEAM, team),
+            ("machines", &has.machines.to_string()),
+            ("most_machines", &number(limit("machines"))),
+            ("cpus", &has.cpus.to_string()),
+            ("most_cpus", &number(limit("cpus"))),
+            ("memory", &Size(has.memory).to_string()),
+            (
+                "most_memory",
+                &memory.map_or_else(String::new, |most| Size(most).to_string()),
+            ),
+        ]);
+    };
+    match call.arg(TEAM) {
+        Some(team) => tell(team, cluster.total(TEAM, team)),
+        None => cluster
+            .totals(TEAM)
+            .for_each(|team| tell(&team.value, team.total())),
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -239,6 +281,45 @@ mod tests {
         assert_eq!(
             asks(&mut over(), machine("a", "blue", 1, 33)),
             refuse!("team blue would have 67 GiB of memory, and may have 8 GiB")
+        );
+    }
+
+    #[test]
+    fn whoever_asks_is_told_what_each_team_has_and_may_have() {
+        let mut trial = limited()
+            .with(machine("a", "blue", 2, 3))
+            .with(machine("b", "blue", 1, 1))
+            .with(machine("c", "red", 1, 1));
+        let columns = [
+            "team",
+            "machines",
+            "most_machines",
+            "cpus",
+            "most_cpus",
+            "memory",
+            "most_memory",
+        ];
+        let mut table = |args: &[(&str, &str)]| -> Vec<String> {
+            let answer = trial.query(super::usage, args).expect("an answer");
+            let mut lines = Vec::new();
+            for column in columns {
+                for (at, value) in answer.values(column).enumerate() {
+                    match lines.get_mut(at) {
+                        None => lines.push(value.to_owned()),
+                        Some(line) => *line = format!("{line}, {value}"),
+                    }
+                }
+            }
+            lines
+        };
+        let blue = "blue, 2, 3, 3, 4, 4 GiB, 8 GiB";
+        assert_eq!(table(&[]), [blue, "red, 1, , 1, , 1 GiB, "]);
+        assert_eq!(table(&[("team", "blue")]), [blue]);
+        assert_eq!(table(&[("team", "none")]), ["none, 0, , 0, , 0 B, "]);
+        let refused = trial.query(super::usage, &[("taem", "blue")]);
+        assert_eq!(
+            refused,
+            Err(String::from("there is no argument taem: it takes team"))
         );
     }
 

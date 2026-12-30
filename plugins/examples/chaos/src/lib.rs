@@ -10,22 +10,27 @@
 
 #![no_std]
 
-use core::fmt::{Debug, Write};
 use core::hint::black_box;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use lockstep_plugin::MachineAltered;
 use lockstep_plugin::prelude::*;
+use prost::Message;
 
 plugin! {
     name: "chaos",
     about: "Answers oddly and fails now and then, by a hash of what it is asked",
-    hooks: { init, place, admit },
+    hooks: { init, place, admit, event },
     settings: {
         "seed": "A number that makes it do other things for the same input",
         "rounds": "How many bytes it hashes at place, going round the input: at least all of it",
         "calm": "Set to anything, it answers and never fails",
         "refuses": "In how many changes of a hundred it refuses one: 6 when it is not set",
         "init": "What it does when it is installed or configured: refuse, stop, or loop",
+    },
+    calls: {
+        query look: "Answers with a hash of the call and of what it reads",
+        command stir: "Does the same, writes and deletes rows, and now and then refuses or fails",
     },
 }
 
@@ -70,7 +75,7 @@ fn place<'a>(asked: &Place<'a>, cluster: &Cluster) -> Option<Worker<'a>> {
 
 fn init(init: &Init, cluster: &Cluster) -> Verdict {
     let mut hash = Hash::of(seed(cluster));
-    hash.debug(init);
+    hash.all_of(init);
     hash.each(cluster.rows("").take(20));
     let seen = hash.value();
     let written = cluster.put("init", seen.to_string());
@@ -88,8 +93,8 @@ fn init(init: &Init, cluster: &Cluster) -> Verdict {
 
 fn admit(change: &Admit, cluster: &Cluster) -> Verdict {
     let mut hash = Hash::of(seed(cluster));
-    hash.debug(change);
-    look_around(&mut hash, change, cluster);
+    hash.all_of(change);
+    look_around(&mut hash, &change.machines, cluster);
     let seen = hash.value();
     write(seen, cluster);
     cluster.log(Level::Debug, &format!("{seen:x}"));
@@ -109,20 +114,79 @@ fn admit(change: &Admit, cluster: &Cluster) -> Verdict {
     Verdict::Allow
 }
 
+/// Follows all that happens. What it was told of one change is in its rows
+/// at the next, and so in all it does from there on.
+fn event(events: &Events, cluster: &Cluster) {
+    let mut hash = Hash::of(seed(cluster));
+    hash.all_of(events);
+    look_around(&mut hash, &[], cluster);
+    let seen = hash.value();
+    write(seen, cluster);
+    if cluster.setting("calm").text().is_none() {
+        match seen % 64 {
+            0..=3 => panic!("it stops itself"),
+            4 => endless(),
+            5 => {
+                deeper(1);
+            }
+            6 => outside(),
+            _ => {}
+        }
+    }
+    // What a team runs is what the meter goes by.
+    for team in cluster.totals("team").take(3) {
+        hash.all_of(&team);
+    }
+    let told = format!("{:x} {} {}", hash.value(), events.at, events.part);
+    let _ = cluster.put("told", told);
+}
+
+fn look(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
+    let mut hash = Hash::of(seed(cluster));
+    hash.all_of(call);
+    look_around(&mut hash, &[], cluster);
+    let mut answer = Answer::new();
+    let hash = format!("{:x}", hash.value());
+    answer.row(&[("hash", &hash), ("at", &call.at.to_string())]);
+    Ok(answer)
+}
+
+fn stir(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
+    let mut hash = Hash::of(seed(cluster));
+    hash.all_of(call);
+    look_around(&mut hash, &[], cluster);
+    let seen = hash.value();
+    write(seen, cluster);
+    if cluster.setting("calm").text().is_none() {
+        match seen % 16 {
+            0 => panic!("it stops itself"),
+            1 => endless(),
+            2 | 3 => return Err(format!("it does not want to, {seen:x}")),
+            4 => outside(),
+            _ => {}
+        }
+    }
+    let mut answer = Answer::new();
+    for at in 0..seen % 4 {
+        answer.row(&[("row", &at.to_string()), ("hash", &format!("{seen:x}"))]);
+    }
+    Ok(answer)
+}
+
 /// Hashes something of all there is to ask for.
-fn look_around(hash: &mut Hash, change: &Admit, cluster: &Cluster) {
-    for altered in change.machines.iter().take(4) {
+fn look_around(hash: &mut Hash, machines: &[MachineAltered], cluster: &Cluster) {
+    for altered in machines.iter().take(4) {
         for machine in altered.before.iter().chain(&altered.after) {
             for Label { key, value } in machine.labels.iter().take(4) {
-                hash.debug(&cluster.total(key, value));
+                hash.all_of(&cluster.total(key, value));
                 hash.each(cluster.machines().labelled(key, value).take(3));
             }
-            hash.debug(&cluster.machine(&machine.id));
+            hash.each(cluster.machine(&machine.id).into_iter());
             for worker in machine.on.iter().chain(&machine.moving_to) {
-                hash.debug(&cluster.worker(worker));
+                hash.each(cluster.worker(worker).into_iter());
             }
             if let Some(point) = &machine.from {
-                hash.debug(&cluster.point(point));
+                hash.each(cluster.point(point).into_iter());
             }
         }
     }
@@ -177,28 +241,24 @@ impl Hash {
         }
     }
 
-    /// Every field of `thing`, as it is written for whoever looks for faults.
-    fn debug(&mut self, thing: &impl Debug) {
-        // The writer below never fails.
-        let _ = write!(self, "{thing:?}");
+    /// Every field of `thing`, and how long it is.
+    fn all_of(&mut self, thing: &impl Message) {
+        for byte in thing.encode_length_delimited_to_vec() {
+            self.byte(byte);
+        }
     }
 
-    fn each(&mut self, things: impl Iterator<Item = impl Debug>) {
+    /// Each of `things`, and that there are no more.
+    fn each(&mut self, things: impl Iterator<Item = impl Message>) {
         for thing in things {
-            self.debug(&thing);
+            self.all_of(&thing);
         }
+        self.byte(0xff);
     }
 
     /// The low bits of such a hash follow the last byte too closely.
     fn value(&self) -> u64 {
         self.0 ^ (self.0 >> 29)
-    }
-}
-
-impl Write for Hash {
-    fn write_str(&mut self, words: &str) -> core::fmt::Result {
-        words.bytes().for_each(|byte| self.byte(byte));
-        Ok(())
     }
 }
 
