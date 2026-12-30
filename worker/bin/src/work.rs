@@ -3521,6 +3521,45 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         }
     }
 
+    /// Whether `id` is on its way here: expected, or its last come and not
+    /// run here yet. Its taps keep the length they were given for its way.
+    fn is_coming(&self, id: &MachineId) -> bool {
+        lock(&self.expecting).contains_key(id) || lock(&self.arriving).contains(id)
+    }
+
+    /// Once a machine that moved here runs, gives its taps back the length a
+    /// tap has ([`redirect::COMING_QUEUE`] is for its way only), after
+    /// [`redirect::SETTLED`]: by then its vmm has read what waited for it, which a
+    /// shorter ring would drop. Not if it is on its way here again by then.
+    fn settle_taps_later(self: &Arc<Self>, id: &MachineId) {
+        let Some(network) = self.parts.network.clone() else {
+            return;
+        };
+        let shared = Arc::clone(self);
+        let id = id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(redirect::SETTLED).await;
+            if shared.is_coming(&id) {
+                return;
+            }
+            let taps = lock(&shared.held)
+                .0
+                .get(&id)
+                .map(|held| held.taps.clone())
+                .unwrap_or_default();
+            let mut network = network.lock().expect("the network is not poisoned");
+            for tap in taps {
+                let settled = tap
+                    .parse()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|name| network.settle(&name).map_err(anyhow::Error::from));
+                if let Err(error) = settled {
+                    tracing::warn!(%id, %tap, "the tap of a machine that moved here keeps the length it had on its way: {error:#}");
+                }
+            }
+        });
+    }
+
     /// Keeps `id` as arriving here, or no longer, across restarts.
     fn arriving(&self, id: &MachineId, arriving: bool) {
         let mut kept = lock(&self.arriving);
@@ -4819,6 +4858,9 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     return;
                 }
                 let done = shared.runs_here(&machine).await;
+                if done.is_ok() {
+                    shared.settle_taps_later(&machine);
+                }
                 let _ = ran.send(done.map_err(|error| {
                     let why = format!("{error:#}");
                     if error.is::<CannotOpen>() {
@@ -5269,6 +5311,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                         tap,
                         scope,
                         address,
+                        coming: self.shared.is_coming(id),
                     }),
                     _ => {
                         tracing::warn!(%id, %tap, "the state does not say this net of a machine found running: its tap keeps the program it had")

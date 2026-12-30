@@ -350,7 +350,15 @@ pub struct FoundTap {
     pub tap: TapName,
     pub scope: Scope,
     pub address: Ipv4Addr,
+    /// Whether its machine is still on its way here, its tap lengthened for
+    /// it ([`Network::lengthen`]): its length is left as it is.
+    pub coming: bool,
 }
+
+/// How many frames each queue of a tap holds unread, as the kernel makes a
+/// tap (ether_setup's DEFAULT_TX_QUEUE_LEN), and as the worker leaves it but
+/// while a machine is on its way to it.
+pub const TAP_QUEUE: u32 = 1_000;
 
 /// The addresses whose connections are to be forgotten once `routes` apply
 /// over `before`: those that no longer have a net in the routes, and those
@@ -671,6 +679,15 @@ impl Network {
                 continue;
             }
             let program = Program::at_the_tap(tap.scope);
+            // A build before left the kernel's queue disciplines on it, and a
+            // tap of a machine that moved here the length it had on its way.
+            let tap_name = tap.tap.clone();
+            self.root_noqueue(&tap_name, index);
+            if !tap.coming
+                && let Err(error) = self.settle(&tap_name)
+            {
+                warn!(tap = name, index, error = %error, "the tap's queues keep the length they have");
+            }
             match self.update(
                 program,
                 Hook::new(index, TcAttachType::Ingress, Order::Last),
@@ -1269,24 +1286,9 @@ impl Network {
         )?;
         self.netlink.set(index, Change::Mtu(self.settings.mtu))?;
         quiet(&mut self.netlink, index);
-        // A multi-queue tap has 256 queues, whatever a machine uses, and at
-        // its up the kernel would give each a queue discipline of its own,
-        // which never holds a frame: tun never stops a queue, it drops what
-        // its own ring of the queue cannot hold, and that ring follows the
-        // tap's queue length whatever the root. Before the up, so that none
-        // is ever made; on a tap already up, in place of what it has. It
-        // saves memory and changes nothing a machine sends or receives, so a
-        // refusal is said, once a tap, and the tap goes on with what the
-        // kernel gives it.
-        if let Err(error) = self.netlink.no_queue(index)
-            && self.root_refused.insert(name.clone())
-        {
-            let why = match &error {
-                Error::Netlink { source, .. } => source.to_string(),
-                other => other.to_string(),
-            };
-            warn!(tap = %name, index, %why, "the tap's root cannot be made noqueue: it keeps the queue disciplines the kernel gives it, one for each of its queues, which hold the host's memory and change nothing the machine sends or receives");
-        }
+        // Before the up, so that the kernel makes no queue discipline for
+        // each of the tap's queues; on a tap already up, in place of them.
+        self.root_noqueue(name, index);
         self.netlink.set(index, Change::Up)?;
         self.look_soon(name.as_str(), index);
         let set = started.elapsed();
@@ -1329,6 +1331,39 @@ impl Network {
         // apply then finds the device made.
         self.names_with(name, scope)?;
         Ok(index)
+    }
+
+    /// Puts noqueue at the root of tap `name`, device `index`. A multi-queue
+    /// tap has 256 queues, whatever a machine uses, and the kernel gives each
+    /// a queue discipline of its own, which never holds a frame: tun never
+    /// stops a queue, it drops what its own ring of the queue cannot hold,
+    /// and that ring follows the tap's queue length whatever the root. It
+    /// saves memory and changes nothing a machine sends or receives, so a
+    /// refusal is said, once a tap, and the tap goes on with what the kernel
+    /// gave it.
+    fn root_noqueue(&mut self, name: &TapName, index: u32) {
+        if let Err(error) = self.netlink.no_queue(index)
+            && self.root_refused.insert(name.clone())
+        {
+            let why = match &error {
+                Error::Netlink { source, .. } => source.to_string(),
+                other => other.to_string(),
+            };
+            warn!(tap = %name, index, %why, "the tap's root cannot be made noqueue: it keeps the queue disciplines the kernel gives it, one for each of its queues, which hold the host's memory and change nothing the machine sends or receives");
+        }
+    }
+
+    /// Lets each queue of tap `name` hold as many frames as a tap as it is
+    /// made does ([`TAP_QUEUE`]) once its machine runs here: what [`Self::lengthen`]
+    /// gave a machine on its way is for its way only, and each queue's ring
+    /// is as long as the length says for as long as the tap lasts. What a
+    /// queue holds beyond it as it is set is dropped, so it is set once the
+    /// machine has read what waited for it.
+    pub fn settle(&mut self, name: &TapName) -> Result<(), Error> {
+        let index = system::index(name.as_str()).ok_or_else(|| Error::NoTap(name.clone()))?;
+        self.netlink.set(index, Change::QueueLength(TAP_QUEUE))?;
+        info!(tap = %name, frames = TAP_QUEUE, "the tap's queues hold what a tap's do");
+        Ok(())
     }
 
     /// Lets each queue of tap `name` hold `frames` frames unread before it

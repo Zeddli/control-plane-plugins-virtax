@@ -1363,6 +1363,7 @@ fn across_the_restart(
         tap: tapped.clone(),
         scope: crate::Scope::Cluster,
         address: machine,
+        coming: false,
     }]);
     let taken_at = start.elapsed();
     std::thread::sleep(Duration::from_millis(300));
@@ -3603,6 +3604,88 @@ fn a_tap_whose_root_is_refused_comes_up_all_the_same_and_says_so_once() {
         said[0].contains("vx-refused") && said[0].contains("not supported"),
         "the tap and why: {said:?}"
     );
+}
+
+/// How many frames each queue of tap `name` holds, as ip shows its qlen.
+fn queue_length(name: &TapName) -> u32 {
+    let shown = std::process::Command::new("ip")
+        .args(["-o", "link", "show", name.as_str()])
+        .output()
+        .expect("ip runs");
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    shown
+        .split_whitespace()
+        .skip_while(|word| *word != "qlen")
+        .nth(1)
+        .and_then(|length| length.trim_end_matches('\\').parse().ok())
+        .unwrap_or_else(|| panic!("no qlen: {shown}"))
+}
+
+/// A worker started again under running machines frees what their taps held
+/// for a build before: each tap it takes gets the noqueue root in place of
+/// the kernel's queue disciplines, and one of a machine that moved here
+/// the length a tap has, in place of the one it had on its way, for life
+/// until now. One whose machine is still on its way keeps its length.
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn a_worker_started_again_frees_what_the_taps_of_its_running_machines_held() {
+    isolated("taken-again", |settings| {
+        let mut network = Network::open(settings.clone()).expect("the network opens");
+        let ran = tap("vx-ran");
+        let moved = tap("vx-moved");
+        let coming = tap("vx-coming");
+        for (n, name) in (1..).zip([&ran, &moved, &coming]) {
+            network
+                .tap(name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 4, n))
+                .expect("the tap");
+            // As a build before left it: the kernel's own root.
+            let deleted = std::process::Command::new("tc")
+                .args(["qdisc", "del", "dev", name.as_str(), "root"])
+                .status()
+                .expect("tc runs");
+            assert!(deleted.success());
+            assert_eq!(root_queue(name), "mq", "{name} as a build before left it");
+        }
+        network.lengthen(&moved, 10_000).expect("lengthened");
+        network.lengthen(&coming, 10_000).expect("lengthened");
+        // As each machine's vmm holds its tap.
+        let held: Vec<std::fs::File> = [&ran, &moved, &coming]
+            .iter()
+            .map(|name| system::queue(name).expect("a queue of the tap"))
+            .collect();
+        drop(network);
+        let mut network = Network::open(settings).expect("the network opens again");
+        let found = |name: &TapName, n: u8, coming: bool| crate::FoundTap {
+            tap: name.clone(),
+            scope: crate::Scope::Cluster,
+            address: Ipv4Addr::new(10, 1, 4, n),
+            coming,
+        };
+        network.take_the_taps(&[
+            found(&ran, 1, false),
+            found(&moved, 2, false),
+            found(&coming, 3, true),
+        ]);
+        for name in [&ran, &moved, &coming] {
+            assert_eq!(root_queue(name), "noqueue", "{name}");
+            assert_eq!(queues(name), ["noqueue"], "{name}");
+        }
+        assert_eq!(queue_length(&ran), 1_000);
+        assert_eq!(
+            queue_length(&moved),
+            1_000,
+            "a moved machine's tap, settled"
+        );
+        assert_eq!(
+            queue_length(&coming),
+            10_000,
+            "a coming machine's keeps its length"
+        );
+        for (name, queue, holds) in [(&moved, &held[1], 1_000), (&coming, &held[2], 10_000)] {
+            send_out_of(system::index(name.as_str()).expect("its index"), 12_000);
+            assert_eq!(waiting(queue), holds, "{name}");
+        }
+    });
 }
 
 #[test]

@@ -32,6 +32,10 @@ pub(super) enum Carrying {
 /// and 15 MB of frames a queue at most.
 pub(super) const COMING_QUEUE: u32 = 10_000;
 
+/// How long after a moved machine runs here its taps keep [`COMING_QUEUE`]:
+/// its vmm reads the frames that waited for it in well under a second.
+pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Where this worker sends the packets of one of a machine's nets.
 pub(super) enum Toward {
     /// Into the tap of this name, here.
