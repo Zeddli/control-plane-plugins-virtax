@@ -40,6 +40,12 @@ pub struct Install {
         help = "a setting of the plugin, such as team.blue.memory=64GiB; give it once for each setting"
     )]
     set: Vec<(String, String)>,
+    #[arg(
+        long,
+        conflicts_with = "off",
+        help = "try it: ask it as one that is on, and only note what it answers; `vx plugin get` then says what it would have made different"
+    )]
+    shadow: bool,
     #[arg(long, help = "install it without turning it on")]
     off: bool,
     #[command(flatten)]
@@ -127,6 +133,10 @@ pub enum Plugin {
     Update(Update),
     #[command(about = "Turn a plugin on, forgetting how often it failed")]
     Enable(Named),
+    #[command(
+        about = "Try a plugin: ask it as one that is on, and only note what it answers; `vx plugin get` then says what it would have made different"
+    )]
+    Shadow(Named),
     #[command(about = "Turn a plugin off; it keeps its settings and what it wrote down")]
     Disable(Named),
     #[command(
@@ -184,10 +194,35 @@ impl Module {
 }
 
 fn mode(plugin: &Seen) -> &'static str {
-    match plugin.enabled {
-        true => "on",
-        false => "off",
+    match (&plugin.shadow, plugin.enabled) {
+        (Some(_), _) => "shadow",
+        (None, true) => "on",
+        (None, false) => "off",
     }
+}
+
+/// What a plugin in shadow would have made different, by the hooks it has,
+/// such as "it would have refused 2 changes, the last with: …".
+fn in_shadow(plugin: &Seen) -> Vec<String> {
+    let Some(shadow) = &plugin.shadow else {
+        return Vec::new();
+    };
+    let has = |hook: &str| plugin.hooks.iter().any(|has| has == hook);
+    let since = moment(shadow.since).map(|since| format!("since {}", shown::when(since)));
+    let refused = has("admit").then(|| match shadow.refused {
+        0 => "it would have refused nothing".to_owned(),
+        1 => format!("it would have refused 1 change, with: {}", shadow.why),
+        many => {
+            let why = &shadow.why;
+            format!("it would have refused {many} changes, the last with: {why}")
+        }
+    });
+    let elsewhere = has("place").then(|| match shadow.elsewhere {
+        0 => "it would have put no machine on another worker".to_owned(),
+        1 => "it would have put 1 machine on another worker".to_owned(),
+        many => format!("it would have put {many} machines on another worker"),
+    });
+    since.into_iter().chain(refused).chain(elsewhere).collect()
 }
 
 /// How a hook of a plugin does that failed the last time, such as
@@ -274,6 +309,7 @@ fn plugin_item(plugin: &Seen) -> View {
             ("ID", plugin.id.as_str().into()),
             ("Name", plugin.name.as_str().into()),
             ("Mode", mode(plugin).into()),
+            ("In shadow", in_shadow(plugin).into()),
             ("Version", plugin.version.as_str().into()),
             ("About", plugin.about.as_str().into()),
             ("Asked at", asked_at(&plugin.hooks).into()),
@@ -419,6 +455,9 @@ impl Plugin {
                 for (key, value) in command.set {
                     install = install.set(key, value);
                 }
+                if command.shadow {
+                    install = install.shadow();
+                }
                 if command.off {
                     install = install.off();
                 }
@@ -448,6 +487,7 @@ impl Plugin {
                 redescribe!(update, &command.redescribe).await?
             }
             Self::Enable(command) => client.plugin(command.plugin).enable().await?,
+            Self::Shadow(command) => client.plugin(command.plugin).shadow().await?,
             Self::Disable(command) => client.plugin(command.plugin).disable().await?,
             Self::Upgrade(command) => client.plugin(command.named.plugin).upgrade(module).await?,
             Self::Call(command) => {

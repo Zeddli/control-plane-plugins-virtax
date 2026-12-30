@@ -434,6 +434,58 @@ async fn a_plugin_is_installed_changed_and_removed() {
     assert_eq!(missing, (Some(3), words.to_owned()));
 }
 
+/// What one in shadow would have made different is told by the hooks it has.
+#[tokio::test]
+async fn a_plugin_is_tried_in_shadow_and_then_turned_on() {
+    let fake = serve(6).await;
+    let api = Some(fake.at);
+    let (_directory, quota) = quota_wasm();
+    let install = ["install", "--file", &quota, "--shadow"];
+    let shadow = said(&vx(api, &install, b"").await);
+    let nothing = "Mode: shadow\nIn shadow: it would have refused nothing\n";
+    assert!(shadow.contains(nothing), "{shadow}");
+    let both = [&install[..], &["--off"]].concat();
+    let (code, both) = failed(&vx(api, &both, b"").await);
+    assert!(code == Some(2) && both.contains("--off"), "{both}");
+
+    let refused = "the plugin quota refused it: team blue would have 12 machines, and may have 10";
+    let noted = |refused_: u64, elsewhere| {
+        let mut kept = fake.kept.lock().expect("kept");
+        kept[0].shadow = Some(p::ShadowSeen {
+            since: Some(prost_types::Timestamp {
+                seconds: 1_798_500_100,
+                nanos: 0,
+            }),
+            refused: refused_,
+            why: refused.to_owned(),
+            elsewhere,
+        });
+        kept[0].hooks.push("place".to_owned());
+    };
+    noted(1, 0);
+    let one = said(&vx(api, &["get", "quota"], b"").await);
+    let words = format!(
+        "In shadow: since 2026-12-28 23:21:40Z
+           it would have refused 1 change, with: {refused}
+           it would have put no machine on another worker\n"
+    );
+    assert!(one.contains(&words), "{one}");
+    noted(2, 5);
+    let more = said(&vx(api, &["get", "quota"], b"").await);
+    let words = format!(
+        "           it would have refused 2 changes, the last with: {refused}
+           it would have put 5 machines on another worker\n"
+    );
+    assert!(more.contains(&words), "{more}");
+    let listed = said(&vx(api, &["list"], b"").await);
+    assert!(listed.contains("  shadow  "), "{listed}");
+
+    let on = said(&vx(api, &["enable", "quota"], b"").await);
+    assert!(on.contains("Mode: on\n") && !on.contains("shadow"), "{on}");
+    let again = said(&vx(api, &["shadow", "quota"], b"").await);
+    assert!(again.contains("Mode: shadow\n"), "{again}");
+}
+
 #[tokio::test]
 async fn plugins_are_listed_with_how_they_do() {
     let fake = serve(2).await;
