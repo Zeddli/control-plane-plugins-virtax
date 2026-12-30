@@ -1281,6 +1281,9 @@ struct Shared<C, P> {
     untapped: Mutex<Option<virtax_network::TapName>>,
     called_off: Mutex<BTreeMap<MachineId, PointId>>,
     bringing: Mutex<BTreeMap<MemoryLayerName, Instant>>,
+    /// The registry questions for disks' images under way: one for each
+    /// name asked at once.
+    asks: Arc<asking::Asks>,
     merge_failed: Mutex<BTreeMap<MachineId, Instant>>,
     /// Each region left over that the last listing did not name: one the
     /// next listing leaves out too is taken as gone, never removed by name.
@@ -1463,14 +1466,6 @@ const RESOLVE_FIRST_PAUSE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const RESOLVE_FIRST_PAUSE: Duration = Duration::from_millis(50);
 const RESOLVE_LONGEST_PAUSE: Duration = Duration::from_secs(60);
-
-/// Whether a resolve failed with what may go another way when asked again.
-fn registry_busy(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<virtax_images::ImageError>(),
-        Some(virtax_images::ImageError::Busy { .. })
-    )
-}
 
 /// How long a disk's image's layer may wait for the agreed record to give
 /// what this worker's view gives before the disk's waiting reason says so.
@@ -4374,6 +4369,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 untapped: Mutex::default(),
                 called_off: Mutex::default(),
                 bringing: Mutex::default(),
+                asks: Arc::default(),
                 merge_failed: Mutex::default(),
                 left_unlisted: Mutex::default(),
                 receiving: tokio::sync::Mutex::default(),
@@ -6782,11 +6778,12 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         let Some(maker) = self.maker(disk, Stage::Resolve) else {
             return;
         };
-        let (cluster, disk, image, node) = (
+        let (cluster, disk, image, node, asks) = (
             self.shared.parts.cluster.clone(),
             disk.clone(),
             image.clone(),
             self.shared.node(),
+            Arc::clone(&self.shared.asks),
         );
         tokio::spawn(async move {
             tracing::info!(%disk, image = image.image, "resolving the disk's image");
@@ -6797,9 +6794,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     making.on == node && matches!(making.step, Step::Resolve(_))
                 })
             };
-            let mut pause = RESOLVE_FIRST_PAUSE;
-            let mut waited = false;
-            let (mut times, mut since) = (0, None);
             let ended = |waited: bool| {
                 if waited {
                     cluster.register(Change::DiskWaiting {
@@ -6808,48 +6802,48 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     });
                 }
             };
+            // One question for every disk asked of this name at once: this
+            // disk waits on it, and says what it says, until its answer.
+            let (question, _waiting) =
+                asks.join(&image, &maker, RESOLVE_FIRST_PAUSE, RESOLVE_LONGEST_PAUSE);
+            let mut said = question.subscribe();
+            let mut waited: Option<String> = None;
             loop {
-                let (asking, asked) = (Arc::clone(&maker), image.clone());
-                let resolved = tokio::task::spawn_blocking(move || asking.resolve(&asked))
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .and_then(|resolved| resolved);
-                match resolved {
-                    Err(error) if registry_busy(&error) => {
-                        if !resolving() {
-                            return ended(waited);
-                        }
-                        times += 1;
-                        let since = *since.get_or_insert_with(std::time::SystemTime::now);
-                        tracing::warn!(%disk, pause = ?pause, "the disk's image's registry answered what may change: it is asked again: {error:#}");
-                        waited = true;
-                        cluster.register(Change::DiskWaiting {
-                            disk: disk.clone(),
-                            why: Some(format!(
-                                "{error:#}; {}",
-                                virtax_images::asked_again(times, since, pause)
-                            )),
-                        });
-                        tokio::time::sleep(pause).await;
-                        if !resolving() {
-                            return ended(true);
-                        }
-                        pause = (pause * 2).min(RESOLVE_LONGEST_PAUSE);
-                    }
-                    resolved => {
-                        ended(waited);
+                let now = said.borrow_and_update().clone();
+                match now {
+                    asking::Asked::Answered(resolved) => {
+                        ended(waited.is_some());
                         cluster.register(match resolved {
                             Ok(digest) => {
                                 tracing::info!(%disk, %digest, "the disk's image is resolved");
                                 Change::Resolved { disk, digest }
                             }
-                            Err(error) => Change::DiskFailed {
-                                disk,
-                                why: format!("{error:#}"),
-                            },
+                            Err(why) => Change::DiskFailed { disk, why },
                         });
                         return;
                     }
+                    asking::Asked::Busy(why) if waited.as_ref() != Some(&why) => {
+                        if !resolving() {
+                            return ended(waited.is_some());
+                        }
+                        cluster.register(Change::DiskWaiting {
+                            disk: disk.clone(),
+                            why: Some(why.clone()),
+                        });
+                        waited = Some(why);
+                    }
+                    asking::Asked::Busy(_) | asking::Asked::Asking => {}
+                }
+                tokio::select! {
+                    changed = said.changed() => {
+                        if changed.is_err() {
+                            return ended(waited.is_some());
+                        }
+                    }
+                    () = tokio::time::sleep(RESOLVE_FIRST_PAUSE) => {}
+                }
+                if !resolving() {
+                    return ended(waited.is_some());
                 }
             }
         });
@@ -15779,6 +15773,7 @@ fn assets(boot: &Boot) -> Option<vmm::Assets> {
 mod tests;
 
 mod alter;
+mod asking;
 mod built;
 mod deleting;
 mod disks;
