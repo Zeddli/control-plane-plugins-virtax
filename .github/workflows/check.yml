@@ -22,7 +22,7 @@ on:
 
 # A push waits for the run of the one before it, which goes on to its end.
 concurrency:
-  group: check-${{ github.ref }}
+  group: checks-${{ github.ref }}
   cancel-in-progress: false
 
 permissions: {}
@@ -67,6 +67,12 @@ jobs:
 
       - name: Set up what virtax is built with
         run: ./setup --release
+
+      # The ingress's tests listen on ports 53, 80 and 443, and ./check asks
+      # this of the computer it runs on.
+      - name: Let an ordinary user listen on low ports
+        if: matrix.part == 'The worker and the ingress'
+        run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
 
       # The control node's tests of certificates ask it for some. A release's
       # build has no use for it, so the step above leaves it out.
