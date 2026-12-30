@@ -121,7 +121,7 @@ All of them are in [`limits.rs`](host/src/limits.rs), with the reasons. They are
 
 ## What shows that it holds
 
-The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again. **Still open:** all that needs real machines. [`lab.yml`](../.github/workflows/lab.yml) is there for that and has not run to its end yet.
+The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again.
 
 | What | How | Where |
 | --- | --- | --- |
@@ -134,7 +134,10 @@ The claim is one sentence: the same log gives the same state on every node, what
 | A limit holds however many ask at once | 100 creates through three control nodes for a team that may have 10 machines, 20 times: 10 machines each time | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
 | An install is on every node or on none | The leader is killed in the middle of 50 installs, each time at another moment | [`plugins_crash.rs`](../control/bin/tests/plugins_crash.rs) |
 | A node that knows nothing of plugins stays out | It is refused as it joins, and told why | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
-| Nor can it be put there by hand | A control node is given the program of virtax's own 0.1.25: it refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
+| Nor can it be installed, or put there by hand | On real machines virtax's own installer refuses to put 0.1.25 on the cluster. A control node that is given its program by hand refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
+| The examples do on real machines what they say | Three control nodes and two workers, installed by virtax's own installer, start real machines from a real image. [One run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854) did it on two such clusters, and [an earlier one](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945) on three | [`lab.yml`](../.github/workflows/lab.yml), with [`near`](lab/near), [`quota`](lab/quota) and [`meter`](lab/meter) |
+
+`near` saves memory, and hardly any time. Ten starts together took 1.2 to 1.9 s with it and 1.4 to 2.1 s without on four of those five clusters. On the fifth they took 5.4 s with it and 2.3 s without, as one of them took 3.4 s: why, is not known.
 
 ```bash
 cargo test -p lockstep-host
