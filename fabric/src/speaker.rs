@@ -70,7 +70,9 @@ pub struct LinkState {
     /// its check passed.
     pub carries: bool,
     pub passed_over: usize,
-    /// How long its session has been up without a break, while it is.
+    /// How long it has carried without a break, while it does: the worker
+    /// says a link up once it has carried a while, not once its session came
+    /// up.
     pub held: Option<std::time::Duration>,
 }
 
@@ -341,8 +343,9 @@ pub struct Core<T, L, F> {
     links: Vec<Link>,
     carried: BTreeMap<Link, mpsc::UnboundedSender<Carried>>,
     up: BTreeMap<Link, Ipv6Addr>,
-    /// Since when each link's session has been up without a break.
-    up_since: BTreeMap<Link, Instant>,
+    /// Since when each link has carried without a break: its session up, its
+    /// carrier there and its check passed.
+    carrying_since: BTreeMap<Link, Instant>,
     indexes: BTreeMap<Link, u32>,
     record: Record,
     rib: Rib,
@@ -385,7 +388,7 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
             links: config.links().to_vec(),
             carried,
             up: BTreeMap::new(),
-            up_since: BTreeMap::new(),
+            carrying_since: BTreeMap::new(),
             indexes,
             rib,
             reconciler,
@@ -519,7 +522,9 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
             LinkEvent::Up { agreed, own, index } => {
                 tracing::info!(%link, peer = %agreed.peer_as, "a session is up");
                 self.up.insert(link.clone(), own);
-                self.up_since.insert(link.clone(), Instant::now());
+                // A new session's carrying is counted anew, even with no Down
+                // between (a collision's winner).
+                self.carrying_since.remove(link);
                 self.indexes.insert(link.clone(), index);
                 self.rib.session(link, index, LinkSession::Up);
                 self.everything(link, own);
@@ -548,7 +553,6 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
             LinkEvent::Down(ended) => {
                 tracing::info!(%link, ?ended, "a session ended; it is begun again");
                 self.up.remove(link);
-                self.up_since.remove(link);
                 self.read_at = None;
                 if let Some(index) = self.index(link) {
                     self.rib.session(link, index, LinkSession::Down);
@@ -567,6 +571,16 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
                 if let Some(index) = self.index(link) {
                     self.rib.checked(link, index, passes);
                 }
+            }
+        }
+        match self.up.contains_key(link) && self.rib.carries(link) {
+            true => {
+                self.carrying_since
+                    .entry(link.clone())
+                    .or_insert_with(Instant::now);
+            }
+            false => {
+                self.carrying_since.remove(link);
             }
         }
         self.reconcile();
@@ -659,7 +673,7 @@ impl<T: Table, L: Learned, F: FarEndpoints> Core<T, L, F> {
                 up: self.up.contains_key(link),
                 carries: self.rib.carries(link),
                 passed_over: self.rib.passed_over(link),
-                held: self.up_since.get(link).map(Instant::elapsed),
+                held: self.carrying_since.get(link).map(Instant::elapsed),
             })
             .collect();
         // Counted as the learned map is given it, over every network at once.
