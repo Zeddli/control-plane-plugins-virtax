@@ -1472,8 +1472,11 @@ impl Vmm for FakeVmm {
         {
             let mut held = self.0.lock().unwrap();
             if held.holding.is_some() {
-                return Err(Status::failed_precondition(
+                return Err(virtax_program::failure(
+                    tonic::Code::FailedPrecondition,
                     "this vmm already has a machine",
+                    "virtax.vmm.Occupied",
+                    &vmm::Occupied {},
                 ));
             }
             held.taken_with_state = request

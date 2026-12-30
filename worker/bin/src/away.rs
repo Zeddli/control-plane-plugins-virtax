@@ -587,7 +587,38 @@ fn in_gib(bytes: u64, round: Round) -> String {
     }
 }
 
+/// The least keep the host module takes: two pages, as one touch of a
+/// machine's memory may take two (a page brought back and the copy a write
+/// makes of it); under that every touch would wait for ever for room.
+pub const LEAST_KEEP: u64 = 2 * virtax_host_module::PAGE;
+
+/// Why a worker with `put_away` on a host of `memory` does not start, when
+/// the keep it would give the host module is under [`LEAST_KEEP`]: set so,
+/// or worked out from the host's memory, which then is too small for
+/// putting memory away at all. In the installer's words and figures.
+pub fn too_small_said(put_away: &PutAway, memory: u64) -> Option<String> {
+    let kept = keep(put_away, memory);
+    if kept >= LEAST_KEEP {
+        return None;
+    }
+    Some(match put_away.keep {
+        Some(_) => format!(
+            "[own] put_away.keep is {kept} bytes on a host with {} of memory, under the {LEAST_KEEP} bytes the host module takes at the least (two pages: one touch of a machine's memory may take two, and with less every touch would wait for room for ever): give it a larger keep; the worker does not start",
+            in_gib(memory, Round::Near)
+        ),
+        None => format!(
+            "[own] put_away is set with no keep on a host with {} of memory, which the host needs for itself ({}: 2 GiB, or a sixteenth of its memory where that is more), so this host is too small for put_away: give it more memory, or set put_away.keep; the worker does not start",
+            in_gib(memory, Round::Near),
+            in_gib(reserve(memory), Round::Up)
+        ),
+    })
+}
+
 pub fn settle(put_away: &PutAway, memory: u64) -> anyhow::Result<()> {
+    // Before anything is made, laid or told to the module.
+    if let Some(why) = too_small_said(put_away, memory) {
+        bail!("{why}");
+    }
     if let Some(said) = too_little_said(put_away, memory) {
         tracing::warn!("{said}");
     }
@@ -850,13 +881,50 @@ mod in_memory_tests {
         (in_memory(&shm.path().join("x")).ok().flatten() == Some("tmpfs")).then_some(shm)
     }
 
+    /// A host of 2 GiB with put_away and no keep does not start: the keep
+    /// worked out from its memory (all of it the host's own) is nothing, and
+    /// the host module would leave every touch waiting for ever. A keep set
+    /// under two pages is refused the same way; two pages are taken.
+    #[test]
+    fn a_worker_whose_keep_is_under_two_pages_does_not_start_and_says_why() {
+        let put_away = |keep: Option<u64>| PutAway {
+            file: "/var/lib/virtax/away/memory".into(),
+            size: virtax_cluster::configuration::Size(8 * GIB),
+            keep: keep.map(virtax_cluster::configuration::Size),
+        };
+        let refused = settle(&put_away(None), 2 * GIB).expect_err("a host of 2 GiB is too small");
+        let said = refused.to_string();
+        for named in [
+            "no keep",
+            "2 GiB of memory",
+            "too small for put_away",
+            "does not start",
+        ] {
+            assert!(said.contains(named), "it says {named}: {said}");
+        }
+        for keep in [0, virtax_host_module::PAGE] {
+            let refused =
+                settle(&put_away(Some(keep)), 16 * GIB).expect_err("a keep under two pages");
+            let said = refused.to_string();
+            assert!(
+                said.contains(&format!(
+                    "put_away.keep is {keep} bytes on a host with 16 GiB"
+                )),
+                "{said}"
+            );
+            assert!(said.contains("does not start"), "{said}");
+        }
+        assert_eq!(too_small_said(&put_away(Some(LEAST_KEEP)), 16 * GIB), None);
+        assert_eq!(too_small_said(&put_away(None), 4 * GIB), None);
+    }
+
     #[test]
     fn every_start_refuses_a_file_on_a_tmpfs_before_the_module_is_opened_or_told() {
         let Some(shm) = on_tmpfs() else { return };
         let put_away = PutAway {
             file: shm.path().join("away/memory"),
             size: virtax_cluster::configuration::Size(1 << 20),
-            keep: None,
+            keep: Some(virtax_cluster::configuration::Size(64 << 20)),
         };
         let refused = settle(&put_away, 1 << 30).expect_err("refused");
         assert!(

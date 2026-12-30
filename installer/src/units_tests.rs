@@ -92,6 +92,23 @@ fn the_storage_server_waits_for_a_mount_of_its_local_store() {
     );
 }
 
+/// What the storage server keeps of machines is root's alone: the unit's
+/// own directories, and whatever it makes before its program sets its own
+/// mask, are private to root.
+#[test]
+fn the_storage_server_makes_what_it_keeps_private_to_root() {
+    for line in [
+        "UMask=0077",
+        "StateDirectoryMode=0700",
+        "RuntimeDirectoryMode=0700",
+    ] {
+        assert!(
+            STORAGE_UNIT.lines().any(|unit| unit == line),
+            "{line}: {STORAGE_UNIT}"
+        );
+    }
+}
+
 /// The two units as the installer writes them, under this machine's own
 /// systemd, each named for this test alone and with stand-in programs: a
 /// storage server whose pool target is not reachable yet fails, is started

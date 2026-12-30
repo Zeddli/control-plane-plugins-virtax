@@ -623,6 +623,10 @@ fn adopt_nets<'a>(
 #[path = "work/adopt_tests.rs"]
 mod adopt_tests;
 
+#[cfg(test)]
+#[path = "work/fresh_tests.rs"]
+mod fresh_tests;
+
 /// The nets of `wanted` with their taps under `taps`, addresses and scopes:
 /// what a move, a going back and a redirect carry for each net. A net whose
 /// scope names no routed network is left out, and said: it is never moved
@@ -3744,7 +3748,28 @@ fn fresh(of: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    format!("{of}.{nanos:x}")
+    fresh_at(of, nanos)
+}
+
+/// The stamp of the last name [`fresh`] made in this process.
+static LAST_FRESH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A name of `of` made at `nanos`, the wall clock's nanoseconds: stamped
+/// with them, or one past the last stamp this process gave when the clock
+/// has not moved past it, so that no two names of one process are the same
+/// however many are made in the same nanosecond, on however many threads.
+/// The stamp runs ahead of the clock only by the names made within one of
+/// its readings, nanoseconds, so a worker started again, which reads the
+/// clock long after its last name, does not make one of them again.
+fn fresh_at(of: &str, nanos: u128) -> String {
+    let now = u64::try_from(nanos).unwrap_or(u64::MAX);
+    let last = LAST_FRESH
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+            Some(now.max(last.saturating_add(1)))
+        })
+        .unwrap_or(now);
+    let stamp = now.max(last.saturating_add(1));
+    format!("{of}.{stamp:x}")
 }
 
 /// The index of the network device named `name` now, if there is one.
@@ -3803,6 +3828,22 @@ async fn seen_now(running: Option<&Running>) -> anyhow::Result<Option<SeenFile>>
 const NO_ASSETS: &str = "virtax.vmm.NoAssets";
 
 const OTHER_ASSETS: &str = "virtax.vmm.OtherAssets";
+const OCCUPIED: &str = "virtax.vmm.Occupied";
+
+/// A take the vmm refused because it already holds a machine: one that is
+/// not this start's, which the start's failure leaves as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("the vmm refused to take the machine, as it holds another: {0}")]
+struct HoldsAnother(String);
+
+/// What a vmm's refusal of a take is: [`HoldsAnother`] when it holds a
+/// machine already, which is not this start's to end.
+fn take_refused(status: tonic::Status) -> anyhow::Error {
+    match virtax_program::failure_detail::<vmm::Occupied>(&status, OCCUPIED) {
+        Some(_) => anyhow::Error::new(HoldsAnother(status.message().to_owned())),
+        None => refused("take the machine")(status),
+    }
+}
 
 static FETCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -12233,7 +12274,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
                 (took, _) => took,
             };
-            took.map_err(refused("take the machine"))?;
+            took.map_err(take_refused)?;
             let vmm_start_at = Instant::now();
             if wanted.begin.is_some() {
                 begin_started_at = Some(vmm_start_at);
@@ -12294,6 +12335,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 replaced: Arc::default(),
                 never_runs_on: BTreeMap::new(),
             }),
+            // A refusal for holding a machine already is that machine's
+            // vmm: a start that failed ends no vmm but the one made for it.
+            Err(error) if error.is::<HoldsAnother>() => {
+                let socket = socket.handed();
+                tracing::error!(%id, socket = %socket.display(), "{error:#}: that vmm is left as it is");
+                Err(error)
+            }
             Err(error) => {
                 socket.end().await?;
                 Err(error)

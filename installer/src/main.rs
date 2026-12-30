@@ -63,6 +63,8 @@ mod one_host_tests;
 #[cfg(test)]
 mod pi_shape_tests;
 #[cfg(test)]
+mod put_away_wait_tests;
+#[cfg(test)]
 mod reconcile_tests;
 #[cfg(test)]
 mod refusals_tests;
