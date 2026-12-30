@@ -215,23 +215,23 @@ impl Cluster {
             up,
             proof,
         });
-        cluster.has_a_worker().await;
+        cluster.has_worker("worker-0").await;
         cluster
     }
 
     /// A worker joins, and says every second how large it is, as each does.
-    async fn has_a_worker(&self) {
+    pub async fn has_worker(&self, name: &str) {
         until("the worker joins", || async {
-            let joined = self.joins(0, "worker-0", Some(virtax_cluster::APPLIES));
+            let joined = self.joins(0, name, Some(virtax_cluster::APPLIES));
             joined.await.ok()
         })
         .await;
         for up in &self.up {
-            let mut up = up.clone();
+            let (mut up, name) = (up.clone(), name.to_owned());
             tokio::spawn(async move {
                 loop {
                     let said = UsageRequest {
-                        from: String::from("worker-0"),
+                        from: name.clone(),
                         usage: Some(Usage {
                             cpus: 100_000,
                             memory_total: 1 << 50,
