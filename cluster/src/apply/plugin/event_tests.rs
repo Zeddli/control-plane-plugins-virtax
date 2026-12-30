@@ -88,7 +88,6 @@ pub(super) fn asked(at: u64, change: proto::Change) -> proto::Change {
 fn removed_machine(id: &str) -> proto::Change {
     change(Change::RemoveMachine(proto::RemoveMachine {
         machine: String::from(id),
-        ..Default::default()
     }))
 }
 
