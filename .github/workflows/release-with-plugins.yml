@@ -1,0 +1,455 @@
+# A release of virtax with plugins (plugins/release): it is built, tried on
+# virtual machines as servers would get it, and, for a tag, published on this
+# repository's page on GitHub.
+#
+# Only the tag releases/VERSION publishes, with the VERSION that
+# plugins/release/version names: whoever may push a tag decides that there is a
+# release. It is built from nothing then, and what is published are the very
+# files that the same run has tried. A push that changes how a release is made,
+# and a run by hand, do all of it but that.
+#
+# It holds to the rules release.yml begins with: permissions are given per job,
+# it has no secret of its own, no pull request runs it, and every action is
+# pinned by commit.
+name: Release with plugins
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lockstep, next]
+    paths:
+      - "plugins/release/**"
+      - "plugins/lab/move"
+      - "installer/**"
+      - ".github/workflows/release-with-plugins.yml"
+    tags: ["releases/*"]
+
+concurrency:
+  group: release-with-plugins-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # In a minute, before anything is built: is this what a release is made from?
+  version:
+    name: The version and the scripts
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(cat plugins/release/version)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-lockstep\.[0-9]+$ ]]; then
+            echo "::error::plugins/release/version has $version, which is no version of virtax's own with -lockstep.N behind it"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "releases/$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, and plugins/release/version has $version: the tag for it is releases/$version"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Try the scripts on a release made up for it
+        run: plugins/release/test
+
+  build:
+    name: Build ${{ matrix.part }} for ${{ matrix.machine }}
+    needs: version
+    runs-on: ${{ matrix.machine == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # A runner for each: virtax's release profile makes each program whole,
+      # and linking the worker takes over half the memory of one.
+      matrix:
+        machine: [x86_64, aarch64]
+        part: [worker, nodes, tools]
+        include:
+          - { machine: x86_64, part: plugins sdk }
+          - { machine: x86_64, part: lab }
+    env:
+      MACHINE: ${{ matrix.machine }}
+      PART: ${{ matrix.part }}
+      # Where this repository's releases are served, which its installer has to know.
+      VIRTAX_RELEASES_FROM: https://github.com/${{ github.repository }}/releases/download
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # For a tag there is nothing a run before it could have left.
+      - name: Keep the crates that were compiled before
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: release-${{ matrix.machine }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'setup') }}
+
+      - name: Say what the runner holds before the build
+        if: github.ref_type == 'tag'
+        run: release/fresh-runner --refuse-leftovers
+
+      - name: Set up what virtax is built with
+        run: ./setup --release
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
+          rustup show active-toolchain || rustup toolchain install
+          lscpu | grep -E '^(Architecture|Model name|CPU\(s\))'
+          read -ra parts <<<"$PART"
+          if [ "$PART" = lab ]; then
+            time plugins/lab/programs built
+          else
+            time plugins/release/build built "${parts[@]}"
+          fi
+          df -h /
+
+      # No arm64 runner has KVM, so the servers of the jobs below are x86-64:
+      # what can be said of these programs is that they are for this processor,
+      # start, and need no more of a host than virtax's own do.
+      - name: Start each once
+        if: matrix.part == 'nodes' || matrix.part == 'tools' || matrix.part == 'worker'
+        run: |
+          set -euo pipefail
+          for program in "built/$MACHINE"/v*; do
+            "$program" --help >/dev/null
+            echo "$program starts, and needs the C library $(release/glibc-needed "$program")"
+          done
+
+      - name: Name the part
+        id: part
+        run: echo "name=${PART// /-}" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-${{ matrix.machine }}-${{ steps.part.outputs.name }}
+          path: built
+          retention-days: 7
+          if-no-files-found: error
+
+  # vx and the installer for the computers people sit at. The release goes on
+  # without them, and says which it has.
+  clients:
+    name: Build vx and the installer on ${{ matrix.system }}
+    needs: version
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 90
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      VIRTAX_RELEASES_FROM: https://github.com/${{ github.repository }}/releases/download
+    steps:
+      # The commit's bytes, as on Linux: Windows' git ends a text's lines in CR
+      # LF otherwise, in what is built and in the license texts.
+      - name: Check out without changing line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+
+      - name: Build
+        run: |
+          release/build-cli "$VERSION"
+          mkdir -p built/clients
+          cp "dist/$VERSION"/v* built/clients/
+          ls -l built/clients
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-clients-${{ matrix.system }}
+          path: built
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: Make the release
+    needs: [version, build, clients]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          path: built
+          merge-multiple: true
+
+      - name: Make it, and what the lab asks it with
+        run: |
+          set -euo pipefail
+          plugins/release/make built out
+          plugins/lab/release built out
+          version=$(cat plugins/release/version)
+          python3 -c '
+          import json, sys
+          manifest = json.load(open(sys.argv[1]))
+          print("::notice title=release::" + "%0A".join(f"{key}: {manifest[key]}" for key in ("version", "commit", "cluster", "applies", "glibc", "made_of")))' \
+            "out/releases/$version/manifest.json"
+          { echo '```'; cat "out/releases/$version/SHA256SUMS"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+      # The very files that are tried, and published for a tag.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
+  # Virtual machines in a virtual machine, which virtax's start in on some
+  # processors that runners have and not on others. A runner cannot be asked
+  # for by its processor, so there are some tries of each.
+  tries:
+    name: ${{ matrix.what }}, try ${{ matrix.try }}
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [new, move, one]
+        try: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      LAB: ${{ github.workspace }}/lab
+      OURS: ${{ github.workspace }}/ours
+      UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
+      WHAT: ${{ matrix.what }}
+    steps:
+      - name: Look at the processor
+        id: processor
+        run: |
+          lscpu | sed -n 's/^Model name: *//p' | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -qw vmx /proc/cpuinfo; then echo "fits=yes" >>"$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.processor.outputs.fits
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.processor.outputs.fits
+        with:
+          name: release
+          path: ours
+
+      - name: Make room, and install what runs virtual machines
+        if: steps.processor.outputs.fits
+        run: |
+          set -euo pipefail
+          chmod +x ours/bin/*
+          sudo chmod 666 /dev/kvm
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
+          mkdir said
+
+      # A new cluster gets this release. The next one gets virtax's own, and
+      # goes over to this one while its machines run. And one is a single
+      # server that has nothing yet.
+      - name: Start the servers, and install a release on them
+        id: up
+        if: steps.processor.outputs.fits
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          case $WHAT in
+          new) plugins/lab/up ours "$LAB" 2>&1 | tee said/up ;;
+          move) { plugins/lab/release own own && RAISE_AFTER=3600 plugins/lab/up own "$LAB"; } 2>&1 | tee said/up ;;
+          one) ONE=yes plugins/lab/up ours "$LAB" 2>&1 | tee said/up ;;
+          esac
+
+      - name: Move it over, back, and over again
+        if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'move' }}
+        timeout-minutes: 50
+        run: script -qefc plugins/lab/move -O said/move -T said/move.timing
+
+      - name: Do what the README says for one server
+        if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'one' }}
+        timeout-minutes: 40
+        run: FROM=http://172.30.0.1:8000 script -qefc plugins/lab/readme -O said/readme -T said/readme.timing
+
+      - name: Have the plugins do what they are for
+        if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'new' }}
+        timeout-minutes: 40
+        run: |
+          MODULES=$(echo "$OURS"/releases/*)
+          export MODULES
+          failed=0
+          for demo in meter near quota spread guard off stock; do
+            script -qefc "plugins/lab/$demo" -O "said/$demo" -T "said/$demo.timing" || failed=1
+          done
+          exit "$failed"
+
+      - name: Keep what the nodes say
+        if: ${{ !cancelled() && steps.processor.outputs.fits }}
+        env:
+          FAILED: ${{ job.status == 'failure' && 'yes' || '' }}
+        run: plugins/lab/logs said; cp "$LAB"/move-*.said said/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.processor.outputs.fits }}
+        with:
+          name: tried-${{ matrix.what }}-${{ matrix.try }}
+          path: said
+          retention-days: 14
+
+  tried:
+    name: It installs, and clusters move over
+    needs: tries
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tried-*
+          path: tried
+      - run: |
+          held() { grep -l '"holds": true' "$@" 2>/dev/null | wc -l; }
+          new=0 news=0
+          for try in tried/tried-new-*; do
+            [ -d "$try" ] || continue
+            news=$((news + 1))
+            [ "$(held "$try"/{meter,near,quota,spread,guard,off,stock}.json)" != 7 ] || new=$((new + 1))
+          done
+          moves=$(find tried -maxdepth 1 -name 'tried-move-*' | wc -l)
+          moved=$(held tried/tried-move-*/move.json)
+          ones=$(find tried -maxdepth 1 -name 'tried-one-*' | wc -l)
+          one=$(held tried/tried-one-*/readme.json)
+          said="on $new of $news new clusters the five plugins did what they are for, one command turned them all off, and virtax's own release was kept out; $moved of $moves clusters of virtax's own went over to this release, back and over again while their machines ran; and on $one of $ones bare servers the README's commands came to what it says"
+          if [ "$new" -gt 0 ] && [ "$moved" -gt 0 ] && [ "$one" -gt 0 ]; then echo "::notice title=tried::$said"; else echo "::error title=tried::$said"; exit 1; fi
+
+  publish:
+    name: Publish the release
+    needs: [version, tried]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.version.result == 'success' && needs.tried.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      # The release on this repository's page.
+      contents: write
+      # GitHub's word for where the files were built.
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+
+      # Those that this run made. The others are virtax's own files.
+      - name: Tell our files from virtax's
+        run: |
+          LC_ALL=C comm -23 <(LC_ALL=C sort "out/releases/$VERSION/SHA256SUMS") <(LC_ALL=C sort plugins/release/virtax.sums) | tee ours.sha256
+          test -s ours.sha256
+
+      - name: Attest where they were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ours.sha256
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: plugins/release/publish "out/releases/$VERSION"
+
+  # As an operator gets it: the script from the release's page, and servers that
+  # fetch the release from there. One of them as the README has it, unchanged.
+  published:
+    name: Installed from its page, ${{ matrix.what }}, try ${{ matrix.try }}
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [five, one]
+        try: [1, 2, 3, 4]
+    env:
+      LAB: ${{ github.workspace }}/lab
+      FROM: https://github.com/${{ github.repository }}/releases/download
+      ONE: ${{ matrix.what == 'one' && 'yes' || '' }}
+      VERSION: ${{ needs.version.outputs.version }}
+      UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
+    steps:
+      - name: Get what an operator gets
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL "$FROM/releases/$VERSION/install.sh" | VIRTAX_INSTALL_DIR="$PWD/operator/bin" sh
+          operator/bin/vx version
+          echo "MODULES=$PWD/virtax-plugins" >>"$GITHUB_ENV"
+
+      - name: Look at the processor
+        id: processor
+        run: if grep -qw vmx /proc/cpuinfo; then echo "fits=yes" >>"$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.processor.outputs.fits
+        with:
+          persist-credentials: false
+
+      - name: Start the servers, and install the release on five
+        if: steps.processor.outputs.fits
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
+          plugins/lab/up "$RUNNER_TEMP/operator" "$LAB"
+
+      - name: Ask for more than a team may have
+        if: steps.processor.outputs.fits && matrix.what == 'five'
+        run: plugins/lab/quota
+
+      - name: Do what the README says for one server
+        if: steps.processor.outputs.fits && matrix.what == 'one'
+        run: env -u FROM plugins/lab/readme
