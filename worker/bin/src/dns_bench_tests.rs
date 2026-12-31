@@ -49,7 +49,7 @@ impl Cluster for Held {
 
     async fn usage(&self, _usage: virtax_cluster::Usage) {}
 
-    fn directory(&self) -> Directory {
+    fn directory(&self, _previous: &Directory) -> Directory {
         Directory::new(&self.agreed, "worker-0")
     }
 }

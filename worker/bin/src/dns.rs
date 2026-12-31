@@ -81,16 +81,27 @@ pub struct Directory {
 /// from, so that a machine and the outside are told the same.
 #[derive(Clone, Default)]
 struct Zones {
+    /// The zones as the agreed state holds them: a rebuild that finds them
+    /// so, and the rules as they were, keeps the authority already built.
+    rows: Arc<[virtax_cluster::proto::Zone]>,
     held: Vec<virtax_zones::Zone>,
     keyed: bool,
     authority: Arc<Option<virtax_zones::Authority>>,
 }
 
 impl Zones {
-    fn new(state: &virtax_cluster::state::State) -> Self {
-        let held: Vec<virtax_zones::Zone> = state
-            .table::<virtax_cluster::state::Zones>()
-            .in_order()
+    /// The zones of `state`, the same `previous` (its authority shared, not
+    /// built again) when its zones and its rules are as `previous` found
+    /// them.
+    fn after(state: &virtax_cluster::state::State, previous: &Self) -> Self {
+        let table = state.table::<virtax_cluster::state::Zones>();
+        let keyed = virtax_cluster::rules::fifth(state);
+        if keyed == previous.keyed && table.in_order().eq(previous.rows.iter()) {
+            return previous.clone();
+        }
+        let rows: Arc<[virtax_cluster::proto::Zone]> = table.in_order().cloned().collect();
+        let held: Vec<virtax_zones::Zone> = rows
+            .iter()
             .filter_map(|zone| match virtax_zones::Zone::from_proto(zone) {
                 Ok(zone) => Some(zone),
                 Err(error) => {
@@ -99,10 +110,10 @@ impl Zones {
                 }
             })
             .collect();
-        let keyed = virtax_cluster::rules::fifth(state);
         let authority =
             (!held.is_empty()).then(|| virtax_zones::Authority::new(&held, None, keyed));
         Self {
+            rows,
             held,
             keyed,
             authority: Arc::new(authority),
@@ -192,8 +203,14 @@ impl Directory {
     /// scope cannot be read is no part of it. No net asks a name server of
     /// it until it is given the cluster's ([`Directory::with_name_servers`]).
     pub fn new(state: &virtax_cluster::state::State, node: &str) -> Self {
+        Self::after(state, node, &Self::default())
+    }
+
+    /// The same, built after `previous`: the cluster's zones it holds are
+    /// kept, not parsed and built again, when `state`'s are as they were.
+    pub fn after(state: &virtax_cluster::state::State, node: &str, previous: &Self) -> Self {
         let mut directory = Self {
-            zones: Zones::new(state),
+            zones: Zones::after(state, &previous.zones),
             ..Self::default()
         };
         for machine in state.taken_order::<virtax_cluster::state::Machines>() {
@@ -350,6 +367,18 @@ fn respond(
         return elsewhere();
     }
     let asked = whole(query.name().clone());
+    // A transfer of one of the cluster's zones is refused here, as its DNS
+    // listeners refuse it, and never leaves the host.
+    if matches!(query.query_type(), RecordType::AXFR | RecordType::IXFR)
+        && asked.as_ref().is_some_and(|asked| {
+            directory
+                .zones
+                .authority()
+                .is_some_and(|authority| authority.zone(asked).is_some())
+        })
+    {
+        return unasked(&request, ResponseCode::Refused);
+    }
     // A net's name on the machine's own network first; then a name under
     // one of the cluster's zones, as its DNS listeners answer it, but for one
     // a zone not handed to the cluster lacks, which the name servers are
@@ -413,16 +442,13 @@ enum Local<'a> {
 }
 
 /// What one of the cluster's zones says of `asked`, as its DNS listeners
-/// answer it; none when no zone covers it, when it asks for a zone's whole
-/// transfer, or when a zone not handed to the cluster does not have it.
+/// answer it; none when no zone covers it, or when a zone not handed to the
+/// cluster does not have it.
 fn in_a_zone(
     directory: &Directory,
     asked: &LowerName,
     kind: RecordType,
 ) -> Option<virtax_zones::Found> {
-    if matches!(kind, RecordType::AXFR | RecordType::IXFR) {
-        return None;
-    }
     let authority = directory.zones.authority()?;
     let zone = authority.zone(asked)?;
     match virtax_zones::answer(authority, asked, kind) {
@@ -1055,8 +1081,10 @@ fn follow<C: Cluster>(
 ) -> Current {
     let mut changes = cluster.changes();
     changes.borrow_and_update();
-    let made = move || Arc::new(cluster.directory().with_name_servers(&upstream));
-    let (send, current) = watch::channel(made());
+    let made = move |previous: &Directory| {
+        Arc::new(cluster.directory(previous).with_name_servers(&upstream))
+    };
+    let (send, current) = watch::channel(made(&Directory::default()));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1068,7 +1096,8 @@ fn follow<C: Cluster>(
                 }
             }
             changes.borrow_and_update();
-            send.send_replace(made());
+            let next = made(&send.borrow());
+            send.send_replace(next);
         }
     });
     current
@@ -3089,6 +3118,11 @@ sys.stdin.read()
     /// in public DNS), and `handed.test`, which it does. The asker's network
     /// has a net named `db.cluster.test` too.
     fn zoned() -> Directory {
+        Directory::new(&zoned_state(), "worker-0").with_name_servers(&name_servers())
+    }
+
+    /// The state of [`zoned`].
+    fn zoned_state() -> virtax_cluster::state::State {
         use model::Phase::Running;
         let mut state = crate::machines_held::with(
             cluster::State::default(),
@@ -3138,7 +3172,7 @@ sys.stdin.read()
                 .put::<virtax_cluster::state::Zones>(zone)
                 .expect("the zone is held");
         }
-        Directory::new(&state, "worker-0").with_name_servers(&name_servers())
+        state
     }
 
     fn asked_of_zoned(asked: &str, kind: RecordType) -> Reply {
@@ -3149,6 +3183,102 @@ sys.stdin.read()
             &question(asked, kind),
             Transport::Udp,
         )
+    }
+
+    /// A transfer of one of the cluster's zones, whole or in part, is
+    /// refused at the worker, as the cluster's DNS listeners refuse it, and
+    /// never asked of the name servers; one of a zone not the cluster's is
+    /// asked of them as before.
+    #[test]
+    fn a_transfer_of_one_of_the_clusters_zones_is_refused_at_the_worker() {
+        for asked in ["cluster.test", "handed.test", "web.cluster.test"] {
+            for kind in [RecordType::AXFR, RecordType::IXFR] {
+                let Reply::Answer(reply) = asked_of_zoned(asked, kind) else {
+                    panic!("{asked} {kind}: answered at the worker");
+                };
+                let reply = Message::from_vec(&reply).unwrap();
+                assert_eq!(
+                    reply.metadata.response_code,
+                    ResponseCode::Refused,
+                    "{asked} {kind}"
+                );
+                assert_eq!(reply.queries.len(), 1, "the question, as asked");
+            }
+        }
+        assert_eq!(
+            asked_of_zoned("example.com", RecordType::AXFR),
+            forwarded(&name_servers()),
+            "a zone not the cluster's"
+        );
+    }
+
+    /// A rebuild of the directory after a change of anything but the zones
+    /// keeps the zones already built, the same authority, not parsed again;
+    /// a change of a zone builds them anew, and it is answered.
+    #[test]
+    fn a_rebuild_keeps_the_zones_built_while_they_are_as_they_were() {
+        let state = zoned_state();
+        let first = Directory::new(&state, "worker-0");
+        let mut changed = state.clone();
+        crate::machines_held::put(
+            &mut changed,
+            machine(
+                "mch_n",
+                model::Phase::Running,
+                "net_a",
+                "10.64.0.9",
+                &["new"],
+            ),
+        );
+        let second = Directory::after(&changed, "worker-0", &first);
+        assert_ne!(
+            second,
+            Directory::new(&state, "worker-0"),
+            "the machine is new"
+        );
+        assert!(
+            Arc::ptr_eq(&first.zones.authority, &second.zones.authority),
+            "the same authority, kept"
+        );
+        let mut zone = changed
+            .table::<virtax_cluster::state::Zones>()
+            .in_order()
+            .next()
+            .unwrap()
+            .clone();
+        zone.records.push(cluster::DnsRecord {
+            name: "more.cluster.test".to_owned(),
+            kind: cluster::RecordKind::A.into(),
+            values: vec!["198.51.100.30".to_owned()],
+            ttl: 60,
+            ..Default::default()
+        });
+        changed
+            .put::<virtax_cluster::state::Zones>(zone)
+            .expect("the zone is held");
+        let third = Directory::after(&changed, "worker-0", &second);
+        assert!(!Arc::ptr_eq(
+            &second.zones.authority,
+            &third.zones.authority
+        ));
+        let Reply::Answer(reply) = respond(
+            &third.with_name_servers(&name_servers()),
+            Scope::Cluster,
+            ASKER,
+            &question("more.cluster.test", RecordType::A),
+            Transport::Udp,
+        ) else {
+            panic!("answered from the zone");
+        };
+        let reply = Message::from_vec(&reply).unwrap();
+        assert_eq!(
+            reply
+                .answers
+                .iter()
+                .map(|record| record.data.to_string())
+                .collect::<Vec<_>>(),
+            ["198.51.100.30"]
+        );
     }
 
     /// The address of a host of one of the cluster's zones, and the API's
