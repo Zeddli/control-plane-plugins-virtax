@@ -16,6 +16,47 @@ use lockstep_types::{
 use prost::Message;
 use written::{Written, manifest, manifest_with_calls, text};
 
+/// A cluster in which whatever is asked meets a fault of our own.
+struct Faulty;
+
+impl Cluster for Faulty {
+    fn setting(&self, _: &str) -> Option<&str> {
+        panic!("no setting")
+    }
+
+    fn thing(&self, _: Kind, _: &str) -> Option<Vec<u8>> {
+        panic!("no thing")
+    }
+
+    fn things<'a>(
+        &'a self,
+        _: Kind,
+        _: Option<(&'a str, &'a str)>,
+        _: Option<&'a str>,
+    ) -> Box<dyn Iterator<Item = Option<(String, Vec<u8>)>> + 'a> {
+        Box::new(std::iter::from_fn(|| panic!("no things")))
+    }
+
+    fn total(&self, _: &str, _: &str) -> Total {
+        panic!("no total")
+    }
+
+    fn row(&self, _: &[u8]) -> Option<&[u8]> {
+        panic!("no row")
+    }
+
+    fn rows<'a>(
+        &'a self,
+        _: Bound<&'a [u8]>,
+    ) -> Box<dyn Iterator<Item = (&'a [u8], &'a [u8])> + 'a> {
+        panic!("no rows")
+    }
+
+    fn log(&self, _: Level, _: &str) {
+        panic!("no log")
+    }
+}
+
 /// A cluster of a few things, each only the bytes a plugin would be given.
 #[derive(Default)]
 struct Has {
@@ -826,6 +867,38 @@ fn a_plugin_s_lines_are_bounded_and_fit_a_terminal() {
 }
 
 /// The names of the two sides are one list, and each is a function.
+/// The engine calls the host from where a panic would end the whole program:
+/// of every node, since each comes to the same change. It must stop there and
+/// be this node's failure.
+#[test]
+fn a_fault_of_ours_while_a_plugin_asks_stops_the_node_and_not_the_program() {
+    for (call, why) in [
+        (format!("$config_get {DATA} 1 {INTO} 9"), "no setting"),
+        (format!("$get 1 {DATA} 1 {INTO} 9"), "no thing"),
+        (format!("$list 1 {DATA} 0 {INTO} 9"), "no things"),
+        (format!("$total {DATA} 1 {DATA} 1 {INTO} 9"), "no total"),
+        (format!("$kv_get {DATA} 1 {INTO} 9"), "no row"),
+        (format!("$kv_scan {DATA} 0 {INTO} 9"), "no rows"),
+        (format!("$kv_put {DATA} 1 {DATA} 1"), "no row"),
+        (format!("$kv_delete {DATA} 1"), "no row"),
+        (format!("$log 1 {DATA} 1"), "no log"),
+    ] {
+        let mut words = call.split(' ');
+        let does = words.next().expect("a function");
+        let given: String = words.map(|word| format!("(i32.const {word})")).collect();
+        let answers = match does {
+            "$log" => format!("(call {does} {given}) i64.const 0"),
+            _ => format!("(drop (call {does} {given})) i64.const 0"),
+        };
+        let broken = module(&answers, b"k").admit(b"input", &Faulty);
+        let broken = broken.expect_err("our own code failed").to_string();
+        assert!(
+            broken.ends_with(&format!("panicked: {why}")),
+            "{call}: {broken}"
+        );
+    }
+}
+
 #[test]
 fn every_function_there_is_can_be_imported() {
     for (name, params, results) in [

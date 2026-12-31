@@ -40,6 +40,9 @@ pub enum Failure {
 #[error("this node cannot run its plugins: {0}")]
 pub struct Broken(pub String);
 
+/// What a function of the host stops the engine with when it panicked itself.
+impl wasmi::errors::HostError for Broken {}
+
 /// Who failed.
 #[derive(Debug)]
 pub(crate) enum Fault {
@@ -66,6 +69,9 @@ impl wasmi::errors::HostError for Refused {}
 pub(crate) fn told_apart(error: &wasmi::Error) -> Fault {
     if let Some(Refused(failure)) = error.downcast_ref::<Refused>() {
         return Fault::Plugin(*failure);
+    }
+    if let Some(broken) = error.downcast_ref::<Broken>() {
+        return Fault::Node(broken.clone());
     }
     if let Some(trap) = error.as_trap_code() {
         return match trap {
@@ -110,7 +116,8 @@ fn broken(error: &wasmi::Error) -> Broken {
 }
 
 /// Runs `work`, a panic in it being this node's failure: it must not be taken
-/// for an answer, nor end the program.
+/// for an answer, nor end the program. It gets here from no function of the
+/// host: those have [`caught`] around them.
 pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, Broken> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
         let words = panic
@@ -120,4 +127,11 @@ pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, Broken> {
             .unwrap_or_else(|| String::from("a panic without words"));
         Broken(format!("the plugin host panicked: {words}"))
     })
+}
+
+/// Runs `work`, a function of the host that a plugin called, as [`guarded`]
+/// does. No panic gets through the engine that called it: on x86-64 it would
+/// end the program there, on every node at the same change.
+pub(crate) fn caught<T>(work: impl FnOnce() -> Result<T, wasmi::Error>) -> Result<T, wasmi::Error> {
+    guarded(work).unwrap_or_else(|broken| Err(wasmi::Error::host(broken)))
 }

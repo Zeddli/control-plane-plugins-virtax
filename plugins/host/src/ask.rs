@@ -8,7 +8,7 @@ use prost::encoding::{encoded_len_varint, key_len};
 use wasmi::{Caller, Error, Extern, Func, FuncType, Memory, Store, TrapCode, ValType};
 
 use crate::call::{Cluster, Data};
-use crate::failure::{Failure, Refused};
+use crate::failure::{Failure, Refused, caught};
 use crate::limits::{self, price};
 
 /// A function of the host a module may import.
@@ -70,16 +70,23 @@ impl Import {
     }
 
     pub(crate) fn of(self, store: &mut Store<Data<'_>>) -> Extern {
+        macro_rules! calls {
+            ($does:ident($($given:ident),*)) => {
+                Func::wrap(store, |caller: Calls<'_, '_>, $($given: i32),*| {
+                    caught(|| $does(caller, $($given),*))
+                })
+            };
+        }
         match self {
-            Self::ConfigGet => Func::wrap(store, config_get),
-            Self::Get => Func::wrap(store, get),
-            Self::List => Func::wrap(store, list),
-            Self::Total => Func::wrap(store, total),
-            Self::KvGet => Func::wrap(store, kv_get),
-            Self::KvScan => Func::wrap(store, kv_scan),
-            Self::KvPut => Func::wrap(store, kv_put),
-            Self::KvDelete => Func::wrap(store, kv_delete),
-            Self::Log => Func::wrap(store, log),
+            Self::ConfigGet => calls!(config_get(key, key_length, into, room)),
+            Self::Get => calls!(get(kind, id, id_length, into, room)),
+            Self::List => calls!(list(kind, query, query_length, into, room)),
+            Self::Total => calls!(total(key, key_length, value, value_length, into, room)),
+            Self::KvGet => calls!(kv_get(key, key_length, into, room)),
+            Self::KvScan => calls!(kv_scan(query, query_length, into, room)),
+            Self::KvPut => calls!(kv_put(key, key_length, value, value_length)),
+            Self::KvDelete => calls!(kv_delete(key, key_length)),
+            Self::Log => calls!(log(level, text, length)),
         }
         .into()
     }
