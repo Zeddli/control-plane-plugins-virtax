@@ -101,7 +101,12 @@ _clap_complete_{name}() {
     ) || { unset COMPREPLY; return 0; }
     # Each answer, taken from between the separators by parameter expansion alone.
     COMPREPLY=()
-    local separator=$'\013' answer first=""
+    local separator=$'\013' answer first="" bare=false probe
+    # bash 3.2's %q leaves every ~ bare, and bash reads a bare one at a word's start or after = or : as a home.
+    printf -v probe '%q' '~'
+    if [[ $probe == '~' ]]; then
+        bare=true
+    fi
     while [[ -n $said ]]; do
         answer=${said%%"$separator"*}
         if [[ $answer == "$said" ]]; then
@@ -116,13 +121,13 @@ _clap_complete_{name}() {
             first=$answer
         fi
         # Quoted for bash, so that what is put in the line is one word, read back as the value itself, whatever it
-        # holds; a ~ at its start too, which bash 3.2's %q leaves bare.
+        # holds; each ~ too where %q leaves it bare.
         case $answer in
             "$before"*)
                 printf -v answer '%q' "${answer#"$before"}"
-                case $answer in
-                    "~"*) answer="\\$answer" ;;
-                esac
+                if [[ $bare == true ]]; then
+                    answer=${answer//\~/\\~}
+                fi
                 COMPREPLY[${#COMPREPLY[@]}]=$answer
                 ;;
         esac

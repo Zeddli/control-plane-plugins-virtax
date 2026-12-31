@@ -235,7 +235,13 @@ impl Disk for Disks {
     ) -> Result<Response<virtax_control_api::disk::ListAnswer>, Status> {
         Ok(Response::new(virtax_control_api::disk::ListAnswer {
             disks: vec![
-                disk("d-7f3a", "data", 20 << 30, &[("env", "prod")], &["fast"]),
+                disk(
+                    "d-7f3a",
+                    "data",
+                    20 << 30,
+                    &[("env", "prod"), ("team", "h:~root")],
+                    &["fast"],
+                ),
                 disk(
                     "d-91bc",
                     "logs",
@@ -254,6 +260,7 @@ impl Disk for Disks {
                         "k$(touch made-by-substitution)",
                         "j b",
                         "~nobody",
+                        "r=~root",
                         "n\nline",
                         "v\u{b}split",
                     ],
@@ -737,6 +744,9 @@ fn bash_at_a_terminal_completes_the_parts_of_a_word_whole() {
         ("vx disk list --tag j", "j b"),
         // Never a home directory in its place, as bash would read a ~ at the start of a word.
         ("vx disk list --tag ~n", "~nobody"),
+        // Nor after a = or a :, as bash reads a word shaped like an assignment.
+        ("vx disk list --tag r", "r=~root"),
+        ("vx disk list --label team=h", "team=h:~root"),
         ("vx disk list --label team=a", "team=a b;c"),
     ] {
         let mut wanted: Vec<String> = line.split(' ').map(str::to_owned).collect();
