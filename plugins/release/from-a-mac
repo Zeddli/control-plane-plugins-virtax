@@ -1,0 +1,14 @@
+#!/bin/bash
+# Says which run of the workflow `On a Mac` has built and tried this commit's
+# vx and virtax-install there: its number, or nothing when none has yet.
+#
+# usage: GH_TOKEN=... GITHUB_REPOSITORY=... GITHUB_SHA=... plugins/release/from-a-mac
+set -euo pipefail
+
+gh run list --repo "${GITHUB_REPOSITORY:?}" --workflow mac.yml --commit "${GITHUB_SHA:?}" --status success \
+    --json databaseId,event,headSha |
+    python3 -I -c '
+import json, sys
+runs = [run["databaseId"] for run in json.load(sys.stdin)
+        if run["headSha"] == sys.argv[1] and run["event"] in ("push", "workflow_dispatch")]
+print(*runs[:1])' "$GITHUB_SHA"

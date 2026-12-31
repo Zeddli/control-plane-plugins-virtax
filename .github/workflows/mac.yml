@@ -1,0 +1,70 @@
+# vx and the installer for a Mac, built on one, which then does with them what
+# the README has an operator type (plugins/release/client).
+#
+# It is a run of its own because GitHub does not always have a Mac to give. A
+# job that gets none is given up after a quarter of an hour, and its whole run
+# counts as failed. Nothing is wrong with the code then: run it again. The
+# release (release-with-plugins.yml) takes the programs from here, and is not
+# published before this has passed for the same commit.
+#
+# It holds to the rules release.yml begins with: permissions are given per job,
+# it has no secret of its own, no pull request runs it, and every action is
+# pinned by commit.
+name: On a Mac
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lockstep, next]
+
+# What was pushed last is what a release would be made of.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  mac:
+    name: Build vx and the installer, and use them
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      # GitHub's word for where the files were built.
+      id-token: write
+      attestations: write
+    env:
+      VIRTAX_RELEASES_FROM: https://github.com/${{ github.repository }}/releases/download
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup target add wasm32v1-none
+
+      - name: Build
+        run: |
+          version=$(cat plugins/release/version)
+          release/build-cli "$version"
+          mkdir -p built/clients
+          cp "dist/$version"/v* built/clients/
+          ls -l built/clients
+
+      - name: Do with it what the README has an operator type
+        run: plugins/release/client built/clients
+
+      - name: Attest where they were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: built/clients/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-on-a-mac
+          path: built
+          retention-days: 90
+          if-no-files-found: error

@@ -6,7 +6,8 @@
 # plugins/release/version names: whoever may push a tag decides that there is a
 # release. It is built from nothing then, and what is published are the very
 # files that the same run has tried. A push that changes how a release is made,
-# and a run by hand, do all of it but that.
+# and a run by hand, do all of it but that. What a Mac needs comes from mac.yml,
+# which has to have passed for the commit before a tag is put on it.
 #
 # It holds to the rules release.yml begins with: permissions are given per job,
 # it has no secret of its own, no pull request runs it, and every action is
@@ -37,6 +38,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      # Which runs there were.
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -58,6 +61,18 @@ jobs:
             exit 1
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: See that a Mac has built and tried this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(plugins/release/from-a-mac)
+          if [ -z "$run" ]; then
+            echo "::error title=Mac::The workflow 'On a Mac' has not passed for this commit, and nothing is published without what a Mac needs. Run it until it has, and then this one again"
+            exit 1
+          fi
 
       - name: Try the scripts on a release made up for it
         run: plugins/release/test
@@ -143,23 +158,16 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # vx and the installer for the computers people sit at. A try of the release
-  # goes on without them, as GitHub does not always have a Mac to give. What is
-  # published has those for a Mac, as the README has an operator type its
-  # commands there: they are tried on the same Mac that built them, so that
-  # there is no second one to wait for.
+  # vx and the installer for Windows. The release goes on without them, and
+  # says which it has. Those for a Mac are built by mac.yml.
   clients:
-    name: Build vx and the installer on ${{ matrix.system }}
+    name: Build vx and the installer on Windows
     needs: version
-    runs-on: ${{ matrix.system }}
+    runs-on: windows-2025
     timeout-minutes: 90
     continue-on-error: true
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        system: [macos-15, windows-2025]
     defaults:
       run:
         shell: bash
@@ -186,25 +194,9 @@ jobs:
           cp "dist/$VERSION"/v* built/clients/
           ls -l built/clients
 
-      - name: Do with it what the README has an operator type
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add wasm32v1-none
-          plugins/release/client built/clients
-
-      # A Mac that did not come is no fault of this release. One that came, and
-      # on which it does not work, is.
-      - name: Say that it does not work on a Mac
-        if: failure() && runner.os == 'macOS'
-        run: |
-          rm -rf built
-          mkdir built
-          echo "it was not built, or did not do what the README says" >built/broken-on-a-mac
-
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: built-clients-${{ matrix.system }}
+          name: built-clients-windows
           path: built
           retention-days: 7
           if-no-files-found: error
@@ -217,6 +209,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      # What another run of this repository has built.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,22 +222,31 @@ jobs:
           path: built
           merge-multiple: true
 
-      - name: See that it has what a Mac needs
+      - name: Find what was built on a Mac
+        id: mac
         env:
+          GH_TOKEN: ${{ github.token }}
           PUBLISHES: ${{ github.ref_type == 'tag' && 'yes' || '' }}
         run: |
-          if [ -f built/broken-on-a-mac ]; then
-            echo "::error title=Mac::On a Mac $(cat built/broken-on-a-mac): see the job that builds vx there"
+          set -euo pipefail
+          run=$(plugins/release/from-a-mac)
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then
+            echo "::notice title=Mac::vx and virtax-install for a Mac are those that run $run built and tried on one"
+          elif [ -n "$PUBLISHES" ]; then
+            echo "::error title=Mac::The workflow 'On a Mac' has not passed for this commit, and nothing is published without what a Mac needs"
             exit 1
-          elif [ ! -f built/clients/vx-darwin-arm64.tar.gz ]; then
-            if [ -n "$PUBLISHES" ]; then
-              echo "::error title=Mac::GitHub had no Mac to build on, and nothing is published without what a Mac needs. Nothing is wrong with the release: run all jobs again"
-              exit 1
-            fi
-            echo "::warning title=Mac::GitHub had no Mac to build on, so this release is tried without what a Mac needs"
           else
-            echo "::notice title=Mac::On a Mac the README's commands install this release, and say what they would do with a server"
+            echo "::notice title=Mac::The workflow 'On a Mac' has not passed for this commit yet, so this release is tried without what a Mac needs"
           fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.mac.outputs.run
+        with:
+          name: built-on-a-mac
+          path: built
+          run-id: ${{ steps.mac.outputs.run }}
+          github-token: ${{ github.token }}
 
       - name: Make it, and what the lab asks it with
         run: |
@@ -420,10 +423,11 @@ jobs:
           name: release
           path: out
 
-      # Those that this run made. The others are virtax's own files.
+      # Those that this run made. The others are virtax's own files, and those
+      # for a Mac, which mac.yml has attested.
       - name: Tell our files from virtax's
         run: |
-          LC_ALL=C comm -23 <(LC_ALL=C sort "out/releases/$VERSION/SHA256SUMS") <(LC_ALL=C sort plugins/release/virtax.sums) | tee ours.sha256
+          LC_ALL=C comm -23 <(LC_ALL=C sort "out/releases/$VERSION/SHA256SUMS") <(LC_ALL=C sort plugins/release/virtax.sums) | grep -v -- -darwin- | tee ours.sha256
           test -s ours.sha256
 
       - name: Attest where they were built
