@@ -83,8 +83,13 @@ impl Plugin {
             })));
         }
         bounded(bytes)?;
-        let module = Module::new(&engine::engine(), bytes)
-            .map_err(|error| unfit("it is no module this cluster can run", &error))?;
+        // All of it is judged before any of it is translated. The engine does
+        // both at once, one instruction after the other, and so panics at some
+        // that come after a function's end: that they do it finds last.
+        let engine = engine::engine();
+        let no_module = |error| unfit("it is no module this cluster can run", &error);
+        Module::validate(&engine, bytes).map_err(no_module)?;
+        let module = Module::new(&engine, bytes).map_err(no_module)?;
         let imports = imports(&module)?;
         memory(&module)?;
         let manifest = manifest(&module)?;

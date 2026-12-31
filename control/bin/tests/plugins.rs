@@ -240,6 +240,14 @@ async fn what_an_operator_changes_about_a_plugin_holds_for_the_next_machine() {
         .await
         .expect_err("another plugin");
     assert_eq!(wrong.code(), Code::InvalidArgument, "{wrong:?}");
+    // One function, and after its end a loop, which the engine that runs
+    // plugins panics at: the file is no plugin, and the node is not at fault.
+    let damaged =
+        b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x0a\x07\x01\x05\0\x0b\x03\x40\x0b";
+    let wrong = ask!(cluster.plugins(2), upgrade, version(damaged))
+        .await
+        .expect_err("no plugin");
+    assert_eq!(wrong.code(), Code::InvalidArgument, "{wrong:?}");
     ask!(cluster.plugins(2), upgrade, version(QUOTA))
         .await
         .expect("the same version again");

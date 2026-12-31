@@ -47,6 +47,41 @@ fn a_module_past_its_size_is_refused_unread() {
     assert!(refused(&long).contains("a module may have 1048576"));
 }
 
+/// What comes after a function's end is no part of it, however well formed: it
+/// is refused before the engine translates it, which panics at some of it.
+#[test]
+fn code_after_the_end_of_a_function_is_refused() {
+    const END: u8 = 0x0b;
+    let (block, turns, call) = ([0x02, 0x40, END], [0x03, 0x40, END], [0x10, 0]);
+    for after in [
+        &[0x01][..],
+        &[END],
+        &block,
+        &turns,
+        &call,
+        &[call, call].concat(),
+        &[turns, block, turns].concat(),
+    ] {
+        // One function, of the one type, which takes nothing and gives
+        // nothing: it has no local variables, and ends at once.
+        let function = [&[0, END], after].concat();
+        let length = u8::try_from(function.len()).expect("it is short");
+        let module = [
+            &b"\0asm\x01\0\0\0"[..],
+            &[1, 4, 1, 0x60, 0, 0],
+            &[3, 2, 1, 0],
+            &[10, length + 2, 1, length],
+            &function,
+        ]
+        .concat();
+        let why = refused(&module);
+        assert!(
+            why.contains("operators remaining after end of function"),
+            "{after:x?}: {why}"
+        );
+    }
+}
+
 /// Everything WebAssembly has beside its first version and globals that
 /// change is off: each is one more thing two nodes could differ in.
 #[test]
