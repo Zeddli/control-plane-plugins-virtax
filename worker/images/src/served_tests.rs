@@ -599,6 +599,26 @@ fn a_registry_that_answers_too_many_requests_with_no_body_is_busy_not_no_such_im
 }
 
 #[test]
+fn a_guest_service_s_files_from_a_busy_registry_are_said_busy_and_unpacked_when_asked_again() {
+    let (image, digest) = served_busy(vec![Layer::tar(a_tar())], 1, too_many_requests());
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let into = directory.path().join("files");
+    let failed = unpack(&image, &digest, None, &Reach::Operator, &into);
+    assert!(
+        matches!(&failed, Err(UnpackError::Busy { reason, .. }) if reason.contains("429 Too Many Requests")),
+        "{failed:?}"
+    );
+    assert!(
+        failed.is_err_and(|error| error.to_string().starts_with("the registry of ")),
+        "said as busy, not as no such image"
+    );
+    let unpacked = unpack(&image, &digest, None, &Reach::Operator, &into)
+        .expect("the files are unpacked once the registry serves");
+    assert_eq!(unpacked.says.args, ["/hello"]);
+    assert_eq!(std::fs::read(into.join("hello")).expect("its file"), b"hi");
+}
+
+#[test]
 fn a_registry_s_errors_of_its_own_are_busy_by_their_codes_and_status() {
     for (answer, words) in [
         (
