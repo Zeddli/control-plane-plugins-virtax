@@ -5536,10 +5536,19 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 // machine still: that hold is over, and what is asked of the
                 // machine is answered as a paused machine answers until this
                 // worker resumes it, never left waiting.
+                // A vmm of a build before holds nothing still, and refuses the
+                // pause of a paused machine: it had no hold to end.
                 if phase == Phase::Paused
                     && let Err(status) = orders.pause(vmm::PauseRequest { still: false }).await
                 {
-                    tracing::warn!(%id, %status, "the vmm found paused was not told that no hold is under way");
+                    match status.code() {
+                        tonic::Code::FailedPrecondition => {
+                            tracing::debug!(%id, %status, "the vmm found paused holds nothing still: a build before");
+                        }
+                        _ => {
+                            tracing::warn!(%id, %status, "the vmm found paused was not told that no hold is under way");
+                        }
+                    }
                 }
                 crate::waiting::found(&id);
                 self.shared.attach_vmm_telemetry(&socket, orders.clone());
