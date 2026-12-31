@@ -20,7 +20,7 @@
 //! fn admit(change: &Admit, _: &Cluster) -> Verdict {
 //!     for machine in change.machines_that_grew("team") {
 //!         if machine.cpus > 8 {
-//!             return refuse!("{} would have {} processors", machine.name, machine.cpus);
+//!             return refuse!("a machine may have 8 processors, and not {}", machine.cpus);
 //!         }
 //!     }
 //!     Verdict::Allow

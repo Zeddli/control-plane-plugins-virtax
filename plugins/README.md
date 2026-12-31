@@ -334,7 +334,7 @@ What 16 clients see that make machines at once, through three control nodes on t
 
 ## Writing one
 
-This is a whole plugin, 20 KB once it is built:
+This is a whole plugin, 19 KB once it is built:
 
 ```rust
 #![no_std]
@@ -349,7 +349,7 @@ plugin! {
 fn admit(change: &Admit, _: &Cluster) -> Verdict {
     for machine in change.machines_that_grew("team") {
         if machine.cpus > 8 {
-            return refuse!("{} would have {} processors", machine.name, machine.cpus);
+            return refuse!("a machine may have 8 processors, and not {}", machine.cpus);
         }
     }
     Verdict::Allow

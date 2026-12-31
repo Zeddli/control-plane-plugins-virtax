@@ -103,7 +103,7 @@ if [ $# -gt 0 ]; then
 fi
 
 cat >"$lab/shell" <<'SHELL'
-PS1='here \$ '
+PS1='here $ '
 # A machine with these words of `vx machine create`, and a disk for it.
 machine() {
     local disk
