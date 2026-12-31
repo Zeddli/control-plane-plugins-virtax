@@ -111,12 +111,31 @@ enum Starter {
 }
 
 impl Starter {
-    fn text(self) -> &'static str {
-        match self {
-            Starter::SingleNode => EXAMPLE_SINGLE_NODE,
-            Starter::Cluster => EXAMPLE_CLUSTER,
-        }
+    fn text(self) -> String {
+        naming(
+            match self {
+                Starter::SingleNode => EXAMPLE_SINGLE_NODE,
+                Starter::Cluster => EXAMPLE_CLUSTER,
+            },
+            spec::DEFAULT_RELEASE_URL,
+            spec::DEFAULT_RELEASE,
+        )
     }
+}
+
+/// The file to start from, with this release in the place of virtax's own newest one, which it names.
+fn naming(starter: &str, url: &str, version: &str) -> String {
+    starter
+        .replacen(
+            &format!("\nurl = \"{}\"\n", spec::VIRTAX_RELEASES),
+            &format!("\nurl = \"{url}\"\n"),
+            1,
+        )
+        .replacen(
+            "\nversion = \"latest\"\n",
+            &format!("\nversion = \"{version}\"\n"),
+            1,
+        )
 }
 
 /// What the installer asks when it is not told which starter to write.
@@ -147,7 +166,12 @@ Requirements:
 State & Releases:
   - Generated cluster secrets (kek, node-key, default CA, operator api-key) are saved in
     .virtax-state/ next to cluster.toml, readable by you alone (keep out of git).
-  - Prebuilt server and guest bundles default to https://storage.googleapis.com/virtax-releases.";
+  - Prebuilt server and guest bundles default to RELEASES_FROM.";
+
+/// [`ROOT_AFTER_HELP`], which says where this installer takes a release from.
+fn root_after_help() -> String {
+    ROOT_AFTER_HELP.replacen("RELEASES_FROM", spec::DEFAULT_RELEASE_URL, 1)
+}
 
 const UP_AFTER_HELP: &str = "\
 Rollout sequence:
@@ -169,7 +193,7 @@ drained first, added nodes are joined, and removed nodes are drained and left cl
     name = "virtax-install",
     bin_name = "virtax-install",
     about = "Install and configure a Virtax cluster on Linux servers over SSH",
-    after_help = ROOT_AFTER_HELP
+    after_help = root_after_help()
 )]
 struct Flags {
     #[command(subcommand)]

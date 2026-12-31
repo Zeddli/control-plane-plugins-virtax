@@ -1,7 +1,10 @@
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
 use crate::spec::ClusterSpec;
 use crate::up::{
     ANSWERS, Known, LARGEST_SEGMENT, PLUGINS_CHANGED_BY, RAISE_AFTER, REGISTRY_TOKEN_HOSTS,
-    ReleaseManifest, Strict, USAGE_REPORTS, sets_answers, strict_keys, strict_refusals, unknown_to,
+    ReleaseManifest, Strict, USAGE_REPORTS, known_from, sets_answers, strict_keys, strict_refusals,
+    unknown_to,
 };
 
 const EXAMPLE: &str = include_str!("../cluster.example.toml");
@@ -391,4 +394,68 @@ fn who_may_change_plugins_is_said_once_every_node_knows_the_key() {
         strict_refusals(&keys, &on("0.1.29-lockstep.1"), "0.1.29-lockstep.2", &known).is_empty(),
         "a node on a release that knows the key"
     );
+}
+
+/// Serves the manifests of these releases over HTTP while the test runs, and gives where.
+async fn served(releases: &[&str]) -> String {
+    let files: Vec<(String, String)> = releases
+        .iter()
+        .map(|version| {
+            let manifest = serde_json::json!({
+                "version": version,
+                "guest_library": "g",
+                "knows": known_by_0_1_14(),
+            });
+            (
+                format!("GET /releases/{version}/manifest.json "),
+                manifest.to_string(),
+            )
+        })
+        .collect();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let at = listener.local_addr().expect("an address");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = vec![0; 8192];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let asked = String::from_utf8_lossy(&request[..read]);
+            let (status, body) = files
+                .iter()
+                .find(|(line, _)| asked.starts_with(line.as_str()))
+                .map_or(("404 Not Found", ""), |(_, body)| ("200 OK", body.as_str()));
+            let length = body.len();
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    format!("http://{at}")
+}
+
+/// A cluster on virtax's own release goes over to one from elsewhere, which is served where virtax's own is not: what
+/// its nodes know now is read where virtax has it, and a key they know may stay in the file.
+#[tokio::test]
+async fn what_the_nodes_know_is_read_where_virtax_has_it_when_the_new_place_does_not() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let theirs = served(&["0.1.29"]).await;
+    let ours = served(&["0.1.29-lockstep.1", "0.1.29-lockstep.2"]).await;
+    let on = |release: &str| {
+        (
+            "ctl-0".to_owned(),
+            "ubuntu@192.0.2.10".to_owned(),
+            Some(release.to_owned()),
+        )
+    };
+    let running = [on("0.1.29"), on("0.1.29-lockstep.1"), on("0.1.28")];
+    let known = known_from(&[&ours, &theirs], &running, "0.1.29-lockstep.2").await;
+    for release in ["0.1.29", "0.1.29-lockstep.1"] {
+        let manifest = known[release].as_ref().expect("its manifest is read");
+        assert_eq!(manifest.version, release);
+        assert!(manifest.knows(RAISE_AFTER));
+    }
+    let why = known["0.1.28"].as_ref().expect_err("nobody has it");
+    assert!(why.contains(&ours), "it names the place asked for: {why}");
 }

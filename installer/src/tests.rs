@@ -1753,3 +1753,22 @@ fn who_may_change_plugins_is_rendered_into_every_control_node_as_given() {
     assert!(!(with.ingress.iter()).any(|node| names(node.ingress_toml.clone())));
     assert!(!(without.controls.iter()).any(|node| names(node.control_toml.clone())));
 }
+
+/// A release from elsewhere has an installer of its own, and the file a person starts from names that release: nobody
+/// who took this installer to have plugins gets virtax's own newest release in its place, which has none.
+#[test]
+fn the_file_to_start_from_names_the_release_the_installer_was_built_for() {
+    for starter in [crate::Starter::SingleNode, crate::Starter::Cluster] {
+        let own = starter.text();
+        assert_eq!(
+            own,
+            crate::naming(&own, crate::spec::VIRTAX_RELEASES, "latest"),
+            "a build of virtax's own names virtax's newest"
+        );
+        let named = crate::naming(&own, "https://releases.example.com/plugins", "0.1.29-x.1");
+        let spec = ClusterSpec::parse(&named).expect("a valid cluster.toml");
+        assert_eq!(spec.release.url, "https://releases.example.com/plugins");
+        assert_eq!(spec.release.version, "0.1.29-x.1");
+        assert_eq!(own.lines().count(), named.lines().count());
+    }
+}

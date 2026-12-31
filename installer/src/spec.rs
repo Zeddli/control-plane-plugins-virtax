@@ -9,7 +9,25 @@ use virtax_cluster::Overcommit;
 use virtax_cluster::configuration::{MoveConnections, MoveReader, MoveWay, PutAway, Size};
 use virtax_fabric_endpoint::{Block, Endpoint, Judged, Number, Said};
 
-pub const DEFAULT_RELEASE_URL: &str = "https://storage.googleapis.com/virtax-releases";
+/// Where virtax's own releases are.
+pub const VIRTAX_RELEASES: &str = "https://storage.googleapis.com/virtax-releases";
+
+/// Where a release is taken from when the cluster file does not say: where virtax's own are, or where the release is
+/// that this installer was built for, when that is one from elsewhere.
+pub const DEFAULT_RELEASE_URL: &str = match option_env!("VIRTAX_RELEASES_FROM") {
+    Some(from) => from,
+    None => VIRTAX_RELEASES,
+};
+
+/// Which release that is when the cluster file does not say: the newest of virtax's own. One from elsewhere is named,
+/// as the place it is served from may not say which of its releases is the newest.
+pub const DEFAULT_RELEASE: &str = match (
+    option_env!("VIRTAX_RELEASES_FROM"),
+    option_env!("VIRTAX_RELEASE"),
+) {
+    (Some(_), Some(release)) => release,
+    _ => "latest",
+};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +54,7 @@ pub struct ReleaseSpec {
     #[serde(default = "default_release_url")]
     pub url: String,
     /// Release version to install, or `"latest"` to follow `releases/latest`
-    #[serde(default = "latest")]
+    #[serde(default = "default_release")]
     pub version: String,
 }
 
@@ -44,7 +62,7 @@ impl Default for ReleaseSpec {
     fn default() -> Self {
         Self {
             url: default_release_url(),
-            version: latest(),
+            version: default_release(),
         }
     }
 }
@@ -53,8 +71,8 @@ fn default_release_url() -> String {
     DEFAULT_RELEASE_URL.to_owned()
 }
 
-fn latest() -> String {
-    "latest".to_owned()
+fn default_release() -> String {
+    DEFAULT_RELEASE.to_owned()
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

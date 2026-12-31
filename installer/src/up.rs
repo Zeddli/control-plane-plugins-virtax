@@ -845,8 +845,15 @@ pub(crate) fn strict_refusals(
 }
 
 /// The manifests of the releases `running` names other than `version`, each read once from `base_url`, as the
-/// installed release's own is read; one that cannot be read is said so, and taken as knowing nothing.
+/// installed release's own is read, or, where that has none, from where virtax's own releases are: a cluster of
+/// theirs may be going over to a release from elsewhere, which has only its own. One that cannot be read is said so,
+/// and taken as knowing nothing.
 async fn known_of(base_url: &str, running: &[Running], version: &str) -> Known {
+    known_from(&[base_url, crate::spec::VIRTAX_RELEASES], running, version).await
+}
+
+/// [`known_of`], from the first of `bases` that has each.
+pub(crate) async fn known_from(bases: &[&str], running: &[Running], version: &str) -> Known {
     let mut known = Known::new();
     for release in running
         .iter()
@@ -855,9 +862,24 @@ async fn known_of(base_url: &str, running: &[Running], version: &str) -> Known {
         if release == version || known.contains_key(release) {
             continue;
         }
-        let manifest = fetch_manifest(base_url, release)
-            .await
-            .map_err(|error| format!("{error:#}"));
+        let mut manifest = Err(String::from("no release is served anywhere"));
+        for (at, base) in bases.iter().enumerate() {
+            if bases[..at].contains(base) {
+                continue;
+            }
+            let read = fetch_manifest(base, release)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            // What the first of them says is why, when none has it.
+            manifest = match (manifest, read) {
+                (_, Ok(read)) => Ok(read),
+                (Err(_), Err(why)) if at == 0 => Err(why),
+                (first, Err(_)) => first,
+            };
+            if manifest.is_ok() {
+                break;
+            }
+        }
         if let Err(why) = &manifest {
             println!("virtax-install: what release {release} knows cannot be read: {why}");
         }
