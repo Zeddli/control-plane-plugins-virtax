@@ -252,6 +252,19 @@ fn at_the_raise_only_the_rules_change_and_a_machine_still_leaving_counts_after_i
                     })
                     .count() as u64;
                 counted_anew += leaving;
+                // Whether a worker has given more than its whole memory now:
+                // said, as the run finds it, and not required either way.
+                for worker in workers {
+                    let total = state
+                        .table::<virtax_cluster::state::Members>()
+                        .get(&String::from(worker))
+                        .and_then(|member| member.memory_total);
+                    let given = virtax_cluster::apply::memory_given(state, worker);
+                    eprintln!(
+                        "seed {seed}: {worker} has given {given} of a total of {total:?}: over it: {}",
+                        total.is_some_and(|total| given > total)
+                    );
+                }
                 after = Some((whole, given));
             }
         });
@@ -280,4 +293,8 @@ fn at_the_raise_only_the_rules_change_and_a_machine_still_leaving_counts_after_i
         eprintln!("seed {seed}: given {given_before:?} then {given_after:?}");
     }
     eprintln!("machines still leaving at the raise, counted from it on: {counted_anew}");
+    assert!(
+        counted_anew > 0,
+        "the log leaves no machine still running while wanted stopped or hibernated at the raise: the raise test proves nothing"
+    );
 }
