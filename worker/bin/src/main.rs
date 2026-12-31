@@ -1101,6 +1101,10 @@ async fn serve<C: cluster::Cluster>(
             peers
         }
     };
+    // A coming machine shown VMX whose VMX capabilities this host's KVM
+    // refuses is refused before it is held: they are tried on a scratch
+    // processor at each Expect.
+    let peers = peers.vmx(virtax_vmm::vm::arch::vmx_taken);
     let showing = peers.showing();
     let workers = {
         let peers_layer = virtax_program::telemetry::grpc::GrpcServerLayer::new(

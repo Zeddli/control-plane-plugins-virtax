@@ -64,7 +64,7 @@ func files(t *testing.T, layers ...v1.Layer) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	from, found, err := extracted(img, 0, t.TempDir())
+	from, found, err := extracted(img, 0, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestAConversionThatFailsHalfWayLeavesNothingInTheScratchDirectory(t *testin
 		t.Fatal(err)
 	}
 	scratch := t.TempDir()
-	from, _, err := extracted(img, 0, scratch)
+	from, _, err := extracted(img, 0, scratch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
