@@ -115,8 +115,16 @@ _clap_complete_{name}() {
         if [[ -z $first ]]; then
             first=$answer
         fi
+        # Quoted for bash, so that what is put in the line is one word, read back as the value itself, whatever it
+        # holds; a ~ at its start too, which bash 3.2's %q leaves bare.
         case $answer in
-            "$before"*) COMPREPLY[${#COMPREPLY[@]}]=${answer#"$before"} ;;
+            "$before"*)
+                printf -v answer '%q' "${answer#"$before"}"
+                case $answer in
+                    "~"*) answer="\\$answer" ;;
+                esac
+                COMPREPLY[${#COMPREPLY[@]}]=$answer
+                ;;
         esac
     done
     if [[ $_CLAP_COMPLETE_SPACE == false ]]; then
@@ -1062,11 +1070,15 @@ fn offered(thing: Thing, typed: &str, before: &str, after: &str) -> Vec<Completi
         .collect()
 }
 
+/// The words that fit what is typed, each after `before`. One that holds a control character is never offered: a shell
+/// would take a newline in it for the end of the line, the separator between answers for two answers.
 fn plain(words: BTreeSet<String>, typed: &str, before: &str) -> Vec<CompletionCandidate> {
     words
         .into_iter()
         .filter(|word| word.starts_with(typed))
-        .map(|word| CompletionCandidate::new(format!("{before}{word}")))
+        .map(|word| format!("{before}{word}"))
+        .filter(|word| !word.chars().any(char::is_control))
+        .map(CompletionCandidate::new)
         .collect()
 }
 

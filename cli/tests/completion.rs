@@ -243,7 +243,21 @@ impl Disk for Disks {
                     &[("env", "test"), ("team", "core")],
                     &["slow"],
                 ),
-                disk("d-a002", "", 1 << 30, &[], &["x*"]),
+                disk(
+                    "d-a002",
+                    "",
+                    1 << 30,
+                    &[("team", "a b;c")],
+                    &[
+                        "x*",
+                        "q;touch made-by-semicolon",
+                        "k$(touch made-by-substitution)",
+                        "j b",
+                        "~nobody",
+                        "n\nline",
+                        "v\u{b}split",
+                    ],
+                ),
             ],
         }))
     }
@@ -430,6 +444,17 @@ fn names_tags_and_labels_complete_to_those_in_use() {
         offered(Shell::Bash, &api, &["disk", "list", "--label", "env="]),
         ["env=prod", "env=test"]
     );
+}
+
+/// A word that holds a control character is never offered: a newline in it would end the line, the separator between
+/// answers would make it two.
+#[test]
+fn a_word_with_a_control_character_in_it_is_never_offered() {
+    let api = fake(12);
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::Powershell] {
+        assert!(offered(shell, &api, &["disk", "list", "--tag", "n"]).is_empty());
+    }
+    assert!(offered(Shell::Bash, &api, &["disk", "list", "--tag", "v"]).is_empty());
 }
 
 #[test]
@@ -661,7 +686,7 @@ fn bash_at_a_terminal_completes_the_parts_of_a_word_whole() {
             "vx port route p-1 --to m-5e21:eth",
         ),
         // An answer is put in as vx gives it, never taken for a path.
-        ("vx disk list --tag x", "vx disk list --tag x*"),
+        ("vx disk list --tag x", "vx disk list --tag x\\*"),
         // Nothing to offer: nothing put in, and nothing said.
         ("vx completion zz", "vx completion zz"),
     ];
@@ -700,6 +725,37 @@ fn bash_at_a_terminal_completes_the_parts_of_a_word_whole() {
     let shown = typed.shown();
     if shown.contains("unbound variable") {
         wrong.push(format!("the script said what it had not set: {shown:?}"));
+    }
+    // What is completed is one word, whatever it holds, and reaches the command as the value itself: the line is run.
+    let made = ["made-by-semicolon", "made-by-substitution"].map(|file| here.join(file));
+    for file in &made {
+        let _ = std::fs::remove_file(file);
+    }
+    for (line, value) in [
+        ("vx disk list --tag q", "q;touch made-by-semicolon"),
+        ("vx disk list --tag k", "k$(touch made-by-substitution)"),
+        ("vx disk list --tag j", "j b"),
+        // Never a home directory in its place, as bash would read a ~ at the start of a word.
+        ("vx disk list --tag ~n", "~nobody"),
+        ("vx disk list --label team=a", "team=a b;c"),
+    ] {
+        let mut wanted: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        wanted.pop();
+        wanted.push(value.to_owned());
+        let got = typed.tab_and_run(line);
+        if got != wanted {
+            wrong.push(format!(
+                "{line:?} + Tab, run, gave the words {got:?}, not {wanted:?}"
+            ));
+        }
+    }
+    for file in &made {
+        if file.exists() {
+            wrong.push(format!(
+                "a completed word ran a command: {} was made",
+                file.display()
+            ));
+        }
     }
     // vx failing, in a shell that ends at a command that fails: the shell is still there after the Tab.
     let stub = std::env::temp_dir().join("vx-completion-typed-failing");
@@ -900,6 +956,25 @@ mod typed {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Some(self.read_back())
+        }
+
+        /// Types `line` and a Tab, puts a printf of each word before it (Ctrl-A), runs it, and gives the words as the
+        /// command received them.
+        pub fn tab_and_run(&self, line: &str) -> Vec<String> {
+            let from = self.shown().len();
+            self.send(line.as_bytes());
+            self.send(b"\t\x01printf 'ARG<%s>\\n' \r");
+            let marker = self.next_marker();
+            self.send(format!("printf '%s\\n' '{marker}'\r").as_bytes());
+            let shown = self.wait_for(&format!("\n{marker}"));
+            shown
+                .get(from..)
+                .unwrap_or_default()
+                .split('\n')
+                .map(|line| line.trim_end_matches('\r'))
+                .filter_map(|line| line.strip_prefix("ARG<")?.strip_suffix('>'))
+                .map(str::to_owned)
+                .collect()
         }
 
         pub fn tab(&self, line: &str) -> String {
