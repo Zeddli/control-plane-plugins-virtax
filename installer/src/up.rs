@@ -155,6 +155,20 @@ pub(crate) const RESERVED: &str = "common.reserved";
 /// The key a release's control node must know before a control node's own part is given `api_listen`.
 pub(crate) const OWN_API_LISTEN: &str = "own.api_listen";
 
+/// All of these: what the nodes of the release this installer is of know, as its manifest says it, too
+/// (`release/manifest`).
+pub(crate) const KNOWS: &[&str] = &[
+    ANSWERS,
+    LARGEST_SEGMENT,
+    RAISE_AFTER,
+    USAGE_REPORTS,
+    OWN_EVPN,
+    RESERVED,
+    OWN_API_LISTEN,
+    REGISTRY_TOKEN_HOSTS,
+    PLUGINS_CHANGED_BY,
+];
+
 /// A key of the cluster file that a node of an older release refuses: how the
 /// manifest's `knows` names it, what the cluster file sets, and the key as a
 /// person leaves it out.
@@ -247,6 +261,19 @@ pub(crate) fn strict_keys(spec: &ClusterSpec) -> Vec<Strict> {
 impl ReleaseManifest {
     pub(crate) fn knows(&self, key: &str) -> bool {
         self.knows.iter().any(|known| known == key)
+    }
+
+    /// What there is to say of the release this installer is of without its manifest: the keys its nodes know.
+    fn of_this_installer(version: &str) -> Self {
+        Self {
+            version: version.to_owned(),
+            guest_library: String::new(),
+            knows: KNOWS.iter().map(|key| (*key).to_owned()).collect(),
+            host_module_deb: None,
+            glibc: None,
+            architectures: None,
+            applies: None,
+        }
     }
 }
 
@@ -845,21 +872,34 @@ pub(crate) fn strict_refusals(
 }
 
 /// The manifests of the releases `running` names other than `version`, each read once from `base_url`, as the
-/// installed release's own is read, or, where that has none, from where virtax's own releases are: a cluster of
-/// theirs may be going over to a release from elsewhere, which has only its own. One that cannot be read is said so,
-/// and taken as knowing nothing.
+/// installed release's own is read, or, where that has none, from where virtax's own releases are and from where this
+/// installer's is: a cluster may be going over from theirs to a release from elsewhere, or back, and each place has
+/// only its own. One that cannot be read is said so, and taken as knowing nothing.
 async fn known_of(base_url: &str, running: &[Running], version: &str) -> Known {
-    known_from(&[base_url, crate::spec::VIRTAX_RELEASES], running, version).await
+    use crate::spec::{DEFAULT_RELEASE, DEFAULT_RELEASE_URL, VIRTAX_RELEASES};
+    let bases = [base_url, VIRTAX_RELEASES, DEFAULT_RELEASE_URL];
+    known_from(&bases, DEFAULT_RELEASE, running, version).await
 }
 
-/// [`known_of`], from the first of `bases` that has each.
-pub(crate) async fn known_from(bases: &[&str], running: &[Running], version: &str) -> Known {
+/// [`known_of`], from the first of `bases` that has each. The release `own`, which this installer is of, is not looked
+/// for: a cluster has to find the way back from it wherever its files are.
+pub(crate) async fn known_from(
+    bases: &[&str],
+    own: &str,
+    running: &[Running],
+    version: &str,
+) -> Known {
     let mut known = Known::new();
     for release in running
         .iter()
         .filter_map(|(_, _, release)| release.as_deref())
     {
         if release == version || known.contains_key(release) {
+            continue;
+        }
+        if release == own {
+            let manifest = ReleaseManifest::of_this_installer(release);
+            known.insert(release.to_owned(), Ok(manifest));
             continue;
         }
         let mut manifest = Err(String::from("no release is served anywhere"));

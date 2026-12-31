@@ -2,7 +2,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::spec::ClusterSpec;
 use crate::up::{
-    ANSWERS, Known, LARGEST_SEGMENT, PLUGINS_CHANGED_BY, RAISE_AFTER, REGISTRY_TOKEN_HOSTS,
+    ANSWERS, KNOWS, Known, LARGEST_SEGMENT, PLUGINS_CHANGED_BY, RAISE_AFTER, REGISTRY_TOKEN_HOSTS,
     ReleaseManifest, Strict, USAGE_REPORTS, known_from, sets_answers, strict_keys, strict_refusals,
     unknown_to,
 };
@@ -193,6 +193,11 @@ fn the_release_build_says_its_nodes_know_answers() {
     assert!(build.contains(
         r#""knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen", "common.registry_token_hosts", "common.plugins_changed_by"]"#
     ));
+    let own: Vec<String> = KNOWS.iter().map(|key| format!("{key:?}")).collect();
+    assert!(
+        build.contains(&format!("\"knows\": [{}]", own.join(", "))),
+        "what the installer knows of the release it is of is what the release says"
+    );
 }
 
 #[test]
@@ -450,7 +455,8 @@ async fn what_the_nodes_know_is_read_where_virtax_has_it_when_the_new_place_does
         )
     };
     let running = [on("0.1.29"), on("0.1.29-lockstep.1"), on("0.1.28")];
-    let known = known_from(&[&ours, &theirs], &running, "0.1.29-lockstep.2").await;
+    let own = "0.1.29-lockstep.2";
+    let known = known_from(&[&ours, &theirs], own, &running, own).await;
     for release in ["0.1.29", "0.1.29-lockstep.1"] {
         let manifest = known[release].as_ref().expect("its manifest is read");
         assert_eq!(manifest.version, release);
@@ -458,4 +464,39 @@ async fn what_the_nodes_know_is_read_where_virtax_has_it_when_the_new_place_does
     }
     let why = known["0.1.28"].as_ref().expect_err("nobody has it");
     assert!(why.contains(&ours), "it names the place asked for: {why}");
+}
+
+/// Within its time a cluster goes back to virtax's own release, with what it was given to stay in the file: virtax's
+/// place says nothing of the release it leaves, and the installer of that release needs nobody to.
+#[tokio::test]
+async fn the_installer_of_a_release_knows_what_it_knows_when_a_cluster_leaves_it() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let theirs = served(&["0.1.29"]).await;
+    let own = "0.1.29-lockstep.2";
+    let running = |release: &str| {
+        [(
+            "ctl-0".to_owned(),
+            "ubuntu@203.0.113.5".to_owned(),
+            Some(release.to_owned()),
+        )]
+    };
+    let spec = ClusterSpec::parse(&with_raise_after()).expect("the cluster file");
+    let keys = strict_keys(&spec);
+    assert_eq!(keys.len(), 1, "raise_after is in the file");
+
+    let known = known_from(&[&theirs], own, &running(own), "0.1.29").await;
+    assert_eq!(known[own].as_ref().expect("it is known").version, own);
+    assert!(strict_refusals(&keys, &running(own), "0.1.29", &known).is_empty());
+
+    // Of another one from elsewhere it has to be told.
+    let before = "0.1.29-lockstep.1";
+    let known = known_from(&[&theirs], own, &running(before), "0.1.29").await;
+    assert!(known[before].is_err());
+    assert_eq!(
+        strict_refusals(&keys, &running(before), "0.1.29", &known).len(),
+        1
+    );
+    let ours = served(&[before]).await;
+    let known = known_from(&[&theirs, &ours], own, &running(before), "0.1.29").await;
+    assert!(strict_refusals(&keys, &running(before), "0.1.29", &known).is_empty());
 }

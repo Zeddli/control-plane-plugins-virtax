@@ -84,9 +84,21 @@ To have them sooner, set `raise_after = 0` and run `virtax-install up` again.
 
 ## Going back
 
-**Before that moment** virtax's own release takes the cluster over again, in the same way: virtax's own `virtax-install`, and in `cluster.toml` its `[release]` part as it was. Take `plugins_changed_by` out of the file first, as virtax's own does not know it.
+**Before that moment** virtax's own release takes the cluster over again, in the same way. Put it in `cluster.toml`, take `plugins_changed_by` out, which virtax's own does not know, and leave the rest as it is:
 
-**After it there is no way back.** The cluster's log may then hold what only this build can apply. virtax's own installer refuses, and a node that is given virtax's own program by hand refuses to start and leaves its state as it was. What remains is to go on to later releases of this one, or to move the machines to another cluster.
+```toml
+[release]
+url = "https://storage.googleapis.com/virtax-releases"
+version = "0.1.29"
+```
+
+```bash
+virtax-install up cluster.toml
+```
+
+This has to be the `virtax-install` of this release, which you have from the way over. virtax's own cannot find out what this release knows, and refuses a file that has `raise_after` or some other keys in it.
+
+**After it there is no way back.** The cluster's log may then hold what only this build can apply. `virtax-install` refuses, virtax's own too, and a node that is given virtax's own program by hand refuses to start and leaves its state as it was. What remains is to go on to later releases of this one, or to move the machines to another cluster.
 
 A plugin itself can be turned off or removed at any time.
 
