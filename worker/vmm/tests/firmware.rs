@@ -514,7 +514,10 @@ async fn an_efi_machine_running_a_guest_of_its_own_carries_it_on() {
     println!("\nvirtax-try: the machine's own guest counts, at {reached}");
 
     // Six carries, so that some of the saves catch a processor inside the
-    // machine's own guest, and some between its runs.
+    // machine's own guest, and some between its runs: at least one must have
+    // held its nested state, so that the path is proven, not only the flag
+    // (which stays once set, and on AMD is set by SVM on alone).
+    let mut with_nested = 0;
     for carry in [
         "a wake",
         "a move",
@@ -542,6 +545,9 @@ async fn an_efi_machine_running_a_guest_of_its_own_carries_it_on() {
             state.hypervisor_seen,
             "the machine was seen with its hypervisor"
         );
+        if held.iter().any(|bytes| *bytes > 0) {
+            with_nested += 1;
+        }
         tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
         let (again, out) = Console::open();
         console = again;
@@ -559,5 +565,10 @@ async fn an_efi_machine_running_a_guest_of_its_own_carries_it_on() {
         let after = counted(&mut console, reached, ANSWER).await;
         println!("\nvirtax-try: carried on as {carry}: the guest counts on, at {after}");
     }
+    println!("\nvirtax-try: {with_nested} of the six saves held a processor's nested state");
+    assert!(
+        with_nested > 0,
+        "no save held a processor's nested state: only the flag was carried"
+    );
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
 }

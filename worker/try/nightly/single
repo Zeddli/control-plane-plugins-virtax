@@ -19,8 +19,9 @@ Debian image, its guest on its own KVM, saved while that guest runs and carried 
 on kvm_intel nested, a check: the host fetches the image and the firmware from their own addresses itself, as its
 user, into a directory it removes; only the test runs as root. The firmware is checked by its sha256 and the image
 against Debian's SHA512SUMS beside it, over https: one that does not match fails the check, and nothing is booted
-from it. Where github.com or cloud.debian.org cannot be reached from the host, the step is skipped and says so: a
-night does not fail for that. Its binary is built here (--test firmware), or NIGHTLY_VMM_FIRMWARE_TEST names one.
+from it. A fetch that fails (github.com's or cloud.debian.org's, hosts not ours) skips the step, saying the address
+and curl's status: a night does not fail for that. The step works in a directory of the run's own, and removes one
+a killed run left. Its binary is built here (--test firmware), or NIGHTLY_VMM_FIRMWARE_TEST names one.
 
 Figures (judged night to night): up_seconds, cold_boot_ms (create to running), stop_start_ms, wake_ms (a running
 machine hibernated and woken), plug_after_create_ms, plug_disk_mounted_seconds; and the network's:
@@ -170,8 +171,11 @@ def nested(stage, file, host):
     stage.check("the vmm's firmware test is built for the host", test is not None)
     if test is None:
         return
-    work = "/var/tmp/virtax-nested"
-    status, said = aws.host_command(file, host, f"test ! -e {work} && mkdir -p {work}", 60)
+    # A directory of the run's own; one a run killed past its trap left (the budget's kill) is removed first.
+    work = "/var/tmp/virtax-nested-" + "".join(c for c in str(stage.run) if c.isalnum() or c in "-_")
+    status, said = aws.host_command(
+        file, host, f"for stale in /var/tmp/virtax-nested*; do [ -e \"$stale\" ] && {{ rm -rf \"$stale\" 2>/dev/null || "
+                    f"sudo -n rm -rf \"$stale\"; }}; done; mkdir -p {work}", 60)
     copied = status == 0 and aws.copy_to_host(file, host, test, f"{work}/firmware")
     stage.check("the firmware test is on the host", copied, "" if copied else said.strip()[:300])
     if not copied:
@@ -182,11 +186,12 @@ def nested(stage, file, host):
     digest = said_in("worker/vmm/try/firmware-on-worker", "firmware_sha256")
     sums = image.rsplit("/", 1)[0] + "/SHA512SUMS"
     named = image.rsplit("/", 1)[1]
-    # Exit 3: a source cannot be reached (the step is skipped); exit 4: what was fetched does not match its sum.
+    # Exit 3: a fetch failed, from a host not ours (the step is skipped, saying so); exit 4: what was fetched does not
+    # match its sum (a failure).
     status, said = aws.host_command(file, host, f"""set -u
 trap 'rm -rf {work} 2>/dev/null || sudo -n rm -rf {work}' EXIT
 for kvm in kvm_intel kvm_amd; do if [ -e /sys/module/$kvm ]; then echo "kvm nested: $kvm $(cat /sys/module/$kvm/parameters/nested)"; fi; done
-fetch() {{ curl -fsSL --proto =https --retry 3 -o "$1" "$2" || {{ echo "cannot be reached: $2"; exit 3; }}; }}
+fetch() {{ curl -fsSL --proto =https --retry 3 -o "$1" "$2"; got=$?; [ $got -eq 0 ] || {{ echo "fetch failed: $2, curl $got"; exit 3; }}; }}
 fetch {work}/CLOUDHV.fd {shlex.quote(url)}
 echo "{digest}  {work}/CLOUDHV.fd" | sha256sum --check --quiet || {{ echo "mismatch: the firmware is not the one its sha256 names"; exit 4; }}
 fetch {work}/SHA512SUMS {shlex.quote(sums)}
@@ -197,10 +202,10 @@ echo "$sum  {work}/disk.raw" | sha512sum --check --quiet || {{ echo "mismatch: t
 cd {work} && chmod +x firmware || exit 1
 sudo -n env VIRTAX_LOG=warn VIRTAX_TRY_FIRMWARE={work}/CLOUDHV.fd VIRTAX_TRY_DISK={work}/disk.raw ./firmware --ignored --exact {NESTED_TEST} --nocapture""", max(60, min(1200, stage.left())))
     for line in said.splitlines():
-        if line.startswith(("virtax-try", "kvm nested", "test ", "thread ", "cannot be reached", "mismatch")) or "panicked" in line:
+        if line.startswith(("virtax-try", "kvm nested", "test ", "thread ", "fetch failed", "mismatch")) or "panicked" in line:
             stage.say(f"| {line}")
     if status == 3:
-        why = next((line for line in said.splitlines() if line.startswith("cannot be reached")), "a source cannot be reached")
+        why = next((line for line in said.splitlines() if line.startswith("fetch failed")), "a fetch failed")
         stage.check("skipped: a machine running a guest of its own, as the host cannot fetch what it boots", True, why)
         stage.notes.append(f"The nested step was skipped: {why}.")
         return
