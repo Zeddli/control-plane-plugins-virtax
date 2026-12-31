@@ -26,6 +26,9 @@ use crate::words::{self, Inner, Services};
 pub const EXEC_FAILED: u8 = 125;
 pub const INTERRUPTED: u8 = 130;
 const CHUNK: usize = 64 * 1024;
+/// How long a listener that could not take a connection waits before it tries again, as the ingress node's and
+/// init's do.
+const TAKE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub fn lost() -> Failure {
     Failure::unavailable("the connection to the machine was lost")
@@ -691,10 +694,18 @@ impl Tunnel {
                 self.port, self.machine
             ),
         );
+        // A connection that cannot be taken, as when vx may open no more files, stays in the listener's queue, so
+        // that taking it again at once fails again at once: the listener waits a moment first, and says so once
+        // until one is taken. Ctrl-C is heard while it waits.
+        let mut again_at: Option<tokio::time::Instant> = None;
+        let mut said = false;
         loop {
+            let waiting = again_at.is_some();
             tokio::select! {
-                accepted = listener.accept() => match accepted {
+                () = tokio::time::sleep_until(again_at.unwrap_or_else(tokio::time::Instant::now)), if waiting => again_at = None,
+                accepted = listener.accept(), if !waiting => match accepted {
                     Ok((connection, _)) => {
+                        said = false;
                         let (client, machine, port) = (client.clone(), self.machine.clone(), self.port);
                         tokio::spawn(async move {
                             if let Err(failure) = carry(client, machine, port, connection).await {
@@ -702,7 +713,13 @@ impl Tunnel {
                             }
                         });
                     }
-                    Err(error) => out.status(Status::Warning, &format!("a connection could not be taken: {error}")),
+                    Err(error) => {
+                        if !said {
+                            out.status(Status::Warning, &format!("a connection could not be taken: {error}"));
+                            said = true;
+                        }
+                        again_at = Some(tokio::time::Instant::now() + TAKE_AGAIN_AFTER);
+                    }
                 },
                 _ = interrupt.recv() => return Ok(INTERRUPTED),
             }
