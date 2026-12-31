@@ -2319,7 +2319,10 @@ async fn hear<C: Cluster>(
                         });
                         cluster.register(Change::Pushed { layer, through });
                     }
-                    Some(change) => {
+                    Some(mut change) => {
+                        // A give-back's places this worker holds for the
+                        // layer, when it holds fewer than told.
+                        let mut passed_on: Option<Vec<(PoolVolumeName, u64)>> = None;
                         match &change {
                             Change::Whole {
                                 layer: AnyLayer::Memory(whole),
@@ -2366,12 +2369,36 @@ async fn hear<C: Cluster>(
                                     });
                                 if !not.is_empty() {
                                     tracing::info!(%layer, segments = ?not, "a give-back of places this worker's view does not hold for the layer: they are not deleted");
+                                    // Passed on only where the agreed state
+                                    // holds it by this worker for the layer,
+                                    // as a view behind it may lack: a
+                                    // give-back of a place no one holds
+                                    // changes nothing now, and applied after
+                                    // a grant of that place to the layer it
+                                    // would free it under what is written
+                                    // there.
+                                    let agreed: BTreeSet<(PoolVolumeName, u64)> =
+                                        cluster.held_here(layer).into_iter().collect();
+                                    let (held, unheld): (Vec<_>, Vec<_>) =
+                                        not.into_iter().partition(|place| agreed.contains(place));
+                                    if !unheld.is_empty() {
+                                        tracing::info!(%layer, segments = ?unheld, "a give-back of places neither this worker's view nor the agreed state holds for the layer: they are not passed on");
+                                    }
+                                    passed_on = Some(freeing.iter().cloned().chain(held).collect());
                                 }
                                 heard.given_back_told(&freeing);
                             }
                             _ => {}
                         }
-                        register_unless_known(cluster, heard, change);
+                        if let (Some(only), Change::GivenBack { segments, .. }) =
+                            (passed_on, &mut change)
+                        {
+                            *segments = only;
+                        }
+                        let nothing = matches!(&change, Change::GivenBack { segments, .. } if segments.is_empty());
+                        if !nothing {
+                            register_unless_known(cluster, heard, change);
+                        }
                     }
                     None => tracing::warn!("the storage server told something unreadable"),
                 },

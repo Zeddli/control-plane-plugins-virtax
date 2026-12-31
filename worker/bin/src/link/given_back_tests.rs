@@ -258,3 +258,71 @@ fn a_layer_said_to_hold_nothing_is_reported_while_a_chain_still_names_it() {
         "no chain names it: it is not said again"
     );
 }
+
+/// A give-back the storage server tells of a place that neither this
+/// worker's view nor the agreed state holds by it for the layer changes
+/// nothing in the record, and is not passed on: applied after a grant of
+/// that place to the layer, it would free the place under what the
+/// storage server writes there. What it holds is passed on as told.
+#[tokio::test]
+async fn a_give_back_of_a_place_no_one_holds_for_the_layer_is_not_passed_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let heard = std::sync::Arc::new(Hearing::default());
+    let cluster = crate::cluster::Local::open(
+        "worker-0".into(),
+        directory.path().join("record.json"),
+        || crate::state::State::new(64 << 20, Vec::new()),
+    )
+    .unwrap();
+    let place = |at: u64| wire::Segment {
+        on: String::from("bucket-a"),
+        at,
+        ..Default::default()
+    };
+    let given = |at: &[u64]| {
+        wire::talk_answer::Said::Told(wire::Told {
+            told: Some(wire::told::Told::GivenBack(wire::TellGivenBack {
+                disk: String::from("v-0"),
+                segments: at.iter().map(|at| place(*at)).collect(),
+                layer: None,
+            })),
+        })
+    };
+    cluster
+        .change(|state| {
+            state.layers.insert(
+                crate::names::LayerName::from("v-0"),
+                crate::state::Layer {
+                    is: crate::state::LayerIs::Live { pushed: 0 },
+                    segments: vec![crate::state::Placed {
+                        on: PoolVolumeName::from("bucket-a"),
+                        at: 64 << 20,
+                        by: NodeName::from("worker-0"),
+                    }],
+                },
+            );
+        })
+        .unwrap();
+    let given_backs = |cluster: &crate::cluster::Local| -> Vec<Vec<(PoolVolumeName, u64)>> {
+        cluster
+            .registered()
+            .into_iter()
+            .filter_map(|change| match change {
+                Change::GivenBack { segments, .. } => Some(segments),
+                _ => None,
+            })
+            .collect()
+    };
+    hear(&cluster, &heard, given(&[128 << 20])).await;
+    assert_eq!(
+        given_backs(&cluster),
+        Vec::<Vec<(PoolVolumeName, u64)>>::new(),
+        "a give-back of a place no one holds is not passed on"
+    );
+    hear(&cluster, &heard, given(&[64 << 20, 128 << 20])).await;
+    assert_eq!(
+        given_backs(&cluster),
+        vec![vec![(PoolVolumeName::from("bucket-a"), 64 << 20)]],
+        "of a give-back, the place this worker holds for the layer is passed on, alone"
+    );
+}
