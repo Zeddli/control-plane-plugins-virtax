@@ -177,6 +177,7 @@ The claim is one sentence: the same log gives the same state on every node, what
 | These tests would notice | What keeps nodes the same is taken away, one thing at a time, and each time they fail | [`plugins_planted.rs`](../cluster/tests/plugins_planted.rs) |
 | A node that cannot run a plugin does not guess | It stops and says so, the others go on, and it catches up | the same |
 | A module cannot harm a node | Wrong modules are refused, and what misbehaves is stopped in the same way every time | [`host/tests`](host/tests) |
+| Not even one that nobody thought of | Programs put together at random, and such programs with bytes changed: each is refused, or comes to the same every time and leaves the node alone. 800 are tried at every run, and 200,000 were tried once | [`random.rs`](host/tests/random.rs) |
 | A limit holds however many ask at once | 100 creates through three control nodes for a team that may have 10 machines, 20 times: 10 machines each time | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
 | An install is on every node or on none | The leader is killed in the middle of 50 installs, each time at another moment | [`plugins_crash.rs`](../control/bin/tests/plugins_crash.rs) |
 | A node that knows nothing of plugins stays out | It is refused as it joins, and told why | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
