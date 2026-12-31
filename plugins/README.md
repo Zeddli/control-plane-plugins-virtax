@@ -183,6 +183,18 @@ cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_
 cargo test -p virtax-control --test plugins --test plugins_crash
 ```
 
+### virtax's own tests
+
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,162 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+
+Some of virtax's tests of the worker do not pass every time. Two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they are here:
+
+- One cannot pass alone in 0.1.25: it failed 90 times of 90. virtax has repaired it since, and with that repair, which this copy has, it failed in none of 30.
+- Now and then the tests never end. After two hours 2 of 8 jobs with 0.1.25 were still at it, and 3 of 8 with this copy.
+- One more had failed once in this copy. It failed in none of these 33 rounds of all the tests.
+
+So `check.yml` tries what failed or never ended once more, alone. If it passes then, the run counts as passed, and its page names the test.
+
 ### On real machines
 
 [`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. Eleven such runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630006), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502166), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770152446), [6](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770847338), [7](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52774583067), [8](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52776566194), [9](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52781179157), [10](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52785492727), [11](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424850)) made 39 clusters:
