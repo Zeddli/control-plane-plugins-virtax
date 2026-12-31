@@ -766,13 +766,36 @@ addresses = ["172.31.7.230"]
     let own = single_node_own_ports(&spec, host);
     assert_eq!(
         own,
-        [(80, "tcp", "hosts"), (443, "tcp", "hosts")],
+        [(80, "tcp", "always"), (443, "tcp", "always")],
         "the single node's ingress takes 80 and 443 of the address whatever the ranges; 53 only with DNS there"
     );
     let sockets = "LISTEN 0      511          0.0.0.0:443        0.0.0.0:* users:((\"caddy\",pid=812,fd=6))\n---\n";
     assert_eq!(
         taken_own_ports(&listening(sockets), &own, host),
         ["caddy on 0.0.0.0:443/tcp"]
+    );
+    assert_eq!(
+        crate::one_host::own_ports_refused(&listening(sockets), &own, host).as_deref(),
+        Some(
+            "a single node's ingress node always takes 80/tcp and 443/tcp of the host's address, where the host itself listens: caddy on 0.0.0.0:443/tcp; stop that program listening there, or give it another port"
+        ),
+        "nothing of the file gives 80 and 443, so nothing is to be left out"
+    );
+    let with_dns = file.replace(
+        "addresses = [\"172.31.7.230\"]",
+        "addresses = [\"172.31.7.230\"]\ndns = { address = \"172.31.7.230\", name = \"ns1.cluster.internal\" }",
+    );
+    let own = single_node_own_ports(&ClusterSpec::parse(&with_dns).expect("with DNS"), host);
+    let both = "LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:((\"caddy\",pid=812,fd=6))\nLISTEN 0 32 172.31.7.230:53 0.0.0.0:* users:((\"dnsmasq\",pid=901,fd=5))\n---\n";
+    assert_eq!(
+        crate::one_host::own_ports_refused(&listening(both), &own, host).as_deref(),
+        Some(
+            "a single node's ingress node always takes 80/tcp and 443/tcp of the host's address, where the host itself listens: caddy on 0.0.0.0:443/tcp; stop that program listening there, or give it another port; and the ingress node is to take 53/tcp (DNS), 53/udp (DNS) of the host's address, where the host itself listens: dnsmasq on 172.31.7.230:53/tcp; stop that program listening there, or leave out what gives the ingress node the port"
+        )
+    );
+    assert_eq!(
+        crate::one_host::own_ports_refused(&listening("---\n"), &own, host),
+        None
     );
     assert_eq!(
         ingress_own_ports(&spec, host),
@@ -795,7 +818,7 @@ fn a_single_node_s_console_on_443_is_refused_with_no_range_for_hosts() {
     )
     .expect("443 is the ingress node's on a single node whether the file serves hosts or not");
     assert!(
-        refused.starts_with("the console would listen at 172.31.7.230:443, on port 443 of the host's address, which the ingress node takes for itself (443/tcp, hosts)"),
+        refused.starts_with("the console would listen at 172.31.7.230:443, on port 443 of the host's address, which a single node's ingress node always takes (443/tcp): what arrives there is handed to the ingress node, so the console would never be reached there; give console_listen another port, or 127.0.0.1"),
         "{refused}"
     );
     assert!(

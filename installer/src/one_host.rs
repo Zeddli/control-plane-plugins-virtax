@@ -210,6 +210,46 @@ pub(crate) fn taken_ports(
         .collect()
 }
 
+/// What a single node's ingress node takes whatever the file says: 80 and 443, as [`single_node_own_ports`] labels them.
+const ALWAYS: &str = "always";
+
+/// Why the host's own `sockets` keep a single node's ingress node from what it takes for itself, `own`, of the host's
+/// address `host`, in words: what it always takes, with what a person can do about the program on it, and what a range
+/// or the DNS listener gives it, which can be left out of the file. Nothing when nothing listens there.
+pub(crate) fn own_ports_refused(
+    sockets: &[(String, u16, &'static str, String)],
+    own: &[(u16, &'static str, &'static str)],
+    host: Ipv4Addr,
+) -> Option<String> {
+    let (always, given): (Vec<_>, Vec<_>) = own.iter().partition(|(_, _, what)| *what == ALWAYS);
+    let mut said = Vec::new();
+    let taken = taken_own_ports(sockets, &always, host);
+    if !taken.is_empty() {
+        said.push(format!(
+            "a single node's ingress node always takes {} of the host's address, where the host itself listens: {}; stop that program listening there, or give it another port",
+            always
+                .iter()
+                .map(|(port, protocol, _)| format!("{port}/{protocol}"))
+                .collect::<Vec<_>>()
+                .join(" and "),
+            taken.join(", ")
+        ));
+    }
+    let taken = taken_own_ports(sockets, &given, host);
+    if !taken.is_empty() {
+        said.push(format!(
+            "the ingress node is to take {} of the host's address, where the host itself listens: {}; stop that program listening there, or leave out what gives the ingress node the port",
+            given
+                .iter()
+                .map(|(port, protocol, what)| format!("{port}/{protocol} ({what})"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            taken.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join("; and "))
+}
+
 /// What a single node's host must not listen on at its own address, beside the spans: what its ingress node takes
 /// for itself there. 80 and 443 whatever the ranges say, as the single node's own set-up hands them across and refuses
 /// a listener of the host's own on them; 53 (TCP and UDP) when the file gives the ingress node the address to answer
@@ -218,7 +258,7 @@ pub(crate) fn single_node_own_ports(
     spec: &ClusterSpec,
     host: Ipv4Addr,
 ) -> Vec<(u16, &'static str, &'static str)> {
-    let mut own = vec![(80, "tcp", "hosts"), (443, "tcp", "hosts")];
+    let mut own = vec![(80, "tcp", ALWAYS), (443, "tcp", ALWAYS)];
     own.extend(
         ingress_own_ports(spec, host)
             .into_iter()
@@ -286,8 +326,14 @@ pub(crate) fn listens_where_the_ingress_takes(
         let (port, protocol, whose) = own
             .iter()
             .find(|(port, protocol, _)| here && *port == at.port() && *protocol == "tcp")?;
+        let takes = match *whose {
+            ALWAYS => format!("which a single node's ingress node always takes ({port}/{protocol}):"),
+            whose => format!(
+                "which the ingress node takes for itself ({port}/{protocol}, {whose}): on a single node"
+            ),
+        };
         Some(format!(
-            "{what} would listen at {at}, on port {port} of the host's address, which the ingress node takes for itself ({port}/{protocol}, {whose}): on a single node what arrives there is handed to the ingress node, so {what} would never be reached there; give {key} another port, or 127.0.0.1"
+            "{what} would listen at {at}, on port {port} of the host's address, {takes} what arrives there is handed to the ingress node, so {what} would never be reached there; give {key} another port, or 127.0.0.1"
         ))
     })
 }
@@ -863,16 +909,8 @@ pub(crate) async fn look(
         .with_context(|| format!("failed to read what the host at {ssh} listens on"))?;
     let sockets = listening(&said_sockets.stdout);
     let own = single_node_own_ports(spec, host);
-    let taken = taken_own_ports(&sockets, &own, host);
-    if !taken.is_empty() {
-        bail!(
-            "the ingress node is to take {} of the host's address, where the host itself listens: {}; stop that program listening there, or leave out what gives the ingress node the port",
-            own.iter()
-                .map(|(port, protocol, what)| format!("{port}/{protocol} ({what})"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            taken.join(", ")
-        );
+    if let Some(refused) = own_ports_refused(&sockets, &own, host) {
+        bail!("{refused}");
     }
     let taken = taken_ports(&sockets, &spans, host);
     if !taken.is_empty() {
