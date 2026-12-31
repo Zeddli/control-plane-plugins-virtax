@@ -37,7 +37,7 @@ pub struct Install {
         long,
         value_name = SETTING,
         value_parser = words::pair,
-        help = "a setting of the plugin, such as team.blue.memory=64GiB; give it once for each setting"
+        help = "a setting of the plugin, such as team.payments.memory=64GiB; give it once for each setting"
     )]
     set: Vec<(String, String)>,
     #[arg(
@@ -108,7 +108,7 @@ pub struct Call {
     #[arg(
         value_name = "NAME=VALUE",
         value_parser = words::pair,
-        help = "an argument of the call, such as team=blue"
+        help = "an argument of the call, such as team=payments"
     )]
     args: Vec<(String, String)>,
 }

@@ -2,7 +2,7 @@
 
 This is for whoever runs virtax on servers of their own and wants plugins on it. [The page about plugins](README.md) says what the five do and how to write one.
 
-In the examples `blue` stands for one of your teams. The plugins know no team by themselves: a machine belongs to whatever its label `team=` says, so put in the names you use.
+The teams are yours to name: a machine belongs to whatever its label `team=` says, and the plugins know no team by themselves. Here they are `payments` and `search`: put in your own.
 
 - [What you install](#what-you-install)
 - [A new cluster](#a-new-cluster)
@@ -95,7 +95,7 @@ A plugin itself can be turned off or removed at any time.
 1. **Try it in shadow.** It is asked about everything, and what it answers does not count:
 
    ```bash
-   vx plugin install --file virtax-plugins/quota.wasm --set team.blue.machines=20 --set default.machines=5 --shadow
+   vx plugin install --file virtax-plugins/quota.wasm --set team.payments.machines=20 --set default.machines=5 --shadow
    ```
 
 2. **After some days look at what it would have done.** `vx plugin get quota` says how often it would have refused, and why the last time. `vx plugin call quota usage` shows what each team has: a team without a limit, and machines without a team, are easier to find now than when somebody is refused.
@@ -127,7 +127,7 @@ Installing, setting, turning off, upgrading and removing plugins, and giving the
 
   `virtax-control keys` on a control node lists the operator's keys, and `vx whoami` says who you are. Then run `virtax-install up cluster.toml`: it starts the control nodes anew, one by one, and touches no worker.
 
-This is a rule about plugins, and no roles for the rest of virtax: everyone who may use the cluster can still change any machine and any disk, their labels too. `quota` refuses a machine that names no team or one that is full, but it cannot know whether whoever writes `team=green` belongs to that team. And whoever takes `protected=yes` off a disk can remove it. So limits and protection stop mistakes and races, and hold everyone who uses a team's own name.
+This is a rule about plugins, and no roles for the rest of virtax: everyone who may use the cluster can still change any machine and any disk, their labels too. `quota` refuses a machine that names no team or one that is full, but it cannot know whether whoever writes `team=search` belongs to that team. And whoever takes `protected=yes` off a disk can remove it. So limits and protection stop mistakes and races, and hold everyone who uses a team's own name.
 
 ## What to watch
 
@@ -146,7 +146,7 @@ These are worth an alert, in Prometheus' words:
 
 | What you see | What it is | What to do |
 | --- | --- | --- |
-| `the plugin quota refused it: …` | It does its work | Raise the limit with `vx plugin set quota team.blue.machines=30`, or remove something |
+| `the plugin quota refused it: …` | It does its work | Raise the limit with `vx plugin set quota team.payments.machines=30`, or remove something |
 | `the plugin quota failed, and what it does not allow is refused: …` | The plugin itself is broken. A limit has to hold even then, so everything it is asked about is refused | `vx plugin get quota` says why. `vx plugin disable quota` lets changes through again. Then upgrade it, or go back to the version before with `vx plugin upgrade` |
 | `vx plugin list` says `set aside` | The plugin failed 16 times in a row where machines are placed, or where it is told what happened. It is not asked there any more | `vx plugin get` says why. Then `vx plugin enable` |
 | `the cluster has not taken up the rules that this needs yet` | The time to go back in is not over | Wait, or set `raise_after = 0` |

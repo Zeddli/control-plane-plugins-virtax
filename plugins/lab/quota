@@ -14,17 +14,17 @@ from lab import CONTROLS, IDLE, SMALL, Refused, at_once, bare, clear, disks, end
 
 LIMIT, CREATES = 10, 100
 BY_DEFAULT, MORE = 2, 6
-BLUE = ("--label", "team=blue")
+PAYMENTS = ("--label", "team=payments")
 MADE_UP = ("--label", "team=made-up")
 
 
-def create(asked, team=BLUE):
+def create(asked, team=PAYMENTS):
     disk, at = asked
     return vx("machine", "create", disk, *team, *SMALL, *IDLE, at=at)
 
 
 def count_then_create(asked):
-    if len(machines(*BLUE, at=asked[1])) >= LIMIT:
+    if len(machines(*PAYMENTS, at=asked[1])) >= LIMIT:
         raise Refused({"failure": "counted", "reason": f"there are {LIMIT} already"})
     return create(asked)
 
@@ -36,7 +36,7 @@ def round_of(do):
     answers = at_once(asked, do)
     made = [(at, answer) for (_, at), answer in zip(asked, answers) if not isinstance(answer, Refused)]
     refused = [answer for answer in answers if isinstance(answer, Refused)]
-    there = {at: {machine["id"] for machine in machines(*BLUE, at=at)} for at in CONTROLS}
+    there = {at: {machine["id"] for machine in machines(*PAYMENTS, at=at)} for at in CONTROLS}
     for (disk, _), answer in zip(asked, answers):
         if isinstance(answer, Refused):
             vx("disk", "remove", disk)
@@ -44,7 +44,7 @@ def round_of(do):
 
 
 bare()
-say(f"Team blue may have {LIMIT} machines. {CREATES} creates at once, through {len(CONTROLS)} control nodes.", "")
+say(f"Team payments may have {LIMIT} machines. {CREATES} creates at once, through {len(CONTROLS)} control nodes.", "")
 
 say("Each caller counts first, and creates when there are fewer than ten:")
 made, refused, there = round_of(count_then_create)
@@ -55,8 +55,8 @@ until_full = " before the workers were full" if full else ""
 say(f"  {raced + full} of them went ahead, and made {raced} machines{until_full}", "")
 clear()
 
-say(f"The plugin quota, with team.blue.machines={LIMIT}:")
-install("quota", f"team.blue.machines={LIMIT}")
+say(f"The plugin quota, with team.payments.machines={LIMIT}:")
+install("quota", f"team.payments.machines={LIMIT}")
 made, refused, there = round_of(create)
 by_quota = [refusal for refusal in refused if refusal.kind == "forbidden"]
 otherwise = [refusal for refusal in refused if refusal.kind != "forbidden"]

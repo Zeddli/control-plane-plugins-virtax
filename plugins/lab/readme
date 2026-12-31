@@ -24,7 +24,7 @@ import time
 LAB = pathlib.Path(os.environ.get("LAB") or sys.exit("LAB is not set: it is the folder plugins/lab/up made")).resolve()
 README = pathlib.Path(__file__).resolve().parents[2] / "README.md"
 PART = "### On one server"
-SAYS = "the plugin quota refused it: team blue would have 3 machines, and may have 2"
+SAYS = "the plugin quota refused it: team payments would have 3 machines, and may have 2"
 
 
 def once(text, old, new):
@@ -84,12 +84,12 @@ refused = sum(SAYS in line for line in said)
 holds = refused == 1 and phases == ["running", "running"]
 found = (
     f"the README's commands put this release on a server that had nothing, in {took / 60:.0f} minutes with everything that "
-    f"had to be fetched. Two machines of team blue run, and the third was refused"
+    f"had to be fetched. Two machines of team payments run, and the third was refused"
     if holds
     else f"the README's commands do not come to what it says: refused {refused} times, and the machines are {phases}"
 )
 print("", f"{'PASS' if holds else 'FAIL'}: {found}", sep="\n", flush=True)
-(LAB / "readme.json").write_text(json.dumps({"demo": "readme", "holds": holds, "found": found, "page": ""}) + "\n")
+(LAB / "readme.json").write_text(json.dumps({"test": "readme", "holds": holds, "found": found, "page": ""}) + "\n")
 if "GITHUB_STEP_SUMMARY" in os.environ:
     print(f"::{'notice' if holds else 'error'} title=readme::{found}", flush=True)
 sys.exit(not holds)

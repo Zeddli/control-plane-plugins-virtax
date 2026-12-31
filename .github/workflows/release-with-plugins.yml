@@ -313,8 +313,8 @@ jobs:
           MODULES=$(echo "$OURS"/releases/*)
           export MODULES
           failed=0
-          for demo in meter near quota spread guard off stock; do
-            script -qefc "plugins/lab/$demo" -O "said/$demo" -T "said/$demo.timing" || failed=1
+          for test in meter near quota spread guard off stock; do
+            script -qefc "plugins/lab/$test" -O "said/$test" -T "said/$test.timing" || failed=1
           done
           exit "$failed"
 

@@ -49,7 +49,7 @@ vx plugin get quota
 `quota` refuses what would be too much, and says so to whoever asked:
 
 ```
-error: the plugin quota refused it: team blue would have 3 machines, and may have 2
+error: the plugin quota refused it: team payments would have 3 machines, and may have 2
 ```
 
 It refuses a machine without the label, too: that would be nobody's.
@@ -61,7 +61,7 @@ vx plugin set quota default.machines=5 default.memory=32GiB
 ```
 
 - A default holds for each team that has no such limit of its own. With `default.machines=0` only teams that were given a number of machines have any.
-- `team.blue.machines=unlimited` takes the default off a team.
+- `team.payments.machines=unlimited` takes the default off a team.
 - `label=owner` has another label say whose a machine is, with `quota` and `meter` alike.
 
 `near` keeps the machines of one point together while their worker has room, so they are lost together, too. With `vx plugin set near except=service` it leaves every machine that has a `service` label to the next plugin and to virtax.
@@ -108,29 +108,29 @@ Only the operator may change `quota` or turn it off, or [whom the cluster's file
 
 ```
 $ vx plugin call quota usage
-TEAM   MACHINES  MOST MACHINES  CPUS  MOST CPUS  MEMORY  MOST MEMORY
-blue   2         2              4                4 GiB   64 GiB
-green  1                        2                2 GiB
+TEAM      MACHINES  MOST MACHINES  CPUS  MOST CPUS  MEMORY  MOST MEMORY
+payments  2         2              2                2 GiB   64 GiB
+search    1                        1                1 GiB
 
 $ vx plugin call meter usage from=2026-12-30
-TEAM   GIB HOURS  CPU HOURS
-blue   0.009      0.009
-green  0.003      0.003
+TEAM      GIB HOURS  CPU HOURS
+payments  0.002      0.002
+search    0.001      0.001
 ```
 
 - `meter` counts a machine from when it is to run until it is to stop, a paused one included. A machine without the label is on nobody's sum.
-- `from` and `to` are days, in UTC, and both count. `team=blue` asks for one team, and `by=day` for each day by itself. `exact=yes` gives whole numbers, of mebibytes and of processors, each times milliseconds. They are the same on every node.
+- `from` and `to` are days, in UTC, and both count. `team=payments` asks for one team, and `by=day` for each day by itself. `exact=yes` gives whole numbers, of mebibytes and of processors, each times milliseconds. They are the same on every node.
 - An answer holds 64 KiB, some hundreds of teams. With more, ask for one team at a time.
 - `vx plugin call meter forget before=2026-12-01` deletes the days before that one, 2,500 rows at a time. Its answer says whether there is more.
 
-Give `meter` prices, and it says what each team comes to:
+Give `meter` prices, and it says what each team comes to. For one that used 40 GiB hours and 20 processor hours, and another with 10 of each:
 
 ```
 $ vx plugin set meter price.gib_hour=0.005 price.cpu_hour=0.04
 $ vx plugin call meter usage
-TEAM   GIB HOURS  CPU HOURS  COST
-blue   40.000     20.000     1.0000
-green  10.000     10.000     0.4500
+TEAM      GIB HOURS  CPU HOURS  COST
+payments  40.000     20.000     1.0000
+search    10.000     10.000     0.4500
 ```
 
 - `price.gib_hour` is for a GiB of memory and `price.cpu_hour` for a processor, each for an hour, in whatever currency you reckon in.
@@ -143,11 +143,11 @@ green  10.000     10.000     0.4500
 A plugin in shadow is asked as one that is on, and its answers do not count. What they would have made different is noted:
 
 ```
-$ vx plugin install --file quota.wasm --set team.blue.machines=10 --shadow
+$ vx plugin install --file quota.wasm --set team.payments.machines=10 --shadow
 $ vx plugin get quota
 …
 In shadow: since 2026-12-30 14:20:11Z
-           it would have refused 3 changes, the last with: the plugin quota refused it: team blue would have 13 machines, and may have 10
+           it would have refused 3 changes, the last with: the plugin quota refused it: team payments would have 13 machines, and may have 10
 $ vx plugin enable quota
 ```
 
@@ -162,14 +162,14 @@ The TypeScript SDK in this repository has plugins as `client.plugin`, and the Ru
 
 ```ts
 const client = await connect();
-await client.plugin.install({ module: await readFile("quota.wasm"), config: { "team.blue.machines": "10" } });
+await client.plugin.install({ module: await readFile("quota.wasm"), config: { "team.payments.machines": "10" } });
 
 const image = await client.image.oci("docker.io/library/alpine:3.22");
 try {
-  await client.machine.create({ from: image, labels: { team: "blue" } });
+  await client.machine.create({ from: image, labels: { team: "payments" } });
 } catch (error) {
   if (!failed(error, "forbidden") || error.failure.code !== "plugin-refused") throw error;
-  console.log(error.failure.why); // team blue would have 11 machines, and may have 10
+  console.log(error.failure.why); // team payments would have 11 machines, and may have 10
 }
 
 console.table(await client.plugin.call("quota", "usage"));
@@ -269,7 +269,7 @@ So `check.yml` tries what failed or never ended once more, alone. If it passes t
 
 [`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917191993) made eighteen clusters:
 
-| Demo | What it does | What came of it |
+| Test | What it does | What came of it |
 | --- | --- | --- |
 | [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 18 of 18 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 263 MiB in place of 472 to 478 |
 | [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 18 of 18 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
@@ -282,22 +282,22 @@ So `check.yml` tries what failed or never ended once more, alone. If it passes t
 
 `near` saves memory, and no time. Of 180 starts with it and 180 without, half took up to 0.84 s and 0.79 s. virtax's own release 0.1.28 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.73 s. Six of the first and three of the second took 3 s more, but only for `vx`. In the seven we looked into, the cluster had the machine running within 1.1 s of making it. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s.
 
-This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A demo waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here one did, on one cluster.
+This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A test waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here one did, on one cluster.
 
 It runs on a computer of your own as well: an Ubuntu with such a processor, `sudo` without a password, KVM, 14 GiB of memory and 25 GB of disk. A run of `lab.yml` keeps the programs of this build for a week, as its artifacts `built-worker`, `built-nodes` and `built-tools`. With the contents of all three in one folder, `BUILT`:
 
 ```bash
 sudo apt-get install qemu-system-x86 qemu-utils cloud-image-utils
 chmod +x BUILT/x86_64/* BUILT/lab/*
-plugins/lab/release BUILT RELEASE                 # the release that servers get, and what the demos ask with
+plugins/lab/release BUILT RELEASE                 # the release that servers get, and what the tests ask with
 plugins/lab/up RELEASE LAB                        # five virtual machines, and the installer
-LAB=LAB MODULES=BUILT/plugins plugins/lab/near    # one of the demos
+LAB=LAB MODULES=BUILT/plugins plugins/lab/near    # one of the tests
 plugins/lab/down LAB                              # takes all of it away
 ```
 
 ### Without KVM
 
-[`plugins/lab/here`](lab/here) starts a cluster on a Linux computer that has rustup, a C compiler and Python 3, without root. Its three control nodes are real programs of this build. Its two workers are [stand-ins](../control/bin/examples/stand_in.rs): each is a member like any other, with the state and the plugins, but it only says that a machine runs. A shell opens in which `vx` speaks to the cluster, and `exit` takes it away. With names of demos, such as `plugins/lab/here quota spread guard shadow`, it shows those. `lab.yml` has it do so on a new Ubuntu of GitHub's whenever code is pushed.
+[`plugins/lab/here`](lab/here) starts a cluster on a Linux computer that has rustup, a C compiler and Python 3, without root. Its three control nodes are real programs of this build. Its two workers are [stand-ins](../control/bin/examples/stand_in.rs): each is a member like any other, with the state and the plugins, but it only says that a machine runs. A shell opens in which `vx` speaks to the cluster, and `exit` takes it away. With names of tests, such as `plugins/lab/here quota spread guard shadow`, it runs those. `lab.yml` has it do so on a new Ubuntu of GitHub's whenever code is pushed.
 
 ### For hours
 

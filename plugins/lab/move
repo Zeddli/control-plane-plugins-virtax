@@ -32,7 +32,7 @@ from lab import CONTROLS, LAB, NODES, OFFICIAL, SMALL, VERSION, Refused  # noqa:
 from lab import booted, clear, disks, ends, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
 
 MACHINES = 4
-BLUE = ("--label", "team=blue")
+PAYMENTS = ("--label", "team=payments")
 BEATS = ("--", "sh", "-c", "while :; do date +%s >>/tmp/beats; sleep 1; done")
 
 
@@ -131,8 +131,8 @@ serving = subprocess.Popen(serves, stdout=subprocess.DEVNULL, stderr=subprocess.
 ours = f"http://{host}:8001"
 
 rows, agreed = [], rules()
-say(f"The cluster has virtax's own {OFFICIAL}, and rules {agreed}. {MACHINES} machines of team blue start.")
-made = [booted(*BLUE, *SMALL, *BEATS) for _ in range(MACHINES)]
+say(f"The cluster has virtax's own {OFFICIAL}, and rules {agreed}. {MACHINES} machines of team payments start.")
+made = [booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES)]
 starts = {machine: start_of(machine) for machine in made}
 say(*(f"  {machine} on {worker}" for machine, worker in where().items()), "")
 
@@ -158,11 +158,11 @@ until("the cluster takes up the rules", lambda: rules() > 1000)
 say(f"With raise_after = 0 it does not wait, and has rules {rules()}. So quota can be installed, with {MACHINES} machines a team:")
 install("quota", f"default.machines={MACHINES}")
 try:
-    vx("machine", "create", disks(1)[0], *BLUE, *SMALL, "--", "sleep", "infinity")
+    vx("machine", "create", disks(1)[0], *PAYMENTS, *SMALL, "--", "sleep", "infinity")
     refused = "one more was made"
 except Refused as why:
     refused = str(why)
-say(f"  One more for team blue: {refused}", "")
+say(f"  One more for team payments: {refused}", "")
 
 code, said = installs(stock, named(OFFICIAL, theirs, 0), seconds=300)
 no_way_back = code != 0 and f"agreed: rules {rules()}" in " ".join(said.split())

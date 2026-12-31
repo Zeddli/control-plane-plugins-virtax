@@ -33,7 +33,7 @@ Five come with it. This is what they did on 18 real clusters, each started anew,
 
 **No release is published yet.** This one is being tried on GitHub first, and until it is [on that page](https://github.com/Zeddli/control-plane-plugins-virtax/releases) the commands for servers find nothing to install. A cluster [on your own computer](#on-your-own-computer-without-kvm-or-root) works today.
 
-In all of this `blue` stands for any team of yours. The plugins know no names: a machine belongs to whatever its label `team=` says.
+The teams are yours to name: a machine belongs to whatever its label `team=` says. In the commands below the team is `payments`.
 
 ### On one server
 
@@ -49,12 +49,12 @@ sed -i.bak 's/192.0.2.10/203.0.113.7/; s/ubuntu@/admin@/; s/eth0/ens3/' cluster.
 virtax-install up cluster.toml
 export VIRTAX_API=203.0.113.7 VIRTAX_API_KEY="$(cat .virtax-state/api-key)"
 
-# Team blue may have two machines, and somebody makes three.
-vx plugin install --file virtax-plugins/quota.wasm --set team.blue.machines=2
+# Team payments may have two machines, and somebody makes three.
+vx plugin install --file virtax-plugins/quota.wasm --set team.payments.machines=2
 for n in 1 2 3; do
     disk=$(vx disk from-image docker.io/library/busybox:1.37 | awk '$1 == "ID:" { print $2 }')
     vx disk wait "$disk"
-    vx machine create "$disk" --label team=blue -- sleep infinity
+    vx machine create "$disk" --label team=payments -- sleep infinity
 done
 vx plugin call quota usage
 ```
@@ -62,7 +62,7 @@ vx plugin call quota usage
 Two machines run, and the third is refused, by every node alike:
 
 ```
-error: the plugin quota refused it: team blue would have 3 machines, and may have 2
+error: the plugin quota refused it: team payments would have 3 machines, and may have 2
 ```
 
 On AWS, GCP and other clouds that translate addresses, the address you sign in at is not the one of the server's card. `cluster.toml` says which of the two goes where.
@@ -86,10 +86,10 @@ plugins/lab/here
 It builds first. That took two and a half minutes on eight threads of our computer, once everything was downloaded, and takes 3 GB of disk. Then it starts five nodes of this build and opens a shell in which `vx` speaks to them. The three control nodes are the real ones. The two workers are [stand-ins](control/bin/examples/stand_in.rs): each keeps the replicated state and runs the plugins like any other node, but only says that a machine runs. Try this there:
 
 ```bash
-vx plugin install --file quota.wasm --set team.blue.machines=2
-machine --label team=blue       # makes a disk, and a machine that starts from it
-machine --label team=blue
-machine --label team=blue       # refused: team blue would have 3 machines, and may have 2
+vx plugin install --file quota.wasm --set team.payments.machines=2
+machine --label team=payments   # makes a disk, and a machine that starts from it
+machine --label team=payments
+machine --label team=payments   # refused: team payments would have 3 machines, and may have 2
 VIRTAX_API=127.77.0.12 vx plugin call quota usage     # another node says the same
 kill -9 $(cat $LAB/ctl-1.pid)   # the other nodes go on, and so does the limit
 ```

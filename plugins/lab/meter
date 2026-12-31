@@ -24,9 +24,9 @@ from lab import (CONTROLS, IDLE, LAB, Refused, booted, clear, disks, ends, insta
 SECONDS = 60
 KILLED_AFTER = (12, 36)
 TEAMS = {
-    "blue": ("--cpus", 1, "--memory", "256M"),
-    "green": ("--cpus", 2, "--memory", "256M"),
-    "red": ("--cpus", 1, "--memory", "384M"),
+    "payments": ("--cpus", 1, "--memory", "256M"),
+    "search": ("--cpus", 2, "--memory", "256M"),
+    "support": ("--cpus", 1, "--memory", "384M"),
 }
 # What a GiB of memory and a processor cost for an hour, in no currency in
 # particular: enough that a minute comes to something.

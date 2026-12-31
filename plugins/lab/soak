@@ -34,7 +34,7 @@ from lab import CONTROLS, IDLE, LAB, NODES, Refused
 from lab import disks, ends, install, leader, machines, plugins, remove, say, table, until, vx
 
 MINUTES = float((sys.argv[1:] or [os.environ.get("MINUTES", 10)])[0])
-TEAMS = {"red": 3, "green": 5, "blue": 8}
+TEAMS = {"support": 3, "search": 5, "payments": 8}
 CALLERS, KILL_EVERY, LOOK_EVERY = 6, 45, 30
 TINY = ("--cpus", 1, "--memory", "128M")
 # What a caller may be told of a plugin, by the word that vx has for it.

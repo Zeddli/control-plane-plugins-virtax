@@ -9,14 +9,14 @@
 //!     .place(super::place);
 //! assert_eq!(on.as_deref(), Some("w2"));
 //!
-//! let mut trial = Trial::new().setting("team.blue.memory", "8GiB");
-//! let machine = Machine { memory: 6 << 30, ..running("m1", &[("team", "blue")]) };
+//! let mut trial = Trial::new().setting("team.payments.memory", "8GiB");
+//! let machine = Machine { memory: 6 << 30, ..running("m1", &[("team", "payments")]) };
 //! assert_eq!(trial.admit(super::admit, Action::CreateMachine, machine), Verdict::Allow);
 //!
 //! let mut trial = Trial::new().at(1_000);
-//! trial.event(super::event, running("m1", &[("team", "blue")]));
+//! trial.event(super::event, running("m1", &[("team", "payments")]));
 //! trial.passes(3_600_000);
-//! let answer = trial.query(super::usage, &[("team", "blue")]).expect("an answer");
+//! let answer = trial.query(super::usage, &[("team", "payments")]).expect("an answer");
 //! assert_eq!(answer.values("gib_hours").collect::<Vec<_>>(), ["1.000"]);
 //! ```
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds what the demos ask a cluster with, beside vx and virtax-install:
+# Builds what the tests ask a cluster with, beside vx and virtax-install:
 # metered counts the log that meter's sums are held against, kept_state and
 # same hold the states against each other that nodes keep, and try-plugins has
 # plugins through virtax's TypeScript SDK.

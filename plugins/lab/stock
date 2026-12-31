@@ -78,7 +78,7 @@ try:
     runs(node, (LAB / "bin/virtax-control-stock").read_bytes())
     said = until(f"{node} says that it cannot follow", lambda: refusal(node, since))
     say(f"  {said.group(0)}", "")
-    made = vx("machine", "create", disk, "--label", "team=blue", *SMALL, *IDLE, at=others[0])["id"]
+    made = vx("machine", "create", disk, "--label", "team=payments", *SMALL, *IDLE, at=others[0])["id"]
     until("the others have a new machine", lambda: all(has(name, made) for name in others))
     without = not has(node, made)
     say(f"  {' and '.join(others)} go on, and have a new machine. {node} {'does not' if without else 'has it, too'}.")

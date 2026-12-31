@@ -13,15 +13,15 @@ import itertools
 from lab import IDLE, LAB, NODES, SMALL, Refused
 from lab import bare, booted, clear, disks, ends, events_of, inside, install, installs, kept, leader, say, until, vx
 
-BLUE = ("--label", "team=blue")
+PAYMENTS = ("--label", "team=payments")
 AHEAD = 150
 cluster, program = LAB / "cluster.toml", LAB / "bin/virtax-install"
 
 
 def one_more():
-    """What comes of one more machine for team blue."""
+    """What comes of one more machine for team payments."""
     try:
-        return vx("machine", "create", disks(1)[0], *BLUE, *SMALL, *IDLE)["id"]
+        return vx("machine", "create", disks(1)[0], *PAYMENTS, *SMALL, *IDLE)["id"]
     except Refused as refused:
         return str(refused)
 
@@ -33,7 +33,7 @@ def enabled():
 
 bare()
 install("quota", "default.machines=1")
-runs = booted(*BLUE, *SMALL, *IDLE)
+runs = booted(*PAYMENTS, *SMALL, *IDLE)
 started = inside(runs, "cat", "/proc/sys/kernel/random/boot_id")
 before = one_more()
 say(f"quota allows a team one machine, and {runs} runs. One more: {before}", "")
@@ -55,7 +55,7 @@ on, number = enabled(), itertools.count()
 
 
 def goes_on():
-    vx("machine", "update", runs, *BLUE, "--label", f"change={next(number)}")
+    vx("machine", "update", runs, *PAYMENTS, "--label", f"change={next(number)}")
     return not enabled()
 
 

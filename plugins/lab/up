@@ -6,7 +6,7 @@
 #
 # usage: plugins/lab/up RELEASE LAB
 #   RELEASE   the folder plugins/lab/release made
-#   LAB       a new folder, for all the cluster is made of. The demos are
+#   LAB       a new folder, for all the cluster is made of. The tests are
 #             told of it as LAB=...
 #
 # With FROM the release VERSION is taken from that address, as an operator

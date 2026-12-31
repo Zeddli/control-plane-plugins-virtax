@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes what a lab installs and is asked with: a release, to be served over
-# HTTP, and the programs that the demos run.
+# HTTP, and the programs that the tests run.
 #
 # usage: plugins/lab/release BUILT OUT
 #   BUILT   what plugins/release/build and plugins/lab/programs made. `own`

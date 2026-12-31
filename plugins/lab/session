@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints what `script` recorded of a demo, each line with the second in which
+"""Prints what `script` recorded of a test, each line with the second in which
 it came.
 
 usage: plugins/lab/session FILE, with the times in FILE.timing
@@ -24,6 +24,6 @@ for part in Path(f"{recorded}.timing").read_text().splitlines():
             continue
         text = re.sub(rb"\x1b\[[0-9;]*m|\r", b"", line).decode(errors="replace").rstrip()
         line = b""
-        # What is meant for the run on GitHub is no part of the demo.
+        # What is meant for the run on GitHub is no part of the test.
         if not text.startswith("::"):
             print(f"{began:6.1f} s  {text}" if text else "")

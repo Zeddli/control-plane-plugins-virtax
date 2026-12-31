@@ -1,7 +1,7 @@
 #!/bin/bash
 # Keeps what the nodes of a lab say of themselves in a folder, for a look at
 # it once the machines are gone. It says how long they took to start and how
-# each demo went, and with FAILED set the ends of all it has: as annotations of
+# each test went, and with FAILED set the ends of all it has: as annotations of
 # a GitHub run, which can be read without the run's logs.
 #
 # usage: LAB=... plugins/lab/logs OUT
@@ -19,14 +19,14 @@ cp "$LAB"/*.json "$LAB/cluster.toml" "$out/" 2>/dev/null
     cp "$LAB/$name.console" "$out/"
 done <"$LAB/nodes"
 
-# How long it all took to start, which the demos do not say.
+# How long it all took to start, which the tests do not say.
 if grep -q 'the cluster is up$' "$out/up" 2>/dev/null; then
     plain "$out/up" | grep -E '^ *[0-9]+s  ' | annotate up notice
 fi
 
-# And each demo as it went.
-for demo in meter near quota spread guard shadow typescript off stock move readme; do
-    [ ! -s "$out/$demo.timing" ] || "${0%/*}/session" "$out/$demo" | annotate "how $demo went" notice
+# And each test as it went.
+for test in meter near quota spread guard shadow typescript off stock move readme; do
+    [ ! -s "$out/$test.timing" ] || "${0%/*}/session" "$out/$test" | annotate "how $test went" notice
 done
 
 "${0%/*}/slow" "$out" | annotate "slow starts" notice
