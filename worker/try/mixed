@@ -58,7 +58,7 @@ cat >"$here/ctl-0.toml" <<TOML
 controls = [{ name = "ctl-0", at = "$at" }]
 kek = "kek"
 node_key = "$key"
-dead_after = 5
+dead_after = 30
 raise_after = 3
 
 [own]
