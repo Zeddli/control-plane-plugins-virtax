@@ -1,0 +1,19 @@
+#!/bin/bash
+# Builds what the demos ask a cluster with, beside vx and virtax-install:
+# metered counts the log that meter's sums are held against, kept_state and
+# same hold the states against each other that nodes keep, and try-plugins has
+# plugins through virtax's TypeScript SDK.
+#
+# usage: plugins/lab/programs BUILT
+#   BUILT   the folder that plugins/release/build made: this adds `lab`
+set -euo pipefail
+
+mkdir -p "${1:?usage: plugins/lab/programs BUILT}/lab"
+into=$(realpath "$1/lab")
+cd "$(dirname "$0")/../.."
+export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH" CARGO_PROFILE_DEV_DEBUG=0
+cargo build --locked --package virtax-cluster --features keeper-rig --example metered --example kept_state --example same
+install -m 0755 "${CARGO_TARGET_DIR:-target}"/debug/examples/{metered,kept_state,same} "$into/"
+cd sdk/typescript
+bun install --frozen-lockfile
+bun build --compile --outfile "$into/try-plugins" try/plugins.ts

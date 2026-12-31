@@ -9,6 +9,12 @@
 #   LAB       a new folder, for all the cluster is made of. The demos are
 #             told of it as LAB=...
 #
+# With FROM the release VERSION is taken from that address, as an operator
+# takes it, and RELEASE has only bin. RAISE_AFTER is for how many seconds a
+# cluster waits before it takes up new rules. With ONE=yes it starts a single
+# machine, a server that has nothing yet, and installs nothing on it: that is
+# for plugins/lab/readme.
+#
 # It wants an Ubuntu with sudo that asks no password, a /dev/kvm that works in
 # a virtual machine too, 14 GiB of memory, 25 GB of disk, and the packages
 # qemu-system-x86, qemu-utils and cloud-image-utils. plugins/lab/down takes
@@ -18,8 +24,9 @@ set -euo pipefail
 usage="usage: plugins/lab/up RELEASE LAB"
 release=$(realpath "${1:?$usage}")
 lab=$(realpath -m "${2:?$usage}")
-version=$(ls "$release/releases")
+version=${VERSION:-$(ls "$release/releases")}
 net=172.30.0
+from=${FROM:-http://$net.1:8000}
 images=${UBUNTU_IMAGES:-https://cloud-images.ubuntu.com/releases/26.04/release}
 image=ubuntu-26.04-server-cloudimg-amd64.img
 archive=${UBUNTU_ARCHIVE:-http://archive.ubuntu.com/ubuntu/}
@@ -32,14 +39,23 @@ ctl-1 11 1024 26G
 ctl-2 12 1024 26G
 worker-0 20 4096 60G
 worker-1 21 4096 60G"
+[ -z "${ONE:-}" ] || nodes="server 30 6144 100G"
 
 say() { printf '%4ss  %s\n' "$SECONDS" "$*"; }
+
+# Serves the release that is here, which the nodes fetch it from.
+serves() {
+    [ -z "${FROM:-}" ] || return 0
+    python3 -m http.server 8000 --bind "$net.1" --directory "$release" >"$lab/served" 2>&1 &
+    echo $! >"$lab/served.pid"
+    curl -fsSL --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null "$from/releases/$version/manifest.json"
+}
 
 [ ! -e "$lab" ] || { echo "$lab is there already" >&2; exit 2; }
 mkdir -p "$lab/bin"
 ln -s "$release"/bin/* "$lab/bin/"
 
-say "a network for the five, $net.0/24"
+say "a network for them, $net.0/24"
 sudo ip link add lab0 type bridge
 sudo ip address add "$net.1/24" dev lab0
 sudo ip link set lab0 up
@@ -117,6 +133,12 @@ while read -r name address; do
     say "$name is up: $(ssh -n "$address" uname -r)"
 done <"$lab/nodes"
 
+if [ -n "${ONE:-}" ]; then
+    serves
+    say "the server is up"
+    exit 0
+fi
+
 say "the pool that both workers keep their disks in"
 nguid=$(cat /proc/sys/kernel/random/uuid)
 subsystem=nqn.2026-12.lab:pool
@@ -143,12 +165,12 @@ POOL
 {
     cat <<CLUSTER
 [release]
-url = "http://$net.1:8000"
+url = "$from"
 version = "$version"
 
 [cluster]
 # A lab has no time for the hour a cluster waits before it takes up new rules.
-raise_after = 0
+raise_after = ${RAISE_AFTER:-0}
 
 [cluster.worker]
 outside = "net0"
@@ -171,8 +193,6 @@ CLUSTER
 } >"$lab/cluster.toml"
 
 say "virtax $version is installed"
-python3 -m http.server 8000 --bind "$net.1" --directory "$release" >"$lab/served" 2>&1 &
-echo $! >"$lab/served.pid"
-curl -fsS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null "http://$net.1:8000/releases/$version/manifest.json"
+serves
 virtax-install up "$lab/cluster.toml"
 say "the cluster is up"

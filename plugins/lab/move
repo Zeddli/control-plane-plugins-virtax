@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""move: a cluster on virtax's own release, with machines that run, goes over
+to this one as an operator's would: with the installer, and a cluster file
+whose `release` part names this one. Within the time it has for that it goes
+back to virtax's own release, and then over again. Now it takes up the rules
+that plugins need, and a plugin has its say, about the machines that were made
+before it, too.
+
+The machines have to run on through all of it. A program in each writes down
+the time every second, and someone asks the cluster for its machines twice a
+second all the while.
+
+usage: LAB=... OURS=... plugins/lab/move
+  LAB    a lab of virtax's own release (plugins/lab/release own), brought up
+         with RAISE_AFTER=3600
+  OURS   the folder plugins/lab/release made of this build
+"""
+
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import threading
+import time
+
+OURS = pathlib.Path(os.environ.get("OURS") or sys.exit("OURS is not set: it is the folder plugins/lab/release made")).resolve()
+# The plugins as they are in the release.
+os.environ["MODULES"] = str(next(OURS.glob("releases/*")))
+
+from lab import CONTROLS, LAB, NODES, OFFICIAL, SMALL, VERSION, Refused  # noqa: E402
+from lab import booted, clear, disks, ends, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
+
+MACHINES = 4
+BLUE = ("--label", "team=blue")
+BEATS = ("--", "sh", "-c", "while :; do date +%s >>/tmp/beats; sleep 1; done")
+
+
+class Asks(threading.Thread):
+    """Someone who asks for the cluster's machines twice a second, through
+    another control node when one does not answer in two seconds, and notes the
+    longest time without an answer."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.longest, self.over = 0.0, threading.Event()
+
+    def run(self):
+        last = time.monotonic()
+        while not self.over.wait(0.5):
+            for at in CONTROLS:
+                try:
+                    vx("machine", "list", at=at, seconds=2)
+                except Refused:
+                    continue
+                now = time.monotonic()
+                self.longest, last = max(self.longest, now - last), now
+                break
+
+    def ends(self):
+        self.over.set()
+        self.join()
+        return self.longest
+
+
+def release_of(node):
+    """The release that a node was given last, as its host has it noted."""
+    role = "control" if node in CONTROLS else "worker"
+    return ssh(node, f"sudo head -n 1 /var/lib/virtax/installed-server-version-{role}").decode().strip()
+
+
+def start_of(machine):
+    """Which start of the machine this is: another after each boot."""
+    return inside(machine, "cat", "/proc/sys/kernel/random/boot_id")
+
+
+def longest_pause(machine):
+    """The most seconds between two of the times that a machine's program
+    wrote down."""
+    longest = "awk 'NR > 1 && $1 - last > most { most = $1 - last } { last = $1 } END { print most + 0 }' /tmp/beats"
+    return int(inside(machine, "sh", "-c", longest) or 10**6)
+
+
+def where():
+    return {machine["id"]: machine.get("on") for machine in machines() if machine["phase"] == "running"}
+
+
+def named(release, url, raise_after):
+    """The cluster file with this release in it."""
+    text = (LAB / "cluster.toml").read_text()
+    for key, value in {"url": f'"{url}"', "version": f'"{release}"', "raise_after": raise_after}.items():
+        text, found = re.subn(rf"(?m)^{key} = .*$", f"{key} = {value}", text, count=1)
+        assert found, key
+    path = LAB / "moves.toml"
+    path.write_text(text)
+    return path
+
+
+def goes_to(release, installer, *there):
+    """Puts a release on the cluster, and notes what that was like."""
+    say(f"virtax-install up, with {release} in the cluster file:")
+    before, asks, began = where(), Asks(), time.monotonic()
+    asks.start()
+    code, said = installs(installer, named(release, *there))
+    took, unanswered = time.monotonic() - began, asks.ends()
+    (LAB / f"move-{len(rows) + 1}.said").write_text(said)
+    if code:
+        say(*said.splitlines()[-40:])
+        ends("move", False, f"the installer ended with {code} on the way to {release}", f"```\n{said[-3000:]}\n```")
+    until(f"every machine runs, on {release}", lambda: set(where()) == set(before), but=machines)
+    has = {node: release_of(node) for node in NODES}
+    if set(has.values()) != {release}:
+        ends("move", False, f"not every node was given {release}", str(has))
+    moved = sum(before[machine] != on for machine, on in where().items())
+    paused = max(map(longest_pause, made))
+    say(
+        f"  {took:.0f} s, one node after the other. {moved} of the {len(before)} machines are on the other worker now, and all run.",
+        f"  The longest time in which no control node answered was {unanswered:.1f} s, and the longest pause of a machine {paused} s.",
+        f"  The cluster applies its changes by rules {rules()}.",
+        "",
+    )
+    rows.append([f"to {release}", f"{took:.0f} s", f"{unanswered:.1f} s", f"{paused} s"])
+
+
+theirs = re.search(r'(?m)^url = "(.*)"$', (LAB / "cluster.toml").read_text()).group(1)
+stock = (LAB / "bin/virtax-install").resolve()
+# Ours is served where virtax's own is not, as it is on the internet.
+host = theirs.removeprefix("http://").split(":")[0]
+serves = [sys.executable, "-m", "http.server", "8001", "--bind", host, "--directory", OURS]
+serving = subprocess.Popen(serves, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ours = f"http://{host}:8001"
+
+rows, agreed = [], rules()
+say(f"The cluster has virtax's own {OFFICIAL}, and rules {agreed}. {MACHINES} machines of team blue start.")
+made = [booted(*BLUE, *SMALL, *BEATS) for _ in range(MACHINES)]
+starts = {machine: start_of(machine) for machine in made}
+say(*(f"  {machine} on {worker}" for machine, worker in where().items()), "")
+
+# What an operator does first: vx and virtax-install of this release.
+for program in (OURS / "bin").iterdir():
+    (LAB / "bin" / program.name).unlink(missing_ok=True)
+    (LAB / "bin" / program.name).symlink_to(program)
+
+goes_to(VERSION, LAB / "bin/virtax-install", ours, 3600)
+version = vx("cluster", "version")
+waits = version["rules"] == agreed and version["raise"]["to"] > 1000 and not version["raise"].get("waitsFor")
+try:
+    install("quota")
+    early = ""
+except Refused as refused:
+    early = f"{refused.kind}: {refused}"
+say(f"It could take up rules {version['raise']['to']} now, and waits an hour before it does. A plugin until then:", f"  {early}", "")
+
+goes_to(OFFICIAL, stock, theirs, 3600)
+goes_to(VERSION, LAB / "bin/virtax-install", ours, 0)
+
+until("the cluster takes up the rules", lambda: rules() > 1000)
+say(f"With raise_after = 0 it does not wait, and has rules {rules()}. So quota can be installed, with {MACHINES} machines a team:")
+install("quota", f"default.machines={MACHINES}")
+try:
+    vx("machine", "create", disks(1)[0], *BLUE, *SMALL, "--", "sleep", "infinity")
+    refused = "one more was made"
+except Refused as why:
+    refused = str(why)
+say(f"  One more for team blue: {refused}", "")
+
+code, said = installs(stock, named(OFFICIAL, theirs, 0), seconds=300)
+no_way_back = code != 0 and f"agreed: rules {rules()}" in " ".join(said.split())
+say(f"virtax's own {OFFICIAL} can no longer take its place. Its installer says:", *(f"  {line}" for line in said.splitlines()[-6:]), "")
+
+same = {machine: start_of(machine) for machine in made} == starts
+paused = max(map(longest_pause, made))
+say(f"The {MACHINES} machines {'run since the beginning' if same else 'were started anew'}.")
+clear()
+states, differ = kept()
+at = {one["applied"] for one in states.values()}
+say(f"What the {len(NODES)} nodes keep, at change {', '.join(map(str, at))}: {'the same on each' if not differ else f'not the same on {differ}'}.", "")
+
+page = table(["virtax-install up", "took", "no control node answered for", "longest pause of a machine"], *rows)
+serving.kill()
+ends(
+    "move",
+    waits
+    and early.startswith("unavailable")
+    and f"would have {MACHINES + 1} machines" in refused
+    and no_way_back
+    and same
+    and not differ
+    and len(at) == 1
+    and until("a node leads", leader),
+    f"a cluster of virtax's own {OFFICIAL} went over to {VERSION}, back and over again. Its {MACHINES} machines ran on, "
+    f"with a pause of {paused} s at most, a control node always answered within {max(float(row[2].split()[0]) for row in rows):.0f} s, "
+    f"and at the end the {len(NODES)} nodes keep the same state",
+    page,
+)

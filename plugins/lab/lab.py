@@ -20,6 +20,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 LAB = pathlib.Path(os.environ.get("LAB") or sys.exit("LAB is not set: it is the folder plugins/lab/up made")).resolve()
 EXAMPLES = pathlib.Path(__file__).resolve().parent.parent / "examples"
+# This build's release, and the one of virtax's own that it is made of.
+VERSION = (EXAMPLES.parent / "release/version").read_text().strip()
+OFFICIAL = VERSION.split("-")[0]
 MODULES = pathlib.Path(os.environ.get("MODULES", EXAMPLES / "target/wasm32v1-none/release"))
 # What machines are made of: the same image from one registry or the other.
 IMAGES = ("docker.io/library/busybox:1.37", "public.ecr.aws/docker/library/busybox:1.37")
@@ -72,6 +75,64 @@ def ssh(node, command, input=b""):
     """What a command prints that is run on a node, with that at its input."""
     call = [LAB / "bin/ssh", NODES[node], command]
     return subprocess.run(call, input=input, capture_output=True, check=True, timeout=120).stdout
+
+
+def installs(installer, cluster, *more, does=("up",), seconds=1500):
+    """Runs an installer on a cluster file, as an operator does. Gives how it
+    ended, and what it said."""
+    path = f"{LAB / 'bin'}:{os.environ['PATH']}"
+    done = subprocess.run(
+        [installer, *does, cluster, *map(str, more)],
+        env={**os.environ, "PATH": path},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=seconds,
+    )
+    return done.returncode, re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
+
+
+def rules():
+    """The rules that the cluster applies its changes by."""
+    return vx("cluster", "version")["rules"]
+
+
+def kept():
+    """Whether every node keeps the same state, once each has what is agreed:
+    the program of each is stopped for a moment, what it keeps is copied, and
+    the copies are held against each other, row by row. Gives for each node
+    what its copy says of itself, and which differ from the first one's. No
+    machine may run then: a worker is not stopped as it is for an upgrade."""
+    programs = {name: "virtax-control" if name in CONTROLS else "virtax-worker" for name in NODES}
+
+    def copied(name):
+        program = programs[name]
+        keeps = "/var/lib/virtax/control" if name in CONTROLS else "/var/lib/virtax/worker"
+        packed = ssh(
+            name,
+            f"sudo systemctl stop {program}; sudo tar -C {keeps} -cf - state.rows; "
+            f"sudo systemctl reset-failed {program}; sudo systemctl start {program}",
+        )
+        with tempfile.TemporaryDirectory() as into:
+            subprocess.run(["tar", "-C", into, "-xf", "-"], input=packed, check=True)
+            done = subprocess.run([LAB / "bin/kept_state", into, LAB / f"{name}.state"], capture_output=True, text=True)
+        return json.loads(done.stdout) if done.returncode == 0 else {"applied": None, "why": done.stderr.strip()}
+
+    for _ in range(10):
+        said = dict(zip(NODES, at_once(list(NODES), copied), strict=True))
+        until("the cluster answers again", leader)
+        # Those that were stopped a little later may have a change more.
+        if len({one["applied"] for one in said.values()}) == 1 and all(one["applied"] for one in said.values()):
+            break
+        time.sleep(5)
+    first, *others = NODES
+    differ = [
+        name
+        for name in others
+        if subprocess.run([LAB / "bin/same", LAB / f"{first}.state", LAB / f"{name}.state"], capture_output=True).returncode
+    ]
+    return said, differ
 
 
 def at_once(things, do):

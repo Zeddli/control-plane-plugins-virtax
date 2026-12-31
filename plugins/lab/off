@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""off: the way out when plugins have stopped every node of a cluster, tried as
+an operator would do it (plugins/OPERATING.md). Nothing is known to stop them,
+so this cluster is well, and is told a position that its log has yet to come
+to: from there on every plugin has to be off, on every node alike. Machines run
+on meanwhile, and the plugins can be turned on again.
+
+usage: LAB=... plugins/lab/off
+"""
+
+import itertools
+
+from lab import IDLE, LAB, NODES, SMALL, Refused
+from lab import bare, booted, clear, disks, ends, events_of, inside, install, installs, kept, leader, say, until, vx
+
+BLUE = ("--label", "team=blue")
+AHEAD = 150
+cluster, program = LAB / "cluster.toml", LAB / "bin/virtax-install"
+
+
+def one_more():
+    """What comes of one more machine for team blue."""
+    try:
+        return vx("machine", "create", disks(1)[0], *BLUE, *SMALL, *IDLE)["id"]
+    except Refused as refused:
+        return str(refused)
+
+
+def enabled():
+    [quota] = [one for one in vx("plugin", "list")["plugins"] if one["name"] == "quota"]
+    return quota["enabled"]
+
+
+bare()
+install("quota", "default.machines=1")
+runs = booted(*BLUE, *SMALL, *IDLE)
+started = inside(runs, "cat", "/proc/sys/kernel/random/boot_id")
+before = one_more()
+say(f"quota allows a team one machine, and {runs} runs. One more: {before}", "")
+
+code, said = installs(program, cluster, does=("plugins-off",))
+say("virtax-install plugins-off, on a cluster that is well:", *(f"  {line}" for line in said.splitlines()), "")
+kept_out = code != 0 and "nothing was changed" in said and enabled()
+
+# The place in the log of the last change of that machine.
+at = max(event["at"] for event in events_of(runs)) + AHEAD
+say(f"virtax-install plugins-off --from {at}, where its log has yet to come to:")
+code, said = installs(program, cluster, "--from", at, does=("plugins-off",))
+say(*(f"  {line}" for line in said.splitlines()), "")
+if code:
+    ends("off", False, f"virtax-install plugins-off ended with {code}", f"```\n{said}\n```")
+
+until("a node leads", leader)
+on, number = enabled(), itertools.count()
+
+
+def goes_on():
+    vx("machine", "update", runs, *BLUE, "--label", f"change={next(number)}")
+    return not enabled()
+
+
+try:
+    until("quota is off", goes_on, seconds=180)
+except Refused as refused:
+    ends("off", False, f"a change was refused on the way there: {refused}", "")
+meanwhile = one_more()
+vx("plugin", "enable", "quota")
+again = one_more()
+same = inside(runs, "cat", "/proc/sys/kernel/random/boot_id") == started
+say(
+    f"After {next(number)} more changes quota is off. One more machine: {meanwhile}",
+    f"With quota on again, one more: {again}",
+    f"{runs} {'runs since the beginning' if same else 'was started anew'}.",
+)
+clear()
+states, differ = kept()
+places = {one["applied"] for one in states.values()}
+say(f"What the {len(NODES)} nodes keep, at change {', '.join(map(str, places))}: {'the same on each' if not differ else f'not the same on {differ}'}.")
+ends(
+    "off",
+    "may have 1" in before
+    and kept_out
+    and on
+    and meanwhile.startswith("mch_")
+    and "may have 1" in again
+    and same
+    and not differ
+    and len(places) == 1,
+    f"one command had every plugin off from change {at} on, on each of the {len(NODES)} nodes alike, while a machine ran on. "
+    "Turned on again, quota held its limit, and the nodes keep the same state",
+    "",
+)

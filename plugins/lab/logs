@@ -25,7 +25,7 @@ if grep -q 'the cluster is up$' "$out/up" 2>/dev/null; then
 fi
 
 # And each demo as it went.
-for demo in meter near quota spread guard shadow typescript stock; do
+for demo in meter near quota spread guard shadow typescript off stock move readme; do
     [ ! -s "$out/$demo.timing" ] || "${0%/*}/session" "$out/$demo" | annotate "how $demo went" notice
 done
 
@@ -34,12 +34,13 @@ done
 [ -n "${FAILED:-}" ] || exit 0
 # GitHub shows ten of these at most: those of what failed, and the workers'
 # before the control nodes'.
-for step in up meter near quota spread guard shadow typescript stock; do
+for step in up meter near quota spread guard shadow typescript off stock move readme; do
     ! grep -q '"holds": true' "$out/$step.json" 2>/dev/null || continue
     [ "$step" != up ] || ! grep -q 'the cluster is up$' "$out/up" 2>/dev/null || continue
     [ ! -f "$out/$step" ] || plain "$out/$step" | annotate "the end of $step"
 done
-for journal in "$out"/worker-*.journal "$out"/ctl-*.journal; do
+for journal in "$out"/worker-*.journal "$out"/ctl-*.journal "$out"/server.journal; do
+    [ -f "$journal" ] || continue
     warned=$(plain "$journal" 2>/dev/null | grep -E ' (WARN|ERROR) ' | cut -c1-400)
     [ -z "$warned" ] || annotate "$(basename "$journal" .journal) warns" <<<"$warned"
 done

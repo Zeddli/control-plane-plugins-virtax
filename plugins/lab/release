@@ -1,78 +1,49 @@
 #!/bin/bash
-# Makes a release of virtax with plugins in it, as virtax-install takes one
-# from anywhere: virtax's own 0.1.28, with the control, the worker and the
-# ingress program of this repository's build in place of its own. The guest,
-# the module of a worker's kernel and all the rest stay as virtax released
-# them.
+# Makes what a lab installs and is asked with: a release, to be served over
+# HTTP, and the programs that the demos run.
 #
-# usage: plugins/lab/release PROGRAMS OUT
-#   PROGRAMS   a folder with this build's virtax-control, virtax-worker,
-#              virtax-ingress, vx and metered. `own` makes virtax's release as
-#              it is, with nothing of this build, to hold ours against
-#   OUT        gets releases/0.1.28-lockstep, to be served over HTTP, and bin:
-#              vx, metered and, of virtax's own, virtax-install and the control
-#              program, as virtax-control-stock
+# usage: plugins/lab/release BUILT OUT
+#   BUILT   what plugins/release/build and plugins/lab/programs made. `own`
+#           makes virtax's own release as it is, with nothing of this build, to
+#           hold ours against
+#   OUT     gets releases/VERSION, unless it is there, and bin: vx,
+#           virtax-install, what plugins/lab/programs made, and of virtax's own
+#           the control program and the installer, as virtax-control-stock and
+#           virtax-install-stock
 set -euo pipefail
+shopt -s inherit_errexit
 
-programs=${1:?usage: plugins/lab/release PROGRAMS OUT}
-out=${2:?usage: plugins/lab/release PROGRAMS OUT}
-official=0.1.28
-version=$official-lockstep
-[ "$programs" != own ] || version=$official
-from=${VIRTAX_RELEASES:-https://storage.googleapis.com/virtax-releases}/releases/$official
+built=${1:?usage: plugins/lab/release BUILT OUT}
+out=${2:?usage: plugins/lab/release BUILT OUT}
+of=$(cd "$(dirname "$0")/../release" && pwd)
+version=$(cat "$of/version")
+official=${version%%-*}
 installer=virtax-install-linux-x86_64
 server=virtax-server-linux-x86_64.tar.gz
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-release=$out/releases/$version
-rm -rf "$release"
-mkdir -p "$release" "$out/bin" "$scratch/server"
+mkdir -p "$out/bin"
 
-fetch() { curl -fsSL --retry 5 -o "$2/$1" "$from/$1"; }
-# Fetches a file of virtax's release, which is what the release says it is.
-fetched() {
-    fetch "$1" "$2"
-    awk -v file="$1" '$2 == file || $2 == "*" file { print $1 "  " file }' "$scratch/SHA256SUMS" >"$scratch/sum"
-    (cd "$2" && sha256sum --check --quiet --strict "$scratch/sum")
-}
-
-fetch SHA256SUMS "$scratch"
-fetched manifest.json "$scratch"
-fetched "$server" "$scratch"
-fetched "$installer" "$scratch"
-fetched virtax-guest-x86_64.tar.gz "$release"
-fetched "$(sed -n 's/.*"host_module_deb": *"\([^"]*\)".*/\1/p' "$scratch/manifest.json")" "$release"
-install -m 0755 "$scratch/$installer" "$out/bin/virtax-install"
-
-if [ "$programs" = own ]; then
-    fetched vx-linux-x86_64.tar.gz "$scratch"
-    mkdir "$scratch/vx"
+"$of/theirs" "$scratch" "$installer" "$server" manifest.json
+if [ "$built" = own ]; then
+    release=$out/releases/$official
+    rm -rf "$release"
+    mkdir -p "$release" "$scratch/vx"
+    "$of/theirs" "$release" virtax-guest-x86_64.tar.gz "$(sed -n 's/.*"host_module_deb": *"\([^"]*\)".*/\1/p' "$scratch/manifest.json")"
+    mv "$scratch/$server" "$scratch/manifest.json" "$release/"
+    cp "$of/virtax.sums" "$release/SHA256SUMS"
+    "$of/theirs" "$scratch" vx-linux-x86_64.tar.gz
     tar -xzf "$scratch/vx-linux-x86_64.tar.gz" -C "$scratch/vx"
     install -m 0755 "$(find "$scratch/vx" -type f -name vx)" "$out/bin/vx"
-    cp "$scratch/SHA256SUMS" "$scratch/manifest.json" "$scratch/$server" "$release/"
-    echo "release $version, as virtax made it"
+    install -m 0755 "$scratch/$installer" "$out/bin/virtax-install"
+    echo "release $official, as virtax made it"
     exit 0
 fi
 
-install -m 0755 "$programs/vx" "$programs/metered" "$out/bin/"
-
+[ -d "$out/releases/$version" ] || "$of/make" "$built" "$out" x86_64
+mkdir "$scratch/server"
 tar -xzf "$scratch/$server" -C "$scratch/server"
 install -m 0755 "$scratch/server/bin/virtax-control" "$out/bin/virtax-control-stock"
-for program in virtax-control virtax-worker virtax-ingress; do
-    [ -f "$scratch/server/bin/$program" ]
-    install -m 0755 "$programs/$program" "$scratch/server/bin/$program"
-done
-tar -C "$scratch/server" -cf - . | gzip -1 >"$release/$server"
-
-# The rules a node of this build can apply go up to 1015.
-applies=$("$scratch/server/bin/virtax-control" applies)
-python3 - "$version" "$applies" <"$scratch/manifest.json" 3<&0 >"$release/manifest.json" <<'PYTHON'
-import json, sys
-manifest = json.load(open(3))
-manifest |= {"version": sys.argv[1], "applies": json.loads(sys.argv[2])}
-print(json.dumps(manifest, indent=2))
-PYTHON
-(cd "$release" && sha256sum -- * >"$scratch/sums" && mv "$scratch/sums" SHA256SUMS)
-echo "release $version applies the rules $applies:"
-(cd "$release" && du -h -- *)
+install -m 0755 "$scratch/$installer" "$out/bin/virtax-install-stock"
+install -m 0755 "$built"/x86_64/{vx,virtax-install} "$built"/lab/* "$out/bin/"

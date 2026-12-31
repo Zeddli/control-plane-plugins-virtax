@@ -7,7 +7,7 @@ set -uo pipefail
 lab=$(realpath "${1:?usage: plugins/lab/down LAB}")
 net=172.30.0
 [ -f "$lab/nodes" ] || { echo "$lab is no lab" >&2; exit 2; }
-kill "$(cat "$lab/served.pid")"
+[ ! -f "$lab/served.pid" ] || kill "$(cat "$lab/served.pid")"
 while read -r name _; do
     kill "$(cat "$lab/$name.pid")"
     sudo ip link delete "tap-$name"

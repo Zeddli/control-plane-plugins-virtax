@@ -6,16 +6,16 @@ turns the plugin off and on, and removes it.
 
 usage: LAB=... plugins/lab/typescript [COMMAND...]
   COMMAND  what runs the program, such as `bun sdk/typescript/try/plugins.ts`:
-           the one compiled into MODULES, unless given
+           the one that plugins/lab/programs compiled, unless given
 """
 
 import subprocess
 import sys
 
-from lab import CONTROLS, MODULES, bare, clear, ends, image, say, surroundings
+from lab import CONTROLS, LAB, MODULES, bare, clear, ends, image, say, surroundings
 
 bare()
-call = [*(sys.argv[1:] or [MODULES / "try-plugins"]), MODULES / "quota.wasm", image()]
+call = [*(sys.argv[1:] or [LAB / "bin/try-plugins"]), MODULES / "quota.wasm", image()]
 said = []
 with subprocess.Popen(
     call, env=surroundings(CONTROLS[0]), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
