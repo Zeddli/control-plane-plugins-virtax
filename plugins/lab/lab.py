@@ -93,7 +93,9 @@ def until(what, holds, seconds=120, but=lambda: ""):
         if found:
             return found
         if time.monotonic() > end:
-            sys.exit(f"FAIL: after {seconds} s still not: {what} {but()}")
+            say(f"FAIL: after {seconds} s still not: {what} {but()}")
+            stuck()
+            sys.exit(1)
         time.sleep(0.2)
 
 
@@ -166,6 +168,39 @@ def point_of(machine):
     remove(machine)
     [boot] = [disk["disk"] for disk in vx("point", "get", taken)["disks"] if disk["name"] == "boot"]
     return taken, boot
+
+
+def events_of(machine):
+    """What the events of the cluster say of a machine. vx goes on to follow
+    them, so it is stopped when it had the time to say what there is."""
+    call = [LAB / "bin/vx", "--json", "cluster", "events", "--after", "0", "--machine", machine]
+    try:
+        said = subprocess.run(call, env=surroundings(CONTROLS[0]), capture_output=True, timeout=2).stdout
+    except subprocess.TimeoutExpired as stopped:
+        said = stopped.stdout or b""
+    return [json.loads(line) for line in said.splitlines() if line.startswith(b"{")]
+
+
+def stuck():
+    """Says what the cluster knows of each machine that is to run and does not.
+    A demo that ends before its time says so: the machines are gone soon after,
+    and `slow` finds what the nodes wrote of them."""
+    late = [one["id"] for one in machines() if one["wanted"] == "running" and one["phase"] != "running"]
+    (LAB / "stuck.json").write_text(json.dumps(late) + "\n")
+    for machine in late:
+        say("", f"{machine} is to run and does not:", json.dumps(vx("machine", "get", machine)))
+        say(*(json.dumps(event) for event in events_of(machine)))
+
+
+def before_its_time(kind, error, trace):
+    sys.__excepthook__(kind, error, trace)
+    try:
+        stuck()
+    except Refused as refused:
+        say(f"what does not run is not known: {refused}")
+
+
+sys.excepthook = before_its_time
 
 
 def clear():

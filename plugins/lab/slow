@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """slow: why a start of the demo `near` took long. It says when the cluster's
 events have the machine created and running, and what the nodes wrote around
-the longest time that none of them wrote anything.
+the longest time that none of them wrote anything. Of a machine that did not
+run at all, in any demo, it says what the nodes wrote last.
 
 usage: plugins/lab/slow OUT
   OUT   the folder plugins/lab/logs keeps what they say in
@@ -11,13 +12,15 @@ import json
 import pathlib
 import re
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 
 # As many starts as one annotation of a GitHub run has room for, and as many
 # lines of each before the silence and after it.
 STARTS = 2
 LINES = 3
 WIDE = 190
+# And as many lines of a machine that never ran.
+LAST = 14
 
 
 def seconds(time):
@@ -30,8 +33,10 @@ out = pathlib.Path(sys.argv[1])
 noted = out / "near.slow.json"
 starts = json.loads(noted.read_text()) if noted.exists() else []
 print(f"{len(starts)} starts took over 2 s")
+noted = out / "stuck.json"
+stuck = json.loads(noted.read_text()) if noted.exists() else []
 lines = []
-for journal in sorted(out.glob("*.journal")) if starts else []:
+for journal in sorted(out.glob("*.journal")) if starts or stuck else []:
     for line in journal.read_text(errors="replace").splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         # What virtax writes has its own time, to the microsecond.
@@ -54,3 +59,7 @@ for start in starts[:STARTS]:
             print(f"  … {times[silence + 1] - times[silence]:.2f} s")
         when, node, program, said = during[at]
         print(f"  {when - began:.3f} {node} {program}: {said[:WIDE]}")
+for machine in stuck[:1]:
+    print(f"\n{machine} did not run. The last that the nodes wrote of it:")
+    for when, node, program, said in [line for line in lines if machine in line[3]][-LAST:]:
+        print(f"  {datetime.fromtimestamp(when, UTC):%H:%M:%S.%f} {node} {program}: {said[:WIDE]}")
