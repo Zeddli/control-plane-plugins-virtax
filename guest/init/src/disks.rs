@@ -526,7 +526,9 @@ fn made_over(root: &Path, at: &Path, usual: u32) -> Copied {
         copied.off_the_disk = !on_the_disk;
         on_the_disk
     });
-    let mounted = system(c"tmpfs", path, c"tmpfs", 0, c"");
+    // Mounted closed, root's alone, and opened to what the image gives it
+    // by [`owned_as`]: a place that cannot be given it stays closed.
+    let mounted = system(c"tmpfs", path, c"tmpfs", 0, c"mode=0700");
     if copied.off_the_disk {
         tracing::warn!(
             at = path,
@@ -577,6 +579,10 @@ fn made_over(root: &Path, at: &Path, usual: u32) -> Copied {
 /// `own` says, through its descriptor: the owner first, since a change of
 /// owner may clear a mode's set-id bits. Nothing when `placed` is no tmpfs.
 fn owned_as(placed: &File, (uid, gid, mode): (u32, u32, u32)) -> io::Result<()> {
+    #[cfg(test)]
+    if memory::REFUSED.get() {
+        return Err(io::Error::from_raw_os_error(libc::EPERM));
+    }
     let tmpfs = nix::sys::statfs::fstatfs(placed)
         .is_ok_and(|found| found.filesystem_type() == nix::sys::statfs::TMPFS_MAGIC);
     if !tmpfs {
@@ -1292,9 +1298,16 @@ mod way {
 
 #[cfg(test)]
 mod memory {
+    use std::cell::Cell;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     use super::*;
+
+    thread_local! {
+        /// Whether [`owned_as`] refuses, on this thread alone: a place in
+        /// memory that cannot be given its owner and mode.
+        pub(super) static REFUSED: Cell<bool> = const { Cell::new(false) };
+    }
 
     /// What an image's directory holds: a directory, a file, a link and a
     /// pipe, each with its own mode.
@@ -1393,7 +1406,7 @@ mod memory {
         }
         let _ = child.wait();
         assert!(
-            said.contains("test result: ok. 7 passed") && !said.contains("FAILED"),
+            said.contains("test result: ok. 8 passed") && !said.contains("FAILED"),
             "{said}"
         );
     }
@@ -1482,6 +1495,35 @@ mod memory {
         );
         let found = std::fs::metadata(&tmp).unwrap();
         assert_eq!((found.uid(), found.gid(), mode(&tmp)), (0, 0, 0o1777));
+    }
+
+    /// A place that cannot be given the owner and mode the image gives it
+    /// stays as it was mounted, root's alone with 0700, and the start goes
+    /// on: it fails closed, never open to every user.
+    #[test]
+    #[ignore = "run inside a mount namespace of its own by what_an_image_has_under_a_place_in_memory_is_in_it_in_a_namespace_of_its_own"]
+    fn inside_a_place_that_cannot_be_given_its_owner_and_mode_stays_closed() {
+        use std::os::unix::fs::MetadataExt;
+        crate::off_the_host::refuse_on_this_host(&[crate::off_the_host::Namespace::Mount]);
+        let disk = tempfile::tempdir().unwrap();
+        let run = disk.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(run.join("kept"), b"kept").unwrap();
+        REFUSED.set(true);
+        let made = memory_over(disk.path(), &run, RUN_USUAL);
+        REFUSED.set(false);
+        assert!(
+            matches!(made, Memory::Made(Copied { left: 0, .. })),
+            "the start goes on, and what the image has is copied: {made:?}"
+        );
+        assert_eq!(
+            nix::sys::statfs::statfs(&run).unwrap().filesystem_type(),
+            nix::sys::statfs::TMPFS_MAGIC
+        );
+        let found = std::fs::metadata(&run).unwrap();
+        assert_eq!((found.uid(), found.gid(), mode(&run)), (0, 0, 0o700));
+        assert_eq!(std::fs::read(run.join("kept")).unwrap(), b"kept");
     }
 
     /// A place that is another file system than the boot disk is not read:
