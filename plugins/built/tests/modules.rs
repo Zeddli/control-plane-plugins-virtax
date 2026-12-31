@@ -1,4 +1,4 @@
-//! The example plugins as they are built: that virtax takes them, that they do
+//! The plugins as they are built: that virtax takes them, that they do
 //! as modules what they do on their author's computer, and what they cost.
 
 use std::collections::BTreeMap;
@@ -163,7 +163,7 @@ fn asked_of(plugin: &Plugin, workers: usize, input: &[u8], of: &Settings) -> Ran
 }
 
 #[test]
-fn virtax_takes_every_example() {
+fn virtax_takes_every_plugin() {
     for (module, name, most) in [
         (NEAR, "near", 32 << 10),
         (QUOTA, "quota", 64 << 10),

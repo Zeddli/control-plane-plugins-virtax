@@ -12,7 +12,7 @@ own LICENSE file. The full text of the core license follows this summary.
    program helpers (program/, guest/program/), the dashboards (monitoring/),
    what runs control-plane plugins, what they are written with, tried on and
    released by (plugins/host/, plugins/types/, plugins/sdk/,
-   plugins/examples/, plugins/built/, plugins/lab/, plugins/release/) and
+   plugins/modules/, plugins/built/, plugins/lab/, plugins/release/) and
    README.md and CONTRIBUTING.md.
 
    License: LICENSES/Apache-2.0.txt

@@ -1,7 +1,7 @@
-"""What the demos share: the cluster that plugins/lab/up made, vx, and how a
-demo says what it found.
+"""What the tests share: the cluster that plugins/lab/up made, vx, and how a
+test says what it found.
 
-LAB is the folder `up` was given, and MODULES where the example plugins are,
+LAB is the folder `up` was given, and MODULES where the plugins are,
 when they are not where cargo puts them.
 """
 
@@ -19,18 +19,18 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 LAB = pathlib.Path(os.environ.get("LAB") or sys.exit("LAB is not set: it is the folder plugins/lab/up made")).resolve()
-EXAMPLES = pathlib.Path(__file__).resolve().parent.parent / "examples"
+PLUGINS = pathlib.Path(__file__).resolve().parent.parent
 # This build's release, and the one of virtax's own that it is made of.
-VERSION = (EXAMPLES.parent / "release/version").read_text().strip()
+VERSION = (PLUGINS / "release/version").read_text().strip()
 OFFICIAL = VERSION.split("-")[0]
-MODULES = pathlib.Path(os.environ.get("MODULES", EXAMPLES / "target/wasm32v1-none/release"))
+MODULES = pathlib.Path(os.environ.get("MODULES", PLUGINS / "modules/target/wasm32v1-none/release"))
 # What machines are made of: the same image from one registry or the other.
 IMAGES = ("docker.io/library/busybox:1.37", "public.ecr.aws/docker/library/busybox:1.37")
 
 NODES = dict(line.split() for line in (LAB / "nodes").read_text().splitlines())
 CONTROLS = [name for name in NODES if name.startswith("ctl-")]
 WORKERS = [name for name in NODES if name.startswith("worker-")]
-# What a machine runs and has, when a demo asks for nothing else.
+# What a machine runs and has, when a test asks for nothing else.
 SMALL = ("--cpus", 1, "--memory", "256M")
 IDLE = ("--", "sleep", "infinity")
 # The machines that did not come to run, for `slow`.
@@ -153,7 +153,7 @@ def at_once(things, do):
 
 def until(what, holds, seconds=120, but=lambda: ""):
     """Looks again and again until `holds` gives something, and gives that.
-    When it takes too long the demo ends, with what `but` says there is."""
+    When it takes too long the test ends, with what `but` says there is."""
     end = time.monotonic() + seconds
     while True:
         found = holds()
@@ -231,7 +231,7 @@ def booted(*words):
     """A machine with these words of `vx machine create` that boots from the
     image, once it runs. Two virtual machines deep one hangs now and then
     before it has started, though most are up in ten seconds. That is no word
-    on what a demo is about: it says so, and what the machine wrote to its
+    on what a test is about: it says so, and what the machine wrote to its
     serial port last, and goes on with another."""
     for more in (2, 1, 0):
         machine = vx("machine", "create", disks(1)[0], *words)["id"]
@@ -281,7 +281,7 @@ def events_of(machine):
 
 def stuck(*late):
     """Says what the cluster knows of these machines, or of each that is to run
-    and does not. A demo that ends before its time says so: the machines are
+    and does not. A test that ends before its time says so: the machines are
     gone soon after, and `slow` finds what the nodes wrote of them."""
     late = late or [one["id"] for one in machines() if one["wanted"] == "running" and one["phase"] != "running"]
     with STUCK:
@@ -314,7 +314,7 @@ def plugins():
 
 
 def bare():
-    """Removes every machine and every plugin, whichever demo left it there.
+    """Removes every machine and every plugin, whichever test left it there.
     What is seen next is virtax by itself."""
     clear()
     for plugin in plugins():
@@ -322,7 +322,7 @@ def bare():
 
 
 def install(plugin, *settings):
-    """Installs an example plugin, in place of the one there may be of an
+    """Installs a plugin, in place of the one there may be of an
     earlier try."""
     if plugin in plugins():
         vx("plugin", "remove", plugin)
@@ -335,7 +335,7 @@ def say(*lines):
 
 
 class Typed:
-    """What a demo says that types commands as a person would: it is the demo's
+    """What a test says that types commands as a person would: it is the test's
     page, too."""
 
     def __init__(self):
@@ -373,16 +373,16 @@ def table(head, *rows):
     return "\n".join("| " + " | ".join(row) + " |" for row in (head, ["---"] * len(head), *rows))
 
 
-def ends(demo, holds, found, page):
-    """Ends a demo with whether what it is to show holds, in a sentence. A run
+def ends(test, holds, found, page):
+    """Ends a test with whether what it is about holds, in a sentence. A run
     on GitHub shows the sentence and the page on its own page, too."""
     word = "PASS" if holds else "FAIL"
     say("", f"{word}: {found}")
-    result = {"demo": demo, "holds": bool(holds), "found": found, "page": page}
-    (LAB / f"{demo}.json").write_text(json.dumps(result) + "\n")
+    result = {"test": test, "holds": bool(holds), "found": found, "page": page}
+    (LAB / f"{test}.json").write_text(json.dumps(result) + "\n")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as to:
-            to.write(f"### {demo}: {word}\n\n{found}\n\n{page}\n\n")
+            to.write(f"### {test}: {word}\n\n{found}\n\n{page}\n\n")
         told = f"{found}\n\n{page}".replace("%", "%25").replace("\n", "%0A")
-        say(f"::{'notice' if holds else 'error'} title={demo}::{told}")
+        say(f"::{'notice' if holds else 'error'} title={test}::{told}")
     sys.exit(not holds)

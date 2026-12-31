@@ -10,7 +10,7 @@ On your own computer, which reaches the servers over SSH:
 curl -fsSL https://github.com/@REPOSITORY@/releases/download/releases/@VERSION@/install.sh | sh
 ```
 
-It puts `vx` and `virtax-install` into `~/.local/bin`, and the five example plugins into `./virtax-plugins`.
+It puts `vx` and `virtax-install` into `~/.local/bin`, and the five plugins into `./virtax-plugins`.
 
 **A new cluster:** `virtax-install init` writes `cluster.toml`. Put your servers in it, then run `virtax-install up cluster.toml`.
 

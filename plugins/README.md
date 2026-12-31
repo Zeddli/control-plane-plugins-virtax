@@ -14,35 +14,34 @@ A plugin is one WebAssembly file that takes part in what a virtax cluster decide
 
 It reads the cluster as it is at that place in the log, its own settings and its own rows. It has no network, no files, no clock and no random numbers. What it is told of the time is the log's (below).
 
-## The examples
+## The five plugins
 
 | Plugin | What it does |
 | --- | --- |
-| [`near`](examples/near/src/lib.rs) | Puts a machine on the worker that has the memory it shares with others of the same point |
-| [`quota`](examples/quota/src/lib.rs) | Limits the machines, the processors and the memory a team may have |
-| [`meter`](examples/meter/src/lib.rs) | Adds up the memory and the processor time each team uses, and says what that costs |
-| [`spread`](examples/spread/src/lib.rs) | Keeps the machines of one service on different workers, so that no worker takes all of it down |
-| [`guard`](examples/guard/src/lib.rs) | Keeps machines, disks and points with a label from being removed, or for a while everything |
-| [`chaos`](examples/chaos/src/lib.rs) | Misbehaves in every way a plugin can. It is for the tests |
+| [`near`](modules/near/src/lib.rs) | Puts a machine on the worker that has the memory it shares with others of the same point |
+| [`quota`](modules/quota/src/lib.rs) | Limits the machines, the processors and the memory a team may have |
+| [`meter`](modules/meter/src/lib.rs) | Adds up the memory and the processor time each team uses, and says what that costs |
+| [`spread`](modules/spread/src/lib.rs) | Keeps the machines of one service on different workers, so that no worker takes all of it down |
+| [`guard`](modules/guard/src/lib.rs) | Keeps machines, disks and points with a label from being removed, or for a while everything |
 
-Build them, and check one with no cluster:
+A release has these as files. To build them yourself, and check one with no cluster:
 
 ```bash
-(cd plugins/examples && cargo build --release --target wasm32v1-none)
-cargo run -p virtax-cli -- plugin check --file plugins/examples/target/wasm32v1-none/release/quota.wasm
+(cd plugins/modules && cargo build --release --target wasm32v1-none)
+cargo run -p virtax-cli -- plugin check --file plugins/modules/target/wasm32v1-none/release/quota.wasm
 ```
 
 ## Using them
 
 Every node of the cluster has to run this build, and `vx` has to be this build's. [Running a cluster with plugins](OPERATING.md) says how to install it on servers of your own, new ones or a cluster that runs virtax's own release already, and how such a cluster goes back.
 
-A machine says whose it is with a label, such as `--label team=blue`. `blue` stands for one of your teams here: the plugins know no names but those in your labels.
+A machine says whose it is with a label, such as `--label team=payments`. The plugins know no names but those in your labels, so the teams are yours to name.
 
 ```bash
 vx plugin install --file near.wasm
-vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
+vx plugin install --file quota.wasm --set team.payments.machines=10 --set team.payments.memory=64GiB
 vx plugin install --file meter.wasm
-vx plugin set quota team.blue.machines=20
+vx plugin set quota team.payments.machines=20
 vx plugin list
 vx plugin get quota
 ```
@@ -360,7 +359,7 @@ fn admit(change: &Admit, _: &Cluster) -> Verdict {
 }
 ```
 
-To build it, copy the folder [`examples/near`](examples/near) and put this in its `src/lib.rs`. Give it its name in its `Cargo.toml` and among the members in [`examples/Cargo.toml`](examples/Cargo.toml). Its `build.rs` says how much memory it has.
+To build it, copy the folder [`modules/near`](modules/near) and put this in its `src/lib.rs`. Give it its name in its `Cargo.toml` and among the members in [`modules/Cargo.toml`](modules/Cargo.toml). Its `build.rs` says how much memory it has.
 
 `machines_that_grew` are those a change makes, starts or gives more to, so a rule that looks at them never stands in the way of a change that takes less. The crate [`lockstep-plugin`](sdk/src/lib.rs) has the rest: what a plugin can read of the cluster, its rows, its calls, and a cluster made up in memory to test it on. `guard` is 256 lines with its tests.
 
@@ -371,8 +370,8 @@ To build it, copy the folder [`examples/near`](examples/near) and put this in it
 | [`types`](types) | The messages a plugin is handed and answers with |
 | [`host`](host) | What runs a module: the checks before it is installed, the fuel, the functions it may call |
 | [`sdk`](sdk) | `lockstep-plugin` |
-| [`examples`](examples), [`built`](built) | The plugins, and their modules for the tests |
-| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a demo of each plugin on them, what becomes of a node without plugins, and how a cluster of virtax's own goes over |
+| [`modules`](modules), [`built`](built) | The five plugins, and what the tests take them from. A sixth, [`chaos`](modules/chaos/src/lib.rs), misbehaves in every way a plugin can: it is for the tests alone, and no release has it |
+| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a test of each plugin on them, what becomes of a node without plugins, and how a cluster of virtax's own goes over |
 | [`release`](release) | What makes a release of this build, installs it on an operator's computer and publishes it |
 | [`try`](try) | virtax's own, for guest services. It has nothing to do with these plugins |
 

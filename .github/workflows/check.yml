@@ -162,20 +162,20 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo fmt --all --check
-          (cd plugins/examples && cargo fmt --all --check)
+          (cd plugins/modules && cargo fmt --all --check)
 
       - name: Lint
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo clippy --locked --workspace --all-targets
-          (cd plugins/examples && cargo clippy --locked --workspace --release --target wasm32v1-none)
+          (cd plugins/modules && cargo clippy --locked --workspace --release --target wasm32v1-none)
 
-      - name: Test the example plugins
+      - name: Test the five plugins
         run: |
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
-          cd plugins/examples && cargo test --locked
+          cd plugins/modules && cargo test --locked
 
   # The other clients speak by the same .proto files, which have the plugins'
   # calls now.

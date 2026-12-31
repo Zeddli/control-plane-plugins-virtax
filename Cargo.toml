@@ -47,7 +47,7 @@ members = [
     "worker/vmm/try/channel-guest",
     "worker/vmm/try/prefault",
 ]
-exclude = ["ingress/ebpf", "plugins/examples", "worker/ebpf"]
+exclude = ["ingress/ebpf", "plugins/modules", "worker/ebpf"]
 
 [workspace.package]
 version = "0.0.0"

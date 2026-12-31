@@ -22,7 +22,7 @@ on:
       - "plugins/lab/soak"
       - "plugins/lab/here"
       - "plugins/host/**"
-      - "plugins/examples/**"
+      - "plugins/modules/**"
       - "cluster/src/**"
       - ".github/workflows/soak.yml"
 

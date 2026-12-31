@@ -2,8 +2,8 @@
 //!
 //! A machine belongs to the team its `team` label names, or the label that
 //! the setting `label` names. An operator gives a team limits by settings such
-//! as `team.blue.memory=64GiB`, `team.blue.cpus=32` and
-//! `team.blue.machines=10`, and every team that has none of its own by
+//! as `team.payments.memory=64GiB`, `team.payments.cpus=32` and
+//! `team.payments.machines=10`, and every team that has none of its own by
 //! settings such as `default.machines=5`.
 //!
 //! - A machine counts while it is wanted running or paused. One that is
@@ -18,7 +18,7 @@
 //!   default either, a team may have as much as it likes: whoever makes up the
 //!   name of a team is held by the defaults alone. `default.machines=0` lets
 //!   only the teams have machines that were given a limit for them, and
-//!   `team.blue.machines=unlimited` takes the default off a team.
+//!   `team.payments.machines=unlimited` takes the default off a team.
 //!
 //! virtax asks once a change is made and before it counts, one change after
 //! the other, so what this plugin reads is what the team would have. Two

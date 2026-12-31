@@ -1,6 +1,6 @@
 import { failed, MiB, type Client, type Machine, type OciImage, type Plugin, type PluginRow } from "virtax";
 
-/** Says how many machines each team may have. `quota` is the plugin plugins/examples/quota, which is installed when the cluster does not have it yet. */
+/** Says how many machines each team may have. `quota` is the plugin plugins/modules/quota, which is installed when the cluster does not have it yet. */
 export async function limitTeams(client: Client, quota: Uint8Array, machines: Readonly<Record<string, number>>): Promise<Plugin> {
   const limits = Object.fromEntries(Object.entries(machines).map(([team, most]) => [`team.${team}.machines`, String(most)]));
   const [installed] = await client.plugin.list({ name: "quota" });

@@ -1,4 +1,4 @@
-//! Builds the example plugins for WebAssembly, in their own workspace.
+//! Builds the plugins for WebAssembly, in their own workspace.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,15 +7,15 @@ const PLUGINS: [&str; 6] = ["near", "quota", "meter", "spread", "guard", "chaos"
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
-    let examples = Path::new("../examples");
+    let modules = Path::new("../modules");
     for watched in ["Cargo.toml", "Cargo.lock"] {
         println!(
             "cargo::rerun-if-changed={}",
-            examples.join(watched).display()
+            modules.join(watched).display()
         );
     }
     for package in PLUGINS
-        .map(|plugin| examples.join(plugin))
+        .map(|plugin| modules.join(plugin))
         .into_iter()
         .chain(["../sdk", "../types"].map(PathBuf::from))
     {
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let target = out.join("target");
     let mut cargo = Command::new("cargo");
     cargo
-        .current_dir(examples)
+        .current_dir(modules)
         .args([
             "build",
             "--release",
@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = cargo.status()?;
     if !status.success() {
         return Err(format!(
-            "building the example plugins failed: {status}; they need the target wasm32v1-none, which rust-toolchain.toml names"
+            "building the plugins failed: {status}; they need the target wasm32v1-none, which rust-toolchain.toml names"
         )
         .into());
     }

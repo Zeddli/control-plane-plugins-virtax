@@ -1,6 +1,6 @@
 [package]
 name = "lockstep-built"
-description = "The example plugins as the modules they are built into, for tests and demos."
+description = "The plugins as the modules they are built into, for the tests."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

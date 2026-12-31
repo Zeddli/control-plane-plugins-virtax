@@ -9,7 +9,7 @@
 #           nodes     virtax-control and virtax-ingress, and what the rules and
 #                     the build are that nodes tell each other
 #           tools     vx and virtax-install
-#           plugins   the five example plugins: the same file everywhere
+#           plugins   the five plugins: the same file everywhere
 #           sdk       the TypeScript SDK's package
 #           All of them, when none is named. virtax's release profile makes
 #           each program whole, and linking the worker alone takes 10 GiB of
@@ -79,10 +79,10 @@ print(*said, sep="\n")' >"$built/$machine/cluster"
         ;;
     tools) programs virtax-cli virtax-install : vx virtax-install ;;
     plugins)
-        (cd plugins/examples && cargo build --release --locked --target wasm32v1-none)
+        (cd plugins/modules && cargo build --release --locked --target wasm32v1-none)
         mkdir -p "$built/plugins"
         for plugin in near quota meter spread guard; do
-            install -m 0644 "${CARGO_TARGET_DIR:-plugins/examples/target}/wasm32v1-none/release/$plugin.wasm" "$built/plugins/"
+            install -m 0644 "${CARGO_TARGET_DIR:-plugins/modules/target}/wasm32v1-none/release/$plugin.wasm" "$built/plugins/"
         done
         ;;
     sdk)

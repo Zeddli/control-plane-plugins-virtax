@@ -5,7 +5,7 @@
 # It is virtax's own release of the version that `version` begins with, of
 # which each file is held against `virtax.sums`. This repository's
 # virtax-control, virtax-worker, virtax-ingress, vx and virtax-install take the
-# place of theirs, and the example plugins come with it. The guest, the module
+# place of theirs, and the five plugins come with it. The guest, the module
 # of a worker's kernel and all the rest stay, byte for byte, as virtax released
 # them.
 #

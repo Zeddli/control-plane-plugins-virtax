@@ -2,7 +2,7 @@
 # Puts what an operator of virtax with plugins needs on this computer, which is
 # one that reaches the servers and is none of them: vx and virtax-install in
 # VIRTAX_INSTALL_DIR, which is ~/.local/bin when it is not given, and the five
-# example plugins in VIRTAX_PLUGINS_DIR, ./virtax-plugins when not given. Each
+# plugins in VIRTAX_PLUGINS_DIR, ./virtax-plugins when not given. Each
 # file is held against the release's SHA256SUMS. It wants no root, and changes
 # nothing else. The servers get the rest from virtax-install.
 set -eu

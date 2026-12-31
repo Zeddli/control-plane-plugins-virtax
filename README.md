@@ -21,11 +21,11 @@ Five come with it. This is what they did on 18 real clusters, each started anew,
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
-| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 478 MiB held. With `near` all are on one worker, which loads it once: **255 to 263 MiB** |
-| [`spread`](plugins/examples/spread/src/lib.rs) keeps the machines of one service on different workers | Four machines of one service, while one worker has a larger machine already | virtax alone goes by memory and puts all 4 on the other worker. With `spread` there are **2 on each**: two are left if a worker is lost |
-| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 71 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
-| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 116 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
-| [`guard`](plugins/examples/guard/src/lib.rs) keeps what has the label `protected` from being removed | A script that removes every machine with its disks | Without a plugin nothing is left. With `guard` **the database and its disk stay**, and the script is told why |
+| [`near`](plugins/modules/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 478 MiB held. With `near` all are on one worker, which loads it once: **255 to 263 MiB** |
+| [`spread`](plugins/modules/spread/src/lib.rs) keeps the machines of one service on different workers | Four machines of one service, while one worker has a larger machine already | virtax alone goes by memory and puts all 4 on the other worker. With `spread` there are **2 on each**: two are left if a worker is lost |
+| [`quota`](plugins/modules/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 71 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`meter`](plugins/modules/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 116 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
+| [`guard`](plugins/modules/guard/src/lib.rs) keeps what has the label `protected` from being removed | A script that removes every machine with its disks | Without a plugin nothing is left. With `guard` **the database and its disk stay**, and the script is told why |
 
 ## How to run it
 
@@ -132,7 +132,7 @@ virtax 0.1.29 has nothing of this:
 | A release to install, which is virtax's own with five programs of this build, and [a dashboard and alerts](plugins/OPERATING.md#what-to-watch) for whoever runs it | [`plugins/release`](plugins/release), [`plugins/OPERATING.md`](plugins/OPERATING.md) |
 | `vx plugin …`, a plugin service in the control API, `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate | [`cli/src/plugin.rs`](cli/src/plugin.rs), [`plugin.proto`](control/api/proto/virtax/control/plugin.proto) |
 | A crate to write plugins with. [A whole one](plugins/README.md#writing-one) is fifteen lines, and is tested on a cluster made up in memory | [`plugins/sdk`](plugins/sdk/src/lib.rs) |
-| Five plugins, and a lab that starts real clusters and shows each of them | [`plugins/examples`](plugins/examples), [`plugins/lab`](plugins/lab) |
+| Five plugins, and a lab that starts real clusters and tests each of them there | [`plugins/modules`](plugins/modules), [`plugins/lab`](plugins/lab) |
 
 ## Why it is hard
 
@@ -168,7 +168,7 @@ virtax is built to be built on, usually for a product with many customers. It kn
 | --- | --- |
 | Whoever builds a product on virtax | What a product with many customers needs first is there: limits for each of them (`quota`), sums to bill by (`meter`), guard rails (`guard`, `spread`), and less memory for machines from the same point (`near`). Each is one command, and no service to write, to run and to keep up |
 | Whoever has a rule of their own | The rule is a small program, tried in shadow on the running cluster before it counts, and no fork of virtax that has to follow every release |
-| Whoever writes plugins for others | One file runs on every cluster that has this host, whatever its processors. The crate and the examples are under Apache-2.0, so a plugin is its author's, to give away or to sell |
+| Whoever writes plugins for others | One file runs on every cluster that has this host, whatever its processors. The crate and the five plugins are under Apache-2.0, so a plugin is its author's, to give away or to sell |
 | virtax | The core stays small, as what differs from customer to customer is a file and no option. Products that are finished sooner come sooner to the day they buy a license. And [Virtax Apps](#what-we-are-working-on-next) could bring their limits and their metering along as plugins |
 
 ## Limits and licenses
