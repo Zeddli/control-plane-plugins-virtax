@@ -223,7 +223,7 @@ test("a cluster whose nodes do not all have plugins says what it waits for", asy
   cluster = await control({
     handlers: {
       "Plugin.Install": () => {
-        throw new Failed("unavailable", "the cluster's nodes do not all run a build that can do this yet", { needs: 1013, agreed: 13, waits_for: ["ctl-2"] }, "virtax.control.machine.RulesNotAgreed");
+        throw new Failed("unavailable", "the cluster's nodes do not all run a build that can do this yet", { needs: 1013, agreed: 15, waits_for: ["ctl-2"] }, "virtax.control.machine.RulesNotAgreed");
       },
     },
   });
@@ -233,7 +233,7 @@ test("a cluster whose nodes do not all have plugins says what it waits for", asy
     class: "unavailable",
     code: "rules-not-agreed",
     needs: 1013,
-    agreed: 13,
+    agreed: 15,
     waitsFor: ["ctl-2"],
     message: "the cluster's nodes do not all run a build that can do this yet",
   });
