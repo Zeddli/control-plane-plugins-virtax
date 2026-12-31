@@ -252,6 +252,14 @@ def plugins():
     return {plugin["name"] for plugin in vx("plugin", "list")["plugins"]}
 
 
+def bare():
+    """Removes every machine and every plugin, whichever demo left it there.
+    What is seen next is virtax by itself."""
+    clear()
+    for plugin in plugins():
+        vx("plugin", "remove", plugin)
+
+
 def install(plugin, *settings):
     """Installs an example plugin, in place of the one there may be of an
     earlier try."""

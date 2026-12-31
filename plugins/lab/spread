@@ -12,7 +12,7 @@ usage: LAB=... plugins/lab/spread
 from collections import Counter
 
 from lab import CONTROLS, IDLE, SMALL, WORKERS
-from lab import clear, disks, ends, install, machines, plugins, remove, say, table, until, vx
+from lab import bare, clear, disks, ends, install, machines, remove, say, table, until, vx
 
 MACHINES = 4
 WEB = ("--label", "service=web")
@@ -41,9 +41,7 @@ def told(name, on):
     return [name, *(on[worker] for worker in WORKERS), f"{MACHINES - most} of {MACHINES}"]
 
 
-clear()
-if "spread" in plugins():
-    vx("plugin", "remove", "spread")
+bare()
 larger = vx("machine", "create", disks(1)[0], "--label", "service=reports", *LARGER, *IDLE)["on"]
 say(f"{larger} has a machine of {LARGER[-1]}iB. A service called web is to have {MACHINES} of {SMALL[-1]}iB.", "")
 

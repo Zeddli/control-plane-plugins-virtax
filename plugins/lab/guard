@@ -9,7 +9,7 @@ usage: LAB=... plugins/lab/guard
 import itertools
 
 from lab import CONTROLS, IDLE, SMALL
-from lab import Refused, Typed, at_once, clear, disks, ends, machines, plugins, until, vx
+from lab import Refused, Typed, at_once, bare, clear, disks, ends, machines, until, vx
 
 DATABASE, DATA, OTHERS = "shop-db", "orders", 3
 PROTECTED = ("--label", "protected=yes")
@@ -71,9 +71,7 @@ def told_all(*words):
     return ended == 0, " ".join(said)
 
 
-clear()
-if "guard" in plugins():
-    vx("plugin", "remove", "guard")
+bare()
 page.told(f"{DATABASE} and its disk, {DATA}, have the label protected=yes. {OTHERS} more machines have none.")
 page.told("A script that is to clean up removes every machine, with its disks.", "")
 refused, machines_left, data_left = nothing = round_of()
