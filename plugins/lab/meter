@@ -18,8 +18,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
-from lab import (CONTROLS, IDLE, LAB, Refused, booted, clear, disks, ends, install, leader, machines, plugins, point_of, say,
-                 ssh, table, until, vx)
+from lab import (CONTROLS, IDLE, LAB, Refused, booted, clear, disks, ends, install, leader, machines, plugins, point_of,
+                 remove, say, ssh, stuck, table, until, vx)
 
 SECONDS = 60
 KILLED_AFTER = (12, 36)
@@ -58,7 +58,8 @@ def ready(team):
 def churn(team, node, point, spare, end):
     """Has two machines of a team run, and stops the older of them again and
     again. One start in five is of a machine that was stopped before. Gives how
-    long each thing took."""
+    long each thing took. One that hangs as it boots, as `booted` knows them,
+    is taken away: it never ran, and both counts have to know that."""
     up, stopped, took = [], [], {did: [] for did in DID}
 
     def create(disk, at):
@@ -83,7 +84,15 @@ def churn(team, node, point, spare, end):
             else:
                 did, disk = FRESH, spare.pop()
                 machine = asked(node, lambda at: create(disk, at))
-            asked(node, lambda at: vx("machine", "wait", machine, "running", at=at))
+            try:
+                asked(node, lambda at: vx("machine", "wait", machine, "running", at=at, seconds=45))
+            except Refused as refused:
+                if refused.kind != "late":
+                    raise
+                stuck(machine)
+                say(f"  {machine} hung as it booted, and is taken away")
+                remove(machine)
+                continue
             up.append(machine)
         took[did].append(time.monotonic() - began)
         time.sleep(random.uniform(0, 0.5))
