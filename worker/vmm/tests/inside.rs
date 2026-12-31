@@ -1319,6 +1319,138 @@ async fn a_machine_s_own_users_listen_below_1024_and_ping_and_its_dev_null_stays
     stopped(running, vmm).await;
 }
 
+/// A machine held still for a moment is running to whoever calls it: an exec
+/// and a call asked while it is held wait for the hold to end and are carried
+/// then, and an exec open since before the hold is not ended by it. A machine
+/// paused otherwise still refuses what is asked anew (control/inside).
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn what_is_asked_of_a_machine_held_still_waits_for_the_hold_and_is_carried() {
+    let (work, boot) = (wanted("VIRTAX_TRY_WORK"), wanted("VIRTAX_TRY_BOOT"));
+    let (running, mut vmm) = booted(&work, &boot).await;
+    let mut before = vmm.clone();
+    let open = tokio::spawn(async move {
+        exec(
+            &mut before,
+            command(&["sh", "-c", "sleep 1; echo before"]),
+            &[],
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    vmm.pause(PauseRequest { still: true })
+        .await
+        .expect("the machine is held still");
+    let mut asking = vmm.clone();
+    let asked = tokio::spawn(async move { which(&mut asking).await });
+    let mut execing = vmm.clone();
+    let execed = tokio::spawn(async move { said(&mut execing, "echo alive").await });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    // What waits is not the hold's to wait for: its save and its resume are
+    // answered at once, the calls still waiting.
+    let saving = Instant::now();
+    vmm.save(SaveRequest::default())
+        .await
+        .expect("the machine's state is taken while calls wait");
+    assert!(
+        saving.elapsed() < Duration::from_secs(2),
+        "the save took {:?}",
+        saving.elapsed()
+    );
+    assert!(
+        !asked.is_finished(),
+        "a call into a machine held still is answered before the hold ends, or refused"
+    );
+    assert!(
+        !execed.is_finished(),
+        "an exec into a machine held still ends before the hold does"
+    );
+    let resuming = Instant::now();
+    vmm.resume(ResumeRequest::default())
+        .await
+        .expect("the hold ends");
+    assert!(
+        resuming.elapsed() < Duration::from_secs(2),
+        "the resume took {:?}",
+        resuming.elapsed()
+    );
+    let library = tokio::time::timeout(Duration::from_secs(10), asked)
+        .await
+        .expect("the call is answered once the hold ends")
+        .expect("its task")
+        .expect("the call is carried, not refused for the hold");
+    assert_eq!(library, wanted("VIRTAX_TRY_LIBRARY"));
+    let alive = tokio::time::timeout(Duration::from_secs(10), execed)
+        .await
+        .expect("the exec runs once the hold ends")
+        .expect("its task");
+    assert_eq!(alive, "alive");
+    let open = tokio::time::timeout(Duration::from_secs(10), open)
+        .await
+        .expect("the exec open since before the hold ends")
+        .expect("its task");
+    assert_eq!(open.output.trim(), "before", "{}", open.errors);
+    assert_eq!(open.exited, Some(init::exited::Exited::Code(0)));
+
+    vmm.pause(PauseRequest { still: false })
+        .await
+        .expect("the machine pauses");
+    let refused = which(&mut vmm)
+        .await
+        .expect_err("a paused machine refuses a call asked anew");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
+    vmm.resume(ResumeRequest::default())
+        .await
+        .expect("the machine resumes");
+    stopped(running, vmm).await;
+}
+
+/// A machine stopped while it is held still ends what waits on the hold, as a
+/// stop ends what is open into it: nothing is left waiting on a machine that
+/// is gone (control/inside).
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn what_waits_on_a_hold_ends_when_the_machine_is_stopped() {
+    let (work, boot) = (wanted("VIRTAX_TRY_WORK"), wanted("VIRTAX_TRY_BOOT"));
+    let (running, mut vmm) = booted(&work, &boot).await;
+    vmm.pause(PauseRequest { still: true })
+        .await
+        .expect("the machine is held still");
+    let mut asking = vmm.clone();
+    let asked = tokio::spawn(async move { which(&mut asking).await });
+    let mut execing = vmm.clone();
+    let execed = tokio::spawn(async move {
+        let mut talk = Talk::open(
+            &mut execing,
+            "/virtax.init.Init/Exec",
+            &command(&["echo", "alive"]),
+        )
+        .await?;
+        talk.next::<init::Written>().await.map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !asked.is_finished() && !execed.is_finished(),
+        "they wait on the hold"
+    );
+    vmm.stop(StopRequest { grace: None })
+        .await
+        .expect("the machine stops");
+    let asked = tokio::time::timeout(Duration::from_secs(10), asked)
+        .await
+        .expect("the call ends with the machine's stop")
+        .expect("its task");
+    let refused = asked.expect_err("a stopped machine answers no call");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
+    let execed = tokio::time::timeout(Duration::from_secs(10), execed)
+        .await
+        .expect("the exec ends with the machine's stop")
+        .expect("its task");
+    let refused = execed.expect_err("a stopped machine runs no exec");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
+    running.stop().await;
+}
+
 /// A /tmp the boot disk at `boot` has as a link to `to` is left as it is:
 /// no place in memory is made where it leads (`led`, or nothing made there
 /// when it leads nowhere), and init says so once. The boot disks are the one
