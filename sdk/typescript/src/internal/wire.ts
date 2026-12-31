@@ -311,9 +311,10 @@ export function waitForLeaderUpTo(ms: number | undefined): void {
 
 // A call whose answer is due at once is answered within 60 s, or fails as its connection lost and is given up: a stream
 // lost while its connection lives (pings answered, the socket open) is otherwise waited on for ever, as some bun before
-// 1.3.7 loses one in a hundred on a connection that is kept. An upload has the 60 s from the last piece it sent, a read
-// from the last piece it was given, and a call both ways for its headers from its first message. A call that waits by
-// design, a wait, a follow, an exec or a tunnel, has no such bound of its own.
+// 1.3.7 loses one in a hundred on a connection that is kept. An upload has the 60 s from the last piece it sent, not
+// counting the time its caller takes to hand on the next; a read from the last piece it was given; and a call both ways
+// for its headers from its first message. A call that waits by design, a wait, a follow, an exec or a tunnel, has no
+// such bound of its own. The bound is the client's own and is never sent to the node.
 export const answerWithin = 60_000;
 let answerWithinNow = answerWithin;
 
@@ -584,7 +585,7 @@ export class Wire {
     const messages = {
       "does-not-answer": at === undefined ? "no control node of the API answers" : `${at} does not answer`,
       broke: at === undefined ? "the connection to a control node broke before it answered" : `the connection to ${at} broke before it answered`,
-      silent: `${at ?? "the control node"} did not answer within ${answerWithinNow / 1000} s, so the call is taken as its connection lost and given up`,
+      silent: `${at ?? "a control node"} did not answer within ${answerWithinNow / 1000} s, and the call was given up`,
       untrusted: `${at} shows a certificate that is not trusted here`,
       misnamed: `${at} shows a certificate for another name`,
     };
@@ -592,13 +593,23 @@ export class Wire {
     return new VirtaxError({ class: "unavailable", code: codes[what], message: messages[what] });
   }
 
+  /** A call given up unanswered: failed as its connection lost, and the next call goes to another node, as after a
+   * connection that broke. */
+  #silent(): VirtaxError {
+    this.#moveOn();
+    return this.#plain("silent");
+  }
+
+  #moveOn(): void {
+    if (this.#outside !== undefined) return;
+    if (this.#leader !== undefined) this.#leader = undefined;
+    else this.#next += 1;
+    if (!this.#closed) void this.findLeader();
+  }
+
   #failed(error: grpc.ServiceError): VirtaxError {
     const local = error.code === grpc.status.UNAVAILABLE && !error.metadata?.get("content-type").length;
-    if (this.#outside === undefined && error.code === grpc.status.UNAVAILABLE && !error.metadata?.get("grpc-status-details-bin").length) {
-      if (this.#leader !== undefined) this.#leader = undefined;
-      else this.#next += 1;
-      if (!this.#closed) void this.findLeader();
-    }
+    if (error.code === grpc.status.UNAVAILABLE && !error.metadata?.get("grpc-status-details-bin").length) this.#moveOn();
     return local ? this.#plain("broke") : failureOf(error);
   }
 
@@ -639,12 +650,13 @@ export class Wire {
         }
         // Given up between the connection and the call: nothing is sent.
         if (signal?.aborted) return reject(signal.reason);
-        const bounded = !waitsByDesign.has(operation) && options.deadline === undefined;
-        const timed = bounded ? { ...options, deadline: Date.now() + answerWithinNow } : options;
-        const call = client.makeUnaryRequest(found.path, found.requestSerialize, found.responseDeserialize, request, this.#metadata, timed, (error, answer) => {
+        // The bound is the client's own, never sent to the node as a deadline: the node goes on with a call it took.
+        const silence = new Silence();
+        const call = client.makeUnaryRequest(found.path, found.requestSerialize, found.responseDeserialize, request, this.#metadata, options, (error, answer) => {
           signal?.removeEventListener("abort", abort);
-          if (error && bounded && error.code === grpc.status.DEADLINE_EXCEEDED && !signal?.aborted) {
-            const failure = this.#plain("silent");
+          silence.clear();
+          if (error && silence.lost && !signal?.aborted) {
+            const failure = this.#silent();
             watching?.failed(operation, failure);
             return reject(failure);
           }
@@ -658,6 +670,7 @@ export class Wire {
             resolve(answer);
           }
         });
+        if (!waitsByDesign.has(operation)) silence.arm(call);
         const abort = () => call.cancel();
         signal?.addEventListener("abort", abort, { once: true });
       };
@@ -717,7 +730,7 @@ export class Wire {
         signal?.removeEventListener("abort", abort);
         silence.clear();
         if (error) {
-          const failure = silence.lost && !signal?.aborted ? this.#plain("silent") : this.#failed(error);
+          const failure = silence.lost && !signal?.aborted ? this.#silent() : this.#failed(error);
           watching?.failed(operation, failure);
           reject(failure);
         } else {
@@ -733,8 +746,8 @@ export class Wire {
         answered = true;
         silence.clear();
       });
-      // The answer is due within the bound from the last piece sent, the end included.
-      silence.arm(call);
+      // The answer is due within the bound from the last piece sent, the end included. The time the caller takes to
+      // hand on its next piece is its own and is not counted; a wait for the node to take more (its flow control) is.
       void (async () => {
         try {
           for await (const request of requests) {
@@ -751,7 +764,9 @@ export class Wire {
               call.once("drain", drained);
               call.once("close", drained);
             });
+            silence.clear();
           }
+          if (!answered && !call.destroyed) silence.arm(call);
           endQuietly(call);
         } catch (error) {
           call.cancel();
@@ -944,7 +959,7 @@ export class Wire {
       }
     } catch (error) {
       if (silence?.lost && !signal?.aborted && !closedHere?.()) {
-        const failure = this.#plain("silent");
+        const failure = this.#silent();
         failed = true;
         watching?.failed(operation, failure);
         throw failure;
