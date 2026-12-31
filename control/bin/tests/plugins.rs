@@ -425,13 +425,17 @@ async fn only_the_operator_changes_plugins_and_gives_them_commands() {
     for proof in signed_in(&cluster, "ada").await {
         may_only_ask(&cluster, &proof).await;
     }
-    // Nor somebody a provider calls by the operator's name.
-    for proof in signed_in(&cluster, "operator").await.iter().take(1) {
-        may_only_ask(&cluster, proof).await;
-    }
     for (change, ends) in changes_as(&cluster, &cluster.proof).await {
         ends.unwrap_or_else(|refused| panic!("{change}: {refused:?}"));
     }
+    // Nor somebody a provider called by the operator's name, before nobody
+    // could sign in by it. Their keys are of that name, like the operator's:
+    // so neither may, until the configuration names one by its id.
+    cluster.has(0, METER, HashMap::new()).await;
+    for proof in signed_in(&cluster, "operator").await {
+        may_only_ask(&cluster, &proof).await;
+    }
+    may_only_ask(&cluster, &cluster.proof).await;
 }
 
 /// Where the configuration names who may, the operator's other keys may not:

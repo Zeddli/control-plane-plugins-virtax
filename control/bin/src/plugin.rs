@@ -43,8 +43,12 @@ fn no_such_plugin(plugin: &str) -> Status {
 /// Refuses whoever may not change plugins, `named` being those the
 /// configuration names for it: a plugin decides for everyone who calls the
 /// API, so not everyone who does decides about plugins.
-fn may_change<T>(request: &Request<T>, named: Option<&[String]>) -> Result<(), Status> {
-    match gate::may_change_plugins(&gate::of(request)?, named) {
+fn may_change<T>(
+    state: &State,
+    request: &Request<T>,
+    named: Option<&[String]>,
+) -> Result<(), Status> {
+    match gate::may_change_plugins(state, &gate::of(request)?, named) {
         true => Ok(()),
         false => Err(failure::failure(
             Code::PermissionDenied,
@@ -339,10 +343,8 @@ pub(crate) fn listed(state: &State, request: &ListRequest) -> Vec<PluginSeen> {
 impl Api {
     /// The request, of somebody who may change plugins ([`may_change`]).
     fn changing<T>(&self, request: Request<T>) -> Result<T, Status> {
-        may_change(
-            &request,
-            self.cluster.common().plugins_changed_by.as_deref(),
-        )?;
+        let named = self.cluster.common().plugins_changed_by.as_deref();
+        may_change(&self.state(), &request, named)?;
         Ok(request.into_inner())
     }
 
@@ -466,7 +468,7 @@ impl Service for Api {
 
     async fn call(&self, request: Request<CallRequest>) -> Result<Response<CallAnswer>, Status> {
         let named = self.cluster.common().plugins_changed_by.as_deref();
-        let may = may_change(&request, named);
+        let may = may_change(&self.state(), &request, named);
         called(self, &self.control_names(), request.into_inner(), may)
             .await
             .map(Response::new)

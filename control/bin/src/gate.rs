@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 use tonic::codegen::http;
 use tower::{Layer, Service};
-use virtax_cluster::state::{Sessions, State};
+use virtax_cluster::state::{People, Sessions, State};
 use virtax_control_api::access::Unproven;
 
 use crate::api::Api;
@@ -51,18 +51,26 @@ impl Caller {
 /// Whether `caller` may change the cluster's plugins, `named` being those the
 /// configuration names for it (`plugins_changed_by`): an API key by its id,
 /// or a person, with whatever they call. When it names none, the operator.
-pub fn may_change_plugins(caller: &Caller, named: Option<&[String]>) -> bool {
+pub fn may_change_plugins(state: &State, caller: &Caller, named: Option<&[String]>) -> bool {
     let key = match &caller.with {
-        With::Key(key) => Some(key),
+        With::Key(key) => Some(key.as_str()),
         With::Session(_) => None,
     };
+    // Only a key can be the operator's, whatever a provider calls the people
+    // who sign in with it. Nobody signs in by the operator's name any more
+    // (`signing`). Where somebody has, no key of that name says whose it is.
+    let operator = || {
+        key.is_some()
+            && caller.person == OPERATOR
+            && state.table::<People>().get(&caller.person).is_none()
+    };
     match named {
-        // Only a key can be the operator's, whatever a provider calls the
-        // people who sign in with it.
-        None => key.is_some() && caller.person == OPERATOR,
-        Some(named) => named
-            .iter()
-            .any(|id| Some(id) == key || *id == caller.person),
+        None => operator(),
+        Some(named) => named.iter().any(|id| match id.as_str() {
+            OPERATOR => operator(),
+            id if id.starts_with("key_") => key == Some(id),
+            id => id == caller.person,
+        }),
     }
 }
 
@@ -372,24 +380,44 @@ mod tests {
         let key = |id: &str| With::Key(String::from(id));
         let session = || With::Session(hash("vxs"));
         let named = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).into()).collect() };
+        let mut state = State::default();
 
         let mine = caller(OPERATOR, key("key_mine"));
         let service = caller(OPERATOR, key("key_service"));
         let ada = [caller("ada", key("key_ada")), caller("ada", session())];
-        assert!(may_change_plugins(&mine, None) && may_change_plugins(&service, None));
+        assert!(may_change_plugins(&state, &mine, None));
+        assert!(may_change_plugins(&state, &service, None));
         for ada in &ada {
-            assert!(!may_change_plugins(ada, None));
+            assert!(!may_change_plugins(&state, ada, None));
         }
         // Whoever a provider of sign-ins calls that has no key of it.
-        assert!(!may_change_plugins(&caller(OPERATOR, session()), None));
+        let called_so = caller(OPERATOR, session());
+        assert!(!may_change_plugins(&state, &called_so, None));
 
         let of = named(&["key_mine", "ada"]);
-        assert!(may_change_plugins(&mine, Some(&of)));
-        assert!(!may_change_plugins(&service, Some(&of)));
-        assert!(ada.iter().all(|ada| may_change_plugins(ada, Some(&of))));
-        for nobody in [&mine, &ada[0], &ada[1]] {
-            assert!(!may_change_plugins(nobody, Some(&[])));
+        assert!(may_change_plugins(&state, &mine, Some(&of)));
+        assert!(!may_change_plugins(&state, &service, Some(&of)));
+        for ada in &ada {
+            assert!(may_change_plugins(&state, ada, Some(&of)));
         }
+        // Nor does a person get the right of a key by being called like it.
+        let as_a_key = caller("key_mine", session());
+        assert!(!may_change_plugins(&state, &as_a_key, Some(&of)));
+        for nobody in [&mine, &ada[0], &ada[1]] {
+            assert!(!may_change_plugins(&state, nobody, Some(&[])));
+        }
+
+        // Once somebody signed in by the operator's name, a key of that name
+        // may be theirs: it has to be named by its id.
+        let Ok(_) = state.put::<People>(virtax_cluster::proto::Person {
+            id: String::from(OPERATOR),
+            ..Default::default()
+        });
+        for wide in [None, Some(named(&[OPERATOR]))] {
+            assert!(!may_change_plugins(&state, &mine, wide.as_deref()));
+            assert!(!may_change_plugins(&state, &called_so, wide.as_deref()));
+        }
+        assert!(may_change_plugins(&state, &mine, Some(&of)));
     }
 
     #[tokio::test]

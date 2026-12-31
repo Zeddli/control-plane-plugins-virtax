@@ -22,6 +22,7 @@ struct Answers {
     issuer: String,
     token_endpoint: Option<String>,
     iss: Option<String>,
+    sub: Option<String>,
     azp: Option<String>,
     redirect_to: Option<String>,
     nonce: Arc<Mutex<String>>,
@@ -61,7 +62,7 @@ async fn token(State(answers): State<Answers>) -> Json<serde_json::Value> {
     let nonce = answers.nonce.lock().expect("not poisoned").clone();
     let mut claims = serde_json::json!({
         "iss": answers.iss.clone().unwrap_or_else(|| answers.issuer.clone()),
-        "sub": "person-1",
+        "sub": answers.sub.as_deref().unwrap_or("person-1"),
         "aud": CLIENT,
         "exp": 4_000_000_000_u64,
         "nonce": nonce,
@@ -153,6 +154,20 @@ async fn the_configured_issuer_vouches_for_whom_it_names() {
     signed_in(&at, &answers)
         .await
         .expect("signed in, the token's party being this client");
+}
+
+/// The operator's keys are known by the operator's name, so nobody signs in by
+/// it who could then make more of them.
+#[tokio::test]
+async fn nobody_signs_in_by_the_operator_s_name() {
+    let (at, answers) = provider(|at| Answers {
+        issuer: at.to_owned(),
+        sub: Some(String::from(crate::gate::OPERATOR)),
+        ..Default::default()
+    })
+    .await;
+    let refused = signed_in(&at, &answers).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused:?}");
 }
 
 #[tokio::test]

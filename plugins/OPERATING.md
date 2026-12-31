@@ -111,7 +111,7 @@ Plugins need no backup of their own. Their modules, settings and rows are part o
 Installing, setting, turning off, upgrading and removing plugins, and giving them commands, is the operator's. Asking them (`vx plugin list`, `get`, and calls that only answer) is open to everyone who may use the cluster.
 
 - **The operator is whoever has a key that was made on a control node:** the installer's, in `.virtax-state/api-key`, and those of `virtax-control key`. Give these to nobody who is to be held to a limit.
-- **Everyone else signs in** through your identity provider, set up as `[cluster.sign_in]` in `cluster.toml`, and makes keys of their own with `vx key create`. They can use the cluster, and are refused this:
+- **Everyone else signs in** through your identity provider, set up as `[cluster.sign_in]` in `cluster.toml`, and makes keys of their own with `vx key create`. Only somebody whom the provider's tokens call `operator` cannot, as that is what the operator's own keys are called. The others can use the cluster, and are refused this:
 
   ```
   $ vx plugin disable quota

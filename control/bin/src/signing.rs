@@ -434,6 +434,13 @@ impl Signing {
                 return Err(not_admitted(&email));
             }
         }
+        // The operator's own keys are of this name, and are known by it: so
+        // would be those that somebody makes whom a provider calls so.
+        if claims.sub == crate::gate::OPERATOR {
+            return Err(refused(
+                "the provider calls this person operator, as the operator's own keys are called",
+            ));
+        }
         Ok(Person {
             id: claims.sub,
             email,
