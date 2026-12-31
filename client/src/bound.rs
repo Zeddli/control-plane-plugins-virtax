@@ -1,11 +1,13 @@
 //! A call whose answer is due at once is answered within 60 s, or fails as its connection lost and is given up: a
 //! stream lost while its connection lives (pings answered, the socket open) is otherwise waited on for ever. An upload
-//! has the 60 s from the last piece it sent, a stream of answers due at once each of its answers from when it is
-//! asked for, and a call both ways its headers from its first message. A call that waits by design, a wait, a follow,
-//! an exec or a tunnel, has no such bound of its own.
+//! has the 60 s from the last piece it sent, not counting the time its caller takes to hand on the next; a stream of
+//! answers due at once each of its answers from when it is asked for; and a call both ways its headers from its first
+//! message. A call that waits by design, a wait, a follow, an exec or a tunnel, has no such bound of its own. The bound
+//! is the client's own and is never sent to the node; after a call given up so, the next goes to another node.
 
 use std::fmt::Write as _;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -85,18 +87,22 @@ impl Bound {
     }
 }
 
-/// When the call began and when it sent its first and its last piece.
+/// When the call began and when it sent its first and its last piece, and whether it is waiting on its caller for
+/// the next.
 #[derive(Clone, Copy)]
 struct Sent {
     began: Instant,
     first: Option<Instant>,
     last: Option<Instant>,
+    caller: bool,
 }
 
 struct Clock {
     bound: Bound,
     within: Duration,
     sent: watch::Sender<Sent>,
+    /// What is done once the call is given up: its node passed over.
+    passed_over: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Clock {
@@ -106,6 +112,8 @@ impl Clock {
         let from = match self.bound {
             Bound::None => return None,
             Bound::Whole | Bound::Each => sent.began,
+            // The time the caller takes to hand on its next piece is its own; a wait for the node to take more is not.
+            Bound::FromLastSent if sent.caller => return None,
             Bound::FromLastSent => sent.last.unwrap_or(sent.began),
             Bound::Headers => sent.first?,
         };
@@ -128,12 +136,20 @@ impl HttpBody for Told {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         let polled = Pin::new(&mut self.inner).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(_)) | None) = &polled {
-            let now = Instant::now();
-            self.sent.send_modify(|sent| {
-                sent.first.get_or_insert(now);
-                sent.last = Some(now);
-            });
+        match &polled {
+            Poll::Ready(Some(Ok(_)) | None) => {
+                let now = Instant::now();
+                self.sent.send_modify(|sent| {
+                    sent.first.get_or_insert(now);
+                    sent.last = Some(now);
+                    sent.caller = false;
+                });
+            }
+            Poll::Pending => {
+                self.sent
+                    .send_if_modified(|sent| !std::mem::replace(&mut sent.caller, true));
+            }
+            Poll::Ready(Some(Err(_))) => {}
         }
         polled
     }
@@ -149,7 +165,7 @@ impl HttpBody for Told {
 
 fn lost(silent: &str, within: Duration) -> Status {
     Status::unavailable(format!(
-        "{silent} did not answer within {} s, so the call is taken as its connection lost and given up",
+        "{silent} did not answer within {} s, and the call was given up",
         within.as_secs_f64()
     ))
 }
@@ -176,6 +192,7 @@ pub(crate) async fn answered<F>(
     bound: Bound,
     silent: &str,
     request: Request<Body>,
+    passed_over: impl Fn() + Send + Sync + 'static,
     send: impl FnOnce(Request<Body>) -> F,
 ) -> Result<Response<Body>, StdError>
 where
@@ -188,11 +205,13 @@ where
         began: Instant::now(),
         first: None,
         last: None,
+        caller: false,
     });
     let clock = Clock {
         bound,
         within: within(),
         sent,
+        passed_over: Arc::new(passed_over),
     };
     let request = request.map(|inner| {
         Body::new(Told {
@@ -209,6 +228,7 @@ where
             _ = told.changed(), if due.is_none() => {}
             () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                 if clock.due().is_some_and(|due| due <= Instant::now()) {
+                    (clock.passed_over)();
                     return Err(Box::new(lost(silent, clock.within)));
                 }
             }
@@ -223,6 +243,7 @@ where
                 silent: silent.to_owned(),
                 asked: None,
                 sleep: None,
+                changed: None,
                 over: false,
             })
         }),
@@ -237,6 +258,8 @@ struct Bounded {
     /// For [`Bound::Each`]: when the caller asked for what it has not yet been given.
     asked: Option<Instant>,
     sleep: Option<Pin<Box<Sleep>>>,
+    /// While nothing is due (an upload waiting on its caller): what wakes it once that changes.
+    changed: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     over: bool,
 }
 
@@ -265,8 +288,23 @@ impl HttpBody for Bounded {
             return Poll::Ready(polled);
         }
         let Some(due) = self.due() else {
+            if self.changed.is_none() {
+                let mut told = self.clock.sent.subscribe();
+                self.changed = Some(Box::pin(async move {
+                    let _ = told.changed().await;
+                }));
+            }
+            if self
+                .changed
+                .as_mut()
+                .is_some_and(|changed| changed.as_mut().poll(cx).is_ready())
+            {
+                self.changed = None;
+                cx.waker().wake_by_ref();
+            }
             return Poll::Pending;
         };
+        self.changed = None;
         match &mut self.sleep {
             Some(sleep) => sleep.as_mut().reset(due),
             None => self.sleep = Some(Box::pin(tokio::time::sleep_until(due))),
@@ -278,6 +316,7 @@ impl HttpBody for Bounded {
             return Poll::Pending;
         }
         self.over = true;
+        (self.clock.passed_over)();
         // Ended as a server ends a call it fails, with the status in its trailers: the call fails once, with it.
         let status = lost(&self.silent, self.clock.within);
         Poll::Ready(Some(match trailers(&status) {

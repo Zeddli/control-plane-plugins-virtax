@@ -35,9 +35,9 @@ fn lost(error: &Error) {
         "{error:?}"
     );
     assert!(
-        error.to_string().contains(
-            "the control node did not answer within 0.4 s, so the call is taken as its connection lost and given up"
-        ),
+        error
+            .to_string()
+            .contains("a control node did not answer within 0.4 s, and the call was given up"),
         "{error}"
     );
 }
@@ -98,6 +98,18 @@ async fn an_uploads_bound_runs_from_its_last_piece_so_a_slow_upload_is_answered(
         .write("/f", slowly, None, None)
         .await
         .expect("each piece is sent within the bound of the one before");
+}
+
+#[tokio::test]
+async fn an_upload_does_not_count_the_time_its_caller_takes_to_hand_on_a_piece() {
+    let (_fake, client) = start().await;
+    let slowly = tokio_stream::iter([vec![0u8], vec![1u8]]).then(|piece| async move {
+        tokio::time::sleep(BOUND * 2).await;
+        piece
+    });
+    ended(client.machine("mch_1").fs().write("/f", slowly, None, None))
+        .await
+        .expect("the caller's own time before and between its pieces is not counted");
 }
 
 fn pieces(silent_after: bool) -> Vec<api::Read> {
