@@ -177,3 +177,51 @@ def test_a_lifecycle_wait_given_up_leaves_what_was_asked_to_go_on(control: str) 
         except TimeoutError:
             pass
         assert client.machine.until(machine, "stopped", timeout=timedelta(seconds=10)).phase == "stopped"
+
+
+def test_an_image_waited_for_with_a_timeout_is_given_up_and_its_disk_stays(held: threading.Event) -> None:
+    with serving() as (fake, at), virtax.Client(at) as client:
+        fake.answer(f"{DISK}/FromImage", model_pb2.Disk(id="dsk_3"))
+        fake.answer(f"{DISK}/Get", model_pb2.Disk(id="dsk_3"))
+        fake.answer(f"{DISK}/Ready", holding(held, model_pb2.Disk(id="dsk_3", ready=True)))
+        with pytest.raises(TimeoutError) as raised:
+            client.image.oci("docker.io/library/nginx:1.29", timeout=SHORT)
+        given_up(raised.value)
+        assert len(fake.called(f"{DISK}/FromImage")) == 1
+        assert fake.called(f"{DISK}/Remove") == [], "the disk it made stays"
+
+
+def test_a_call_that_makes_several_things_has_one_timeout_for_the_whole(held: threading.Event) -> None:
+    """image.point waits for the point, then for its boot disk's copy: the two waits share one deadline."""
+    step = SHORT.total_seconds() * 0.6
+
+    def slowly_ready(request: bytes, context: grpc.ServicerContext) -> object:
+        time.sleep(step)
+        point = model_pb2.Point(id="pnt_2", ready=True)
+        point.disks.add(name="boot", disk="dsk_4")
+        return point
+
+    with serving() as (fake, at), virtax.Client(at) as client:
+        fake.answer(f"{POINT}/Get", model_pb2.Point(id="pnt_2"))
+        fake.answer(f"{POINT}/Ready", slowly_ready)
+        fake.answer(f"{DISK}/Copy", model_pb2.Disk(id="dsk_5"))
+        fake.answer(f"{DISK}/Get", model_pb2.Disk(id="dsk_5"))
+        fake.answer(f"{DISK}/Ready", holding(held, model_pb2.Disk(id="dsk_5", ready=True)))
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            client.image.point("pnt_2", timeout=SHORT)
+        took = time.monotonic() - started
+        assert len(fake.called(f"{DISK}/Copy")) == 1, "the copy was asked within the time"
+        assert took < SHORT.total_seconds() + step * 0.75, f"{took:.2f} s: the copy's wait had a deadline of its own"
+
+
+def test_a_timeout_given_to_a_call_that_is_not_waited_on_is_refused() -> None:
+    with serving() as (fake, at), virtax.Client(at) as client:
+        with pytest.raises(ValueError, match="a timeout is for a call that is waited on"):
+            client.disk.create(1 << 30, timeout=SHORT)
+        with pytest.raises(ValueError, match="a timeout is for a call that is waited on"):
+            client.machine.stop("mch_1", force=True, timeout=SHORT)
+        with pytest.raises(ValueError, match="a timeout is for a call that is waited on"):
+            client.cluster.drain("worker-1", timeout=SHORT)
+        sent = [name for name, _, _ in fake.calls if "Disk" in name or "Machine" in name or "Drain" in name]
+        assert sent == [], "refused before anything is sent"

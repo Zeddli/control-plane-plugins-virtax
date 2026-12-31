@@ -88,7 +88,8 @@ class AsyncMachines:
     A call that asks something of a machine answers once the cluster has taken it; given `wait=True` it answers once
     the machine is there, as an Arrival. Such a wait has no time limit of its own. A `timeout` gives it up with
     TimeoutError once that time has passed since the call was made, the machine read at least once: only the wait
-    ends, and what was asked goes on."""
+    ends, and what was asked goes on. A timeout without `wait=True` is refused (ValueError), before anything is
+    sent."""
 
     def __init__(self, wire: AsyncWire) -> None:
         self._wire = wire
@@ -180,7 +181,7 @@ class AsyncMachines:
         other. An oci machine runs what `command` and the rest say, over what its image says. `devices` are every
         device but the boot disk, each with a name of its own. A machine from a point is of the point's kind and size
         and runs what the point's machine ran: it takes none of these but `devices`, `on` and how it is described."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._create(
                 start,
@@ -258,7 +259,7 @@ class AsyncMachines:
     ) -> Wanted | Arrival:
         """Wants a stopped machine running: it boots again from its boot disk, on whichever worker placement picks.
         It answers with what is wanted at once, before the machine runs."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._start(machine)
 
@@ -304,7 +305,7 @@ class AsyncMachines:
         machine through its power button, and is ended when `grace` has passed: 10 seconds unless said. So is a paused
         one, which runs again for its shutdown and no longer, and one held still for its hibernation or a move, which
         is let go first."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._stop(machine, force=force, grace=grace)
 
@@ -340,7 +341,7 @@ class AsyncMachines:
         timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a running machine paused: it keeps its memory where it is and does nothing, until it is resumed."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._pause(machine)
 
@@ -376,7 +377,7 @@ class AsyncMachines:
         timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a paused machine running again."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._resume(machine)
 
@@ -415,7 +416,7 @@ class AsyncMachines:
         worker. It stays the same machine, with its id, its name, labels and tags, its devices, its disks and its
         addresses. A hibernation that cannot be finished is called off: the machine runs on, or stays paused, where it
         is, and the cluster's events say why."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._hibernate(machine)
 
@@ -454,7 +455,7 @@ class AsyncMachines:
     ) -> Wanted | Arrival:
         """Wants a hibernated machine running again: it carries on where it left off, on whichever worker placement
         picks."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._wake(machine)
 
@@ -499,7 +500,7 @@ class AsyncMachines:
         stopping it. With `held_still_at_most` (whole milliseconds) the rounds of the move aim at that span, or at the
         configuration's aim when that is shorter, and its switch is called off when it cannot be done within it: the
         machine runs on where it was. The answer comes at once, with where it is going beside where it is."""
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return await self._move(machine, to=to, held_still_at_most=held_still_at_most)
 
@@ -756,7 +757,7 @@ class AsyncMachines:
         kept, and only the wait ends."""
         request = machine_pb2.CaptureRequest(machine=ref(machine, "machine"))
         describe(request.described, name, labels, tags)
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         taken = point_of(await self._wire.unary(CAPTURE, request))
         if not wait:
             return taken

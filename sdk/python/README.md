@@ -89,7 +89,8 @@ conveniences, such as waiting until a machine runs, which say what they call. Si
 and `virtax.MiB` help), lengths of time are `datetime.timedelta`s, and a number the API's field cannot carry as given
 is refused before anything is sent. A wait, such as `wait=True`, `ready` or `until`, has no limit of its own: a
 `timeout` gives it up with Python's own `TimeoutError` once that time has passed since the call was made, and only
-the wait ends, what was asked goes on. It is typed throughout. The [reference](https://docs.virtax.dev/reference/python-sdk)
+the wait ends, what was asked goes on. One timeout bounds the whole of a call that makes several things, and one
+given to a call that is not waited on is refused. It is typed throughout. The [reference](https://docs.virtax.dev/reference/python-sdk)
 has every call.
 
 ## License

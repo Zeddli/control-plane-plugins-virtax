@@ -26,6 +26,15 @@ class Bound:
         self._seconds = timeout.total_seconds()
         self._at = time.monotonic() + self._seconds
 
+    @classmethod
+    def waited(cls, timeout: object, wait: bool) -> Bound:
+        """The bound of a call that is waited on only with `wait=True`: a timeout given without it is refused, as
+        one that would bound nothing."""
+        bound = cls(timeout)
+        if timeout is not None and not wait:
+            raise ValueError("a timeout is for a call that is waited on: give it with wait=True, or give none")
+        return bound
+
     def left(self) -> float | None:
         """Seconds left, nothing below none; None for a wait without a limit."""
         if self._at is None:

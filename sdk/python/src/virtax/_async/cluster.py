@@ -103,10 +103,11 @@ class AsyncCluster:
         something else of it. It follows the node's events from before the call is made and reads the node at each,
         and every three seconds beside them, with no time limit of its own; giving the wait up gives up only the wait,
         never the drain. A `timeout` gives it up with TimeoutError once that time has passed since the call was made,
-        the node read at least once. A read that shows the worker serving ends the wait only once a read in it has
-        shown the worker draining: before, it may be answered by a control node that has not applied the drain yet."""
+        the node read at least once; one without `wait=True` is refused. A read that shows the worker serving ends
+        the wait only once a read in it has shown the worker draining: before, it may be answered by a control node
+        that has not applied the drain yet."""
         request = cluster_pb2.DrainRequest(node=node_name(node, "node"))
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         if not wait:
             return read_member(await self._wire.unary(DRAIN, request))
         async with AsyncFollowing(self._wire, node=request.node) as following:

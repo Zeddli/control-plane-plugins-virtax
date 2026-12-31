@@ -42,7 +42,8 @@ class AsyncDisks:
     A call that makes a disk answers at once with a disk that is not ready yet; given `wait=True` it answers once the
     disk is ready, or could not be made (its `failed` says why), through `ready`: two calls. With `wait=True`, a
     `timeout` gives the wait up with TimeoutError once that time has passed since the call was made; the disk goes on
-    being made, and only the wait ends."""
+    being made, and only the wait ends. A timeout without `wait=True` is refused (ValueError), before anything is
+    sent."""
 
     def __init__(self, wire: AsyncWire) -> None:
         self._wire = wire
@@ -72,7 +73,7 @@ class AsyncDisks:
         made. A size of nothing is refused as one that was not given."""
         request = disk_pb2.CreateRequest(size=_given.uint64("size", size))
         describe(request.described, name, labels, tags)
-        bound = Bound(timeout)
+        bound = Bound.waited(timeout, wait)
         return await self._made(decode(Disk, await self._wire.unary(CREATE, request)), wait, bound)
 
     async def from_image(
@@ -95,6 +96,29 @@ class AsyncDisks:
         which has to be for the image's registry, or a user and a password (a str, or a secret) for this one image.
         `architecture` says which of the image's variants the disk is made of; when not given, the cluster's own
         choice. An image with no variant of that architecture is not turned into a block: the disk fails."""
+        return await self._from_image(
+            image,
+            credentials=credentials,
+            architecture=architecture,
+            name=name,
+            labels=labels,
+            tags=tags,
+            wait=wait,
+            bound=Bound.waited(timeout, wait),
+        )
+
+    async def _from_image(
+        self,
+        image: str,
+        *,
+        credentials: str | tuple[str, str | SecretRef] | None,
+        architecture: Architecture | None,
+        name: str | None,
+        labels: Mapping[str, str] | None,
+        tags: Sequence[str] | None,
+        wait: bool,
+        bound: Bound,
+    ) -> Disk:
         request = disk_pb2.FromImageRequest(image=_given.text("image", image))
         if isinstance(credentials, tuple):
             username, password = credentials
@@ -108,7 +132,6 @@ class AsyncDisks:
             request.credential = ref(credentials, "credentials")
         given(request, "architecture", "architecture", Architecture, architecture)
         describe(request.described, name, labels, tags)
-        bound = Bound(timeout)
         return await self._made(decode(Disk, await self._wire.unary(FROM_IMAGE, request)), wait, bound)
 
     async def from_url(
@@ -123,9 +146,22 @@ class AsyncDisks:
     ) -> Disk:
         """A new disk that holds, byte for byte, the raw disk image URL serves; it answers at once, and the disk is
         ready when all of it has arrived. It is fetched only from a public address."""
+        return await self._from_url(
+            url, name=name, labels=labels, tags=tags, wait=wait, bound=Bound.waited(timeout, wait)
+        )
+
+    async def _from_url(
+        self,
+        url: str,
+        *,
+        name: str | None,
+        labels: Mapping[str, str] | None,
+        tags: Sequence[str] | None,
+        wait: bool,
+        bound: Bound,
+    ) -> Disk:
         request = disk_pb2.FromUrlRequest(url=_given.text("url", url))
         describe(request.described, name, labels, tags)
-        bound = Bound(timeout)
         return await self._made(decode(Disk, await self._wire.unary(FROM_URL, request)), wait, bound)
 
     async def copy(
@@ -140,9 +176,20 @@ class AsyncDisks:
     ) -> Disk:
         """A copy of DISK, which shares what the disk holds and writes to a layer of its own; it answers at once with
         a copy that is not ready yet."""
+        return await self._copy(disk, name=name, labels=labels, tags=tags, wait=wait, bound=Bound.waited(timeout, wait))
+
+    async def _copy(
+        self,
+        disk: DiskRef,
+        *,
+        name: str | None,
+        labels: Mapping[str, str] | None,
+        tags: Sequence[str] | None,
+        wait: bool,
+        bound: Bound,
+    ) -> Disk:
         request = disk_pb2.CopyRequest(disk=ref(disk, "disk"))
         describe(request.described, name, labels, tags)
-        bound = Bound(timeout)
         return await self._made(decode(Disk, await self._wire.unary(COPY, request)), wait, bound)
 
     async def grow(self, disk: DiskRef, size: int) -> Disk:
