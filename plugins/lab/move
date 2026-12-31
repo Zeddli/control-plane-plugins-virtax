@@ -16,6 +16,7 @@ usage: LAB=... OURS=... plugins/lab/move
   OURS   the folder plugins/lab/release made of this build
 """
 
+import atexit
 import os
 import pathlib
 import re
@@ -130,7 +131,7 @@ theirs = re.search(r'(?m)^url = "(.*)"$', (LAB / "cluster.toml").read_text()).gr
 # Ours is served where virtax's own is not, as it is on the internet.
 host = theirs.removeprefix("http://").split(":")[0]
 serves = [sys.executable, "-m", "http.server", "8001", "--bind", host, "--directory", OURS]
-serving = subprocess.Popen(serves, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+atexit.register(subprocess.Popen(serves, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).kill)
 ours = f"http://{host}:8001"
 
 rows, agreed = [], rules()
@@ -189,7 +190,6 @@ at = {one["applied"] for one in states.values()}
 say(f"What the {len(NODES)} nodes keep, at change {', '.join(map(str, at))}: {'the same on each' if not differ else f'not the same on {differ}'}.", "")
 
 page = table(["virtax-install up", "took", "no control node answered for", "longest pause of a machine"], *rows)
-serving.kill()
 ends(
     "move",
     waits

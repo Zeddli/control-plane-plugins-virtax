@@ -288,7 +288,9 @@ jobs:
       fail-fast: false
       matrix:
         what: [new, move, one]
-        try: [1, 2, 3, 4, 5, 6, 7, 8]
+        # About one in three runners fits, and with eight tries of each it came
+        # to a single one of a kind.
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
       LAB: ${{ github.workspace }}/lab
       OURS: ${{ github.workspace }}/ours
@@ -341,7 +343,21 @@ jobs:
       - name: Move it over, back, and over again
         if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'move' }}
         timeout-minutes: 50
-        run: script -qefc plugins/lab/move -O said/move -T said/move.timing
+        run: |
+          set -euo pipefail
+          moves() { script -qefc plugins/lab/move -O said/move -T said/move.timing; }
+          ! moves || exit 0
+          # The kernel of this runner can give up on a processor of a machine,
+          # two virtual machines deep, and virtax then stops that machine and
+          # says so. That says nothing about the way over, so it is gone once
+          # more, on servers that are new. What comes of that counts.
+          grep -qF 'KVM internal error' said/move || exit 1
+          echo "::warning title=once more::The kernel of GitHub's computer gave up on a processor of a machine (KVM internal error), so this cluster starts anew and goes over again"
+          plugins/lab/logs said/before >/dev/null || true
+          mv said/move said/move.timing said/before/
+          plugins/lab/down "$LAB"
+          RAISE_AFTER=3600 plugins/lab/up own "$LAB" 2>&1 | tee said/up
+          moves
 
       - name: Do what the README says for one server
         if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'one' }}
