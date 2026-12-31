@@ -11424,7 +11424,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let busy = match order {
             Steer::Pause => running
                 .orders
-                .pause(vmm::PauseRequest {})
+                .pause(vmm::PauseRequest { still: false })
                 .await
                 .map_err(refused("pause"))?,
             Steer::Resume => running
@@ -12842,9 +12842,18 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// holds it paused, so this worker takes it as paused, and the cluster
     /// is told so, and why, never left showing it running. It is resumed when
     /// it can be, as a machine paused while wanted running is.
-    fn stays_paused(&mut self, id: &MachineId, held_for: &HeldFor, error: &anyhow::Error) {
+    async fn stays_paused(&mut self, id: &MachineId, held_for: &HeldFor, error: &anyhow::Error) {
         if let Some(running) = self.running.as_mut() {
             running.phase = Phase::Paused;
+            // The hold is over though the machine does not run on: what waited
+            // on it is answered as a paused machine answers, not left waiting.
+            if let Err(status) = running
+                .orders
+                .pause(vmm::PauseRequest { still: false })
+                .await
+            {
+                tracing::warn!(%id, %status, "the vmm was not told that the hold is over");
+            }
         }
         let what = match held_for {
             HeldFor::Move(..) => "held still for its move",
@@ -13059,9 +13068,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .await;
         }
         if was == Phase::Running {
+            // A point taken for its callers holds the machine still for a
+            // moment, and this hold resumes it: what is asked of it meanwhile
+            // waits for that resume (control/inside). A move's or a
+            // hibernation's pause is no such moment.
+            let still = held_for == HeldFor::Point && *kept == Kept::ForCallers;
             running
                 .orders
-                .pause(vmm::PauseRequest {})
+                .pause(vmm::PauseRequest { still })
                 .await
                 .map_err(refused("pause"))?;
         }
@@ -13137,7 +13151,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         .await
                         .map_err(refused("resume"));
                     if let Err(resume) = resumed {
-                        self.stays_paused(id, &held_for, &resume);
+                        self.stays_paused(id, &held_for, &resume).await;
                         return Err(resume.context(format!("{error:#}")));
                     }
                 }
@@ -13320,7 +13334,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     .await
                     .map_err(refused("resume"));
                 if let Err(resume) = resumed {
-                    self.stays_paused(id, &held_for, &resume);
+                    self.stays_paused(id, &held_for, &resume).await;
                     if let Some(writing) = held_kept
                         && let Err(unkept) = held_written(writing).await
                     {
