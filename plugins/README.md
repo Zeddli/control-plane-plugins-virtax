@@ -22,6 +22,7 @@ It reads the cluster as it is at that place in the log, its own settings and its
 | [`quota`](examples/quota/src/lib.rs) | Limits the machines, the processors and the memory a team may have |
 | [`meter`](examples/meter/src/lib.rs) | Adds up the memory and the processor time each team uses |
 | [`spread`](examples/spread/src/lib.rs) | Keeps the machines of one service on different workers, so that no worker takes all of it down |
+| [`guard`](examples/guard/src/lib.rs) | Keeps machines, disks and points with a label from being removed, or for a while everything |
 | [`chaos`](examples/chaos/src/lib.rs) | Misbehaves in every way a plugin can. It is for the tests |
 
 Build them, and check one with no cluster:
@@ -83,7 +84,25 @@ web      4         4        1
 - Two teams that both say `web` are one service to it. With `label=app` it goes by another label.
 - When it is installed it counts the machines that are there already. Its fuel lasts for some 5,000.
 
-A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off.
+`guard` keeps what has a `protected` label from being removed:
+
+```
+$ vx plugin install --file guard.wasm
+$ vx disk update dsk_0b9f37c2e15a4d6b9e70 --label protected=yes
+$ vx disk remove dsk_0b9f37c2e15a4d6b9e70
+error: the plugin guard refused it: disk orders is protected: its label protected=yes has to come off first
+$ vx plugin call guard protected
+KIND  ID                        NAME    LABEL
+disk  dsk_0b9f37c2e15a4d6b9e70  orders  yes
+```
+
+- It looks at machines, disks and points. Networks it does not: virtax asks no plugin about them.
+- Any value protects, but `no` and `false`. With `label=keep` it goes by another label.
+- `vx disk update --label` puts the labels it is given in place of all that the disk has: name the others, too.
+- A machine and its disks are removed one after the other. So a disk that is protected stays when its machine goes, and a machine that is protected can still be stopped.
+- `vx plugin set guard "frozen=we move to the new hall today"` has nothing removed at all, and whoever tries is told that. `vx plugin set guard --unset frozen` ends it.
+
+A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off, and whoever may remove a disk may take its label off.
 
 ### Asking a plugin
 

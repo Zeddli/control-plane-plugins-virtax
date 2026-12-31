@@ -12,6 +12,9 @@ pub const METER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/meter.wasm"))
 /// `plugins/examples/spread`: keeps the machines of one service apart.
 pub const SPREAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/spread.wasm"));
 
+/// `plugins/examples/guard`: keeps what is protected from being removed.
+pub const GUARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guard.wasm"));
+
 /// `plugins/examples/chaos`: misbehaves, for the tests that show that nodes
 /// agree whatever a plugin does.
 pub const CHAOS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/chaos.wasm"));

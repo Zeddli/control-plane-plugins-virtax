@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PLUGINS: [&str; 5] = ["near", "quota", "meter", "spread", "chaos"];
+const PLUGINS: [&str; 6] = ["near", "quota", "meter", "spread", "guard", "chaos"];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::var("OUT_DIR")?);

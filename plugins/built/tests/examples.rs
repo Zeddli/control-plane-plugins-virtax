@@ -4,20 +4,20 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use lockstep_built::{CHAOS, METER, NEAR, QUOTA, SPREAD};
+use lockstep_built::{CHAOS, GUARD, METER, NEAR, QUOTA, SPREAD};
 use lockstep_host::{
     CallKind, Cluster, Failure, Held, Hook, Placed, Plugin, Ran, Unfit, Wrote, limits,
 };
 use lockstep_types::place::{Placing, Why, Worker, write};
 use lockstep_types::{
-    Action, Admit, Answer, Call, Events, Init, Kind, Label, LabelTotal, Machine, MachineAltered,
-    Phase, Step, Total, Value, Verdict, WorkerNode,
+    Action, Admit, Answer, Call, Disk, DiskAltered, Events, Init, Kind, Label, LabelTotal, Machine,
+    MachineAltered, Phase, Step, Total, Value, Verdict, WorkerNode,
 };
 use prost::Message;
 
-/// A cluster of which a plugin sees its settings, its own rows, its machines
-/// and workers, encoded, and what the machines of each team come to: `total`
-/// for one that is not named.
+/// A cluster of which a plugin sees its settings, its own rows, its machines,
+/// workers and disks, encoded, and what the machines of each team come to:
+/// `total` for one that is not named.
 #[derive(Default)]
 struct Settings {
     of: BTreeMap<&'static str, String>,
@@ -25,6 +25,7 @@ struct Settings {
     teams: BTreeMap<String, Total>,
     machines: BTreeMap<String, Vec<u8>>,
     workers: BTreeMap<String, Vec<u8>>,
+    disks: BTreeMap<String, Vec<u8>>,
     rows: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
@@ -68,6 +69,7 @@ impl Cluster for Settings {
         let things = match kind {
             Kind::Machine => Some(&self.machines),
             Kind::Worker => Some(&self.workers),
+            Kind::Disk => Some(&self.disks),
             _ => None,
         };
         let after = (Bound::Excluded(after), Bound::Unbounded);
@@ -638,13 +640,9 @@ fn quota_holds_a_team_to_its_limits() {
     assert_eq!(admitted(&quota, &one, &of).0, None, "blue has its own");
 }
 
-/// Whatever a change alters, a plugin has the fuel to read what it is told
-/// of it: were it not so, the largest things virtax allows could not be
-/// changed any more once a plugin is asked about them.
-#[test]
-fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
-    let quota = Plugin::new(QUOTA).expect("quota");
-    // As many others as are told, with as many labels as fit.
+/// As many machines as a change is told to alter beside the one it is about,
+/// with as many labels as fit.
+fn others() -> Vec<MachineAltered> {
     let short = |on: &str| Machine {
         labels: (0..64)
             .map(|at| Label {
@@ -664,10 +662,19 @@ fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
         };
         others += other.encoded_len();
         if others > limits::ALTERED {
-            break;
+            return machines;
         }
         machines.push(other);
     }
+}
+
+/// Whatever a change alters, a plugin has the fuel to read what it is told
+/// of it: were it not so, the largest things virtax allows could not be
+/// changed any more once a plugin is asked about them.
+#[test]
+fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
+    let quota = Plugin::new(QUOTA).expect("quota");
+    let machines = others();
     for before in [None, Some(largest("worker-1"))] {
         let subject = MachineAltered {
             before,
@@ -684,6 +691,123 @@ fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
         println!("{} bytes: {fuel} fuel", change.len());
         assert!(fuel < limits::fuel::ADMIT * 9 / 10, "{fuel} fuel");
     }
+}
+
+/// The input for a change that removes a disk with the label `label`.
+fn removes(label: &str) -> Vec<u8> {
+    let disk = Disk {
+        id: String::from("dsk_1"),
+        name: String::from("orders"),
+        labels: vec![Label {
+            key: String::from(label),
+            value: String::from("yes"),
+        }],
+        ..Disk::default()
+    };
+    Admit {
+        action: Action::RemoveDisk.into(),
+        disks: vec![DiskAltered {
+            before: Some(disk),
+            after: None,
+        }],
+        ..Admit::default()
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn guard_keeps_what_is_protected() {
+    let guard = Plugin::new(GUARD).expect("guard");
+    let none = settings(&[]);
+    let (refused, fuel) = admitted(&guard, &removes("protected"), &none);
+    assert_eq!(
+        refused.as_deref(),
+        Some("disk orders is protected: its label protected=yes has to come off first")
+    );
+    println!("one disk: {fuel} fuel");
+    assert!(fuel < 50_000, "{fuel} fuel");
+    assert_eq!(admitted(&guard, &removes("team"), &none).0, None);
+    // Nothing is made, started or altered the less for it.
+    assert_eq!(admitted(&guard, &creates(&["blue"]), &none).0, None);
+    let frozen = settings(&[("frozen", "we move today")]);
+    assert_eq!(
+        admitted(&guard, &removes("team"), &frozen).0.as_deref(),
+        Some("disk orders stays, as everything does for now: we move today")
+    );
+    assert_eq!(admitted(&guard, &creates(&["blue"]), &frozen).0, None);
+}
+
+/// The largest machine can be removed, and with the longest label in the way
+/// whoever tries is told of it, as far as the words of a refusal go.
+#[test]
+fn guard_reads_the_most_it_is_told_with_fuel_to_spare() {
+    let guard = Plugin::new(GUARD).expect("guard");
+    let machine = largest("worker-1");
+    let label = machine.labels[62].key.clone();
+    let subject = MachineAltered {
+        before: Some(machine),
+        after: None,
+    };
+    let change = Admit {
+        action: Action::RemoveMachine.into(),
+        machines: [vec![subject], others()].concat(),
+        ..Admit::default()
+    }
+    .encode_to_vec();
+    for (of, protected) in [
+        (settings(&[]), false),
+        (settings(&[("label", &label)]), true),
+    ] {
+        let (refused, fuel) = admitted(&guard, &change, &of);
+        println!("{} bytes: {fuel} fuel", change.len());
+        assert!(fuel < limits::fuel::ADMIT * 9 / 10, "{fuel} fuel");
+        let why = " is protected: its label 62";
+        assert_eq!(refused.is_some_and(|told| told.contains(why)), protected);
+    }
+}
+
+/// To list what is protected it goes through all there is, however much of it
+/// is protected.
+#[test]
+fn guard_finds_what_is_protected_among_many() {
+    let guard = Plugin::new(GUARD).expect("guard");
+    let label = |key: &str| Label {
+        key: String::from(key),
+        value: String::from("yes"),
+    };
+    let mut of = settings(&[]);
+    for at in 0..20_000 {
+        let machine = of_service(at, "web", Some("worker-00001"));
+        let disk = Disk {
+            id: format!("dsk_{at:020x}"),
+            name: format!("disk-{at}"),
+            labels: match at % 100 {
+                7 => vec![label("keep"), label("protected")],
+                _ => vec![label("keep")],
+            },
+            ..Disk::default()
+        };
+        of.machines
+            .insert(machine.id.clone(), machine.encode_to_vec());
+        of.disks.insert(disk.id.clone(), disk.encode_to_vec());
+    }
+    let asked = |args: &[(&str, &str)], of: &Settings| {
+        let input = called("protected", NOON, args);
+        let ran = calls(&guard, CallKind::Query, &input, of);
+        println!("{args:?}: {} fuel", ran.fuel);
+        assert!(ran.fuel < limits::fuel::QUERY * 9 / 10, "{} fuel", ran.fuel);
+        ran
+    };
+    for args in [&[][..], &[("kind", "disk")]] {
+        let rows = rows(asked(args, &of));
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0], "disk dsk_00000000000000000007 disk-7 yes");
+    }
+    of.of.insert("label", String::from("keep"));
+    let answer = asked(&[("kind", "disk")], &of).answer;
+    let why = answer.expect("it does not fail").refused;
+    let why = why.expect("it is refused");
+    assert!(why.starts_with("the answer has 20000 rows"), "{why}");
 }
 
 #[test]
