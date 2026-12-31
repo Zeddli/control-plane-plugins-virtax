@@ -599,6 +599,7 @@ impl Engine {
         following.checkpoint.clear();
         following.log.clear();
         let (settled, given_up) = self.learned(&tail.live, following, &segments, true)?;
+        let given_up = held_here(&self.shared.pools.node, &tail.live, &segments, given_up);
         self.catch_up(&tail.live, following, Some(tail.end), &segments)?;
         if following.replay.seq != tail.seq || following.replay.at < tail.end {
             return Err(EngineError::Invalid(format!(
@@ -1094,4 +1095,31 @@ impl Engine {
         self.start_pushing(&layer);
         Ok(layer)
     }
+}
+
+/// Of the places of a checkpoint slot a take-over did not take, those the
+/// record, as the take-over read it, holds by this worker for the live
+/// layer: the only ones a give-back of it can free. Another (freed by the
+/// worker that left the layer, or never held by this one) is no place of
+/// this worker's to give back: its give-back, on its way, could meet a
+/// grant of the same place to this worker for the layer, and free it under
+/// the segment then written there.
+fn held_here(
+    here: &NodeName,
+    live: &LayerName,
+    segments: &[Segment],
+    given_up: Vec<(PoolName, u64)>,
+) -> Vec<(PoolName, u64)> {
+    let any = AnyLayer::Disk(live.clone());
+    let (held, not): (Vec<_>, Vec<_>) = given_up.into_iter().partition(|(on, at)| {
+        segments.iter().any(|segment| {
+            segment.on == *on
+                && segment.at == *at
+                && matches!(&segment.usage, Use::Held { by, layer } if by == here && *layer == any)
+        })
+    });
+    if !not.is_empty() {
+        tracing::info!(layer = %live, places = ?not, "places of the checkpoint slot a take-over did not take that the record does not hold here for the layer are not given back: they are no one's to give back from here");
+    }
+    held
 }

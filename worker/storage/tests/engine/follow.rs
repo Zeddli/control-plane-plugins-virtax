@@ -3839,6 +3839,65 @@ fn a_take_over_settles_a_checkpoint_slot_with_two_places_from_the_newer() {
     let _ = third.stop();
 }
 
+/// A place of the checkpoint slot a take-over does not take that the record
+/// it read holds by another worker (the one it left, as a view behind that
+/// worker's own give-back of it has it) is not given back by the take-over:
+/// that give-back, on its way, could meet a grant of the same place to this
+/// worker for the layer, and free it under the segment written there.
+#[test]
+fn a_take_over_gives_back_no_place_of_the_slot_it_did_not_take_that_it_does_not_hold() {
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", 8 * MIB, &[], Some("v-0"), Some("worker-0"));
+    let mut model = Model::new(8 * MIB);
+    let source = place.worker("worker-0");
+    let disk = source.warm(&volume).expect("warm");
+    let destination = place.worker("worker-1");
+    written_through_checkpoints(&source, &mut model, &disk, 2, 10);
+    destination
+        .follow(&volume, Some(pushed(&place, "v-0")))
+        .expect("a follow");
+    let (had, second) = source
+        .checkpoint_slot_twice(&volume, virtax_storage::engine::Twice::Newer)
+        .expect("a second place");
+    written_through_checkpoints(&source, &mut model, &disk, 1, 40);
+    let released = source
+        .release(&volume, Duration::from_secs(30))
+        .expect("a release");
+    switched(&place, "v-0", "worker-0", "worker-1");
+    {
+        let mut state = place.record.state.lock().expect("record");
+        for segment in &mut state.segments {
+            if (segment.on.clone(), segment.at) == had {
+                segment.usage = Use::Held {
+                    by: NodeName::from("worker-0"),
+                    layer: AnyLayer::Disk(LayerName::from("v-0")),
+                };
+            }
+        }
+    }
+    let told = place.record.told().len();
+    let taken = destination
+        .take_over(&volume, &released.tail, false)
+        .expect("a take over settles the slot");
+    model.check(&taken);
+    let given = given_back_since(&place, told);
+    assert!(
+        !given.contains(&had),
+        "a place another worker holds is not given back from here: {given:?}"
+    );
+    assert!(
+        !given.contains(&second),
+        "the newer checkpoint's place is kept"
+    );
+    source.give_up_volume(&volume).expect("given up");
+    settle(&destination);
+    let _ = destination.stop();
+    let _ = source.stop();
+}
+
 /// No two segments of `engine`'s log of v-0 name one place: a place is one
 /// segment's at a time.
 fn one_segment_a_place(engine: &Engine, when: &str) {
