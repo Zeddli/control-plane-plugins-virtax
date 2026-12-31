@@ -24,6 +24,7 @@ on:
       - "plugins/host/**"
       - "plugins/modules/**"
       - "cluster/src/**"
+      - "control/bin/src/**"
       - ".github/workflows/soak.yml"
 
 concurrency:

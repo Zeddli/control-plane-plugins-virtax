@@ -22,6 +22,8 @@ on:
       - "plugins/release/**"
       - "plugins/lab/move"
       - "installer/**"
+      - "control/bin/src/**"
+      - "cluster/src/**"
       - ".github/workflows/release-with-plugins.yml"
     tags: ["releases/*"]
 
