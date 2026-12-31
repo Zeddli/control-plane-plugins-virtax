@@ -25,8 +25,9 @@ const FRAME: u32 = 256 * 1024;
 /// holds another call's (public 3186). Smaller than init's own: what the vmm
 /// holds is the host's memory, in no cgroup of the machine's, so a guest that
 /// writes fast into every call while their readers are slow puts at most
-/// 128 MiB in one vmm.
-const STREAM_WINDOW: u32 = 128 << 10;
+/// 256 MiB in one vmm. As fast out of a call as before it (bulk out of one
+/// exec), where 128 KiB was slower.
+const STREAM_WINDOW: u32 = 256 << 10;
 const CONNECTION_WINDOW: u32 = STREAM_WINDOW * (CALLS as u32 + 1);
 /// The most calls open on one connection to init at once: one more waits
 /// until one of them ends ([`call_held`]). Init takes one stream more than
@@ -96,12 +97,15 @@ const ALIVE: &str = "/virtax.init.Init/Alive";
 /// The ask of how the machine's command ends ([`ENDED`]).
 pub const ENDED: &str = "/virtax.init.Init/Ended";
 
-/// The machine's own beginning, stop and hooks: short calls with no input,
-/// on which the machine's start and its clean end hang.
-const OWN: [&str; 3] = [
+/// The machine's own beginning, stop and hooks, and the check and replace of
+/// its init library: short calls with no input, on which the machine's start,
+/// its clean end and its upgrade hang.
+const OWN: [&str; 5] = [
     "/virtax.init.Init/Begin",
     "/virtax.init.Init/Stop",
     "/virtax.init.Init/Told",
+    "/virtax.init.Root/Which",
+    "/virtax.init.Root/Replace",
 ];
 
 /// Which connection to init a call is made on.
@@ -115,10 +119,11 @@ pub enum Kind {
     /// written on no connection another call holds, and the calls on the
     /// other see only what they themselves write.
     Ended,
-    /// The machine's beginning, stop and hooks ([`OWN`]), on a connection
-    /// no other call shares, so that what another call leaves on its
-    /// connection never keeps them from init: a stop always reaches it
-    /// (public 3186).
+    /// The machine's beginning, stop, hooks and library check ([`OWN`]), on
+    /// a connection no other call shares, so that what another call leaves
+    /// on its connection, or how many calls are open on it, never keeps them
+    /// from init: a stop always reaches it, and an upgrade's check never
+    /// waits behind open calls (public 3186).
     Own,
     /// Every other call, on one connection they share.
     Calls,
@@ -646,6 +651,8 @@ mod tests {
             "/virtax.init.Init/Begin",
             "/virtax.init.Init/Stop",
             "/virtax.init.Init/Told",
+            "/virtax.init.Root/Which",
+            "/virtax.init.Root/Replace",
         ] {
             assert_eq!(kind(own), Kind::Own, "{own}");
         }
@@ -1366,6 +1373,9 @@ mod held_tests {
                 .initial_connection_window_size(windows::CONNECTION)
                 .max_concurrent_streams(windows::STREAMS)
                 .add_service(Init)
+                .add_service(virtax_init_proto::init::root_server::RootServer::new(
+                    tests::Long(3),
+                ))
                 .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(theirs))),
         );
         let ours = std::sync::Arc::new(std::sync::Mutex::new(Some(ours)));
@@ -1434,6 +1444,43 @@ mod held_tests {
                 "a call open across the asks ended"
             );
         }
+    }
+
+    /// A machine with every call of its shared connection open still has
+    /// its init library checked: the check goes on the machine's own.
+    #[tokio::test]
+    async fn the_library_is_checked_with_every_call_of_the_shared_connection_open() {
+        use prost::Message;
+        let mut connections = Connections::default();
+        let (calls, permits) = connections.held(kind(HOLD), 1, || machine(true));
+        let taken = std::sync::Arc::clone(&permits)
+            .acquire_many_owned(u32::try_from(CALLS).unwrap_or(u32::MAX))
+            .await
+            .expect("every call of the shared connection");
+        let which = "/virtax.init.Root/Which";
+        let (own, own_permits) = connections.held(kind(which), 1, || machine(true));
+        let said = tokio_stream::once(Ok(CallRequest {
+            method: which.into(),
+            said: Some(Characters {
+                bytes: virtax_init_proto::init::WhichRequest {}.encode_to_vec(),
+            }),
+        }));
+        let mut answers = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            call_held(own, own_permits, said, None),
+        )
+        .await
+        .expect("the check does not wait behind the shared connection's calls")
+        .expect("init answers which library it runs")
+        .into_inner();
+        let mut bytes = Vec::new();
+        while let Some(answer) = answers.next().await {
+            bytes.extend(answer.expect("an answer").bytes);
+        }
+        let answered =
+            virtax_init_proto::init::WhichAnswer::decode(bytes.as_slice()).expect("an answer");
+        assert_eq!(answered.library, "lll");
+        drop((taken, calls));
     }
 
     /// Calls whose answers nobody reads, more of them than a stream's window
