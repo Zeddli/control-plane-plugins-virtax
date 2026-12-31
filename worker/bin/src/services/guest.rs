@@ -158,6 +158,9 @@ impl Guests {
                 let name = service.name.to_string();
                 if let Some(before) = kept_before(&place) {
                     tracing::info!(service = name, directory = %before.display(), "a guest service's files are kept from before");
+                    if let Some(words) = said_of_kept(&before, &manifest_of(&service)) {
+                        tracing::warn!(service = name, directory = %before.display(), "{words}");
+                    }
                     guests.put(&name, before);
                 }
                 loop {
@@ -298,13 +301,42 @@ const LATEST: &str = "latest";
 /// be fetched again, and never removed here, as a machine may have them in
 /// its assets.
 fn made_safe(hex: &str, manifest: &[u8]) -> String {
+    made_safe_by(hex, manifest, virtax_images::CONVERSION)
+}
+
+/// [`made_safe`], as the conversion `conversion` named them: its version
+/// went into the hash from 2 on.
+fn made_safe_by(hex: &str, manifest: &[u8], conversion: u32) -> String {
     use sha2::{Digest, Sha256};
-    let said = Sha256::new()
-        .chain_update(manifest)
-        .chain_update(virtax_images::CONVERSION.to_le_bytes())
-        .finalize();
+    let mut hash = Sha256::new().chain_update(manifest);
+    if conversion > 1 {
+        hash.update(conversion.to_le_bytes());
+    }
+    let said = hash.finalize();
     let short: String = said[..8].iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{hex}-{short}.safe")
+}
+
+/// What init runs and the moments it tells of, as written beside the files.
+fn manifest_of(service: &GuestService) -> Vec<u8> {
+    serde_json::to_vec(&Manifest {
+        command: command(&service.command),
+        hooks: service.hooks.iter().copied().map(moment).collect(),
+    })
+    .unwrap_or_default()
+}
+
+const BY_AN_OLDER_CONVERSION: &str = "a guest service's files were unpacked by an older conversion: they are used until they are unpacked again, and a machine started meanwhile keeps them until its next start";
+
+/// What is said of the files kept from before in `directory`, for a service
+/// whose manifest is `manifest`: that an older conversion unpacked them,
+/// when one did.
+fn said_of_kept(directory: &Path, manifest: &[u8]) -> Option<&'static str> {
+    let named = directory.file_name()?.to_str()?;
+    let (hex, _) = named.strip_suffix(".safe")?.rsplit_once('-')?;
+    (1..virtax_images::CONVERSION)
+        .any(|older| made_safe_by(hex, manifest, older) == named)
+        .then_some(BY_AN_OLDER_CONVERSION)
 }
 
 /// The files kept from before, if `latest` names some: as kept by a build
@@ -342,10 +374,7 @@ fn keep_once_with(
         !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_alphanumeric()),
         "{digest:?} is not a digest"
     );
-    let manifest = serde_json::to_vec(&Manifest {
-        command: command(&service.command),
-        hooks: service.hooks.iter().copied().map(moment).collect(),
-    })?;
+    let manifest = manifest_of(service);
     let safe = made_safe(&hex, &manifest);
     let directory = place.join(&safe);
     if !directory.is_dir() {
@@ -420,14 +449,7 @@ mod tests {
 
     /// The name `service`'s files of the image `hex` are kept under.
     fn kept_as(service: &GuestService, hex: &str) -> String {
-        made_safe(
-            hex,
-            &serde_json::to_vec(&Manifest {
-                command: command(&service.command),
-                hooks: service.hooks.iter().copied().map(moment).collect(),
-            })
-            .unwrap(),
-        )
+        made_safe(hex, &manifest_of(service))
     }
 
     /// The same image with another command, or other hooks, is kept anew at
@@ -504,16 +526,17 @@ mod tests {
         use sha2::{Digest, Sha256};
         let root = tempfile::tempdir().unwrap();
         let service = configured("echo");
-        let manifest = serde_json::to_vec(&Manifest {
-            command: command(&service.command),
-            hooks: service.hooks.iter().copied().map(moment).collect(),
-        })
-        .unwrap();
+        let manifest = manifest_of(&service);
         let short: String = Sha256::digest(&manifest)[..8]
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
         let older = format!("abc1-{short}.safe");
+        assert_eq!(
+            said_of_kept(&root.path().join("echo").join(&older), &manifest),
+            Some(BY_AN_OLDER_CONVERSION),
+            "files of an older conversion are said to be"
+        );
         let place = root.path().join("echo");
         fs::create_dir_all(place.join(&older).join("services/echo/bin")).unwrap();
         fs::write(
@@ -540,6 +563,20 @@ mod tests {
             fs::read_to_string(place.join(&older).join("services/echo/bin/service")).unwrap(),
             "older",
             "the files a machine may have been given are as they were"
+        );
+        assert_eq!(
+            said_of_kept(&kept, &manifest),
+            None,
+            "the files now are not"
+        );
+        let changed: GuestService = toml::from_str(
+            "name = \"echo\"\nimage = \"registry.test/echo:1\"\ncommand = [\"/bin/other\"]\nhooks = []",
+        )
+        .unwrap();
+        assert_eq!(
+            said_of_kept(&place.join(&older), &manifest_of(&changed)),
+            None,
+            "files kept for another command are not said to be of an older conversion"
         );
         let next = Guests::default();
         next.keep(
