@@ -481,3 +481,177 @@ async fn a_machine_deep_in_a_line_of_points_hibernates() {
     .await;
     bench.end().await;
 }
+
+/// A machine started from a point of another takes nothing from the machine
+/// the point was captured from: that one runs on, on its worker, at its own
+/// address, and the worker points none of its addresses anywhere else and
+/// asks no worker to forget its connections. (The copy's address is the
+/// cluster's to give: the worker's own control here copies the point's.)
+#[tokio::test]
+async fn a_machine_carried_on_from_a_point_takes_nothing_from_the_machine_it_was_captured_from() {
+    let bench = Bench::new().await;
+    bench.create("m-fork-src", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-fork-src", Phase::Running)).await;
+    let address = |bench: &Bench, machine: &str| {
+        bench.local.state().machines[&MachineId::from(machine)]
+            .shape
+            .nets
+            .iter()
+            .map(|net| net.address.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = crate::work::redirect::flips::of("m-fork-src");
+    let _ = captured(&bench, "m-fork-src", "p-fork").await;
+    want(
+        &bench.local,
+        Want::CarryOn {
+            point: "p-fork".into(),
+            machine: "n-fork-copy".into(),
+        },
+    )
+    .await;
+    want(&bench.local, phase_of("n-fork-copy", Phase::Running)).await;
+    let state = bench.local.state();
+    let source = &state.machines[&MachineId::from("m-fork-src")];
+    assert_eq!(source.phase, Phase::Running, "the first machine runs on");
+    assert_eq!(
+        source.on.as_ref(),
+        Some(bench.local.node()),
+        "on its worker"
+    );
+    assert_eq!(
+        address(&bench, "m-fork-src"),
+        ["10.64.0.3"],
+        "at its own address"
+    );
+    assert_eq!(
+        crate::work::redirect::flips::of("m-fork-src"),
+        before,
+        "nothing of the first machine is pointed elsewhere or forgotten"
+    );
+    bench.end().await;
+}
+
+/// A layer this worker saved for a point, whose places the cluster frees
+/// once the point is removed (`pool::release`: not whole, still listed
+/// here), is saved again when a new point names it: the new point gets
+/// ready.
+#[tokio::test]
+async fn a_layer_saved_before_and_freed_since_is_saved_again_for_a_new_point() {
+    let bench = Bench::new().await;
+    bench.create("m-again", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-again", Phase::Running)).await;
+    let first = captured(&bench, "m-again", "p-first").await;
+    removed(&bench, "p-first");
+    bench
+        .local
+        .change(|state| {
+            for layer in &first {
+                if let Some(found) = state.memory.get_mut(layer) {
+                    found.whole = false;
+                    found.segments.clear();
+                }
+            }
+        })
+        .expect("the places are freed");
+    want(
+        &bench.local,
+        Want::Capture {
+            machine: "m-again".into(),
+            point: "p-next".into(),
+        },
+    )
+    .await;
+    want(
+        &bench.local,
+        Want::Wait {
+            on: Awaited::Ready {
+                point: "p-next".into(),
+            },
+            seconds: 20,
+        },
+    )
+    .await;
+    let next: Vec<MemoryLayerName> = bench.local.state().points[&PointId::from("p-next")]
+        .memory()
+        .cloned()
+        .collect();
+    assert!(
+        first.iter().any(|layer| next.contains(layer)),
+        "the new point names a layer saved before: {first:?} {next:?}"
+    );
+    bench.end().await;
+}
+
+/// When a save of a layer is taken for under way, and not ordered again:
+/// never while this worker's report that it saved it is on its way to the
+/// cluster, so that a layer is not saved twice for one point; always ordered
+/// again once the cluster has freed what this worker saved before.
+#[test]
+fn a_save_is_under_way_while_its_report_is_on_its_way_and_not_once_its_places_are_freed() {
+    use super::super::save_under_way;
+    // (first, unanswered, saved, whole, pending) → under way
+    for (first, unanswered, saved, whole, pending, under_way, case) in [
+        (true, false, false, false, false, false, "asked first"),
+        (
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            "asked first, heard saved before",
+        ),
+        (
+            false,
+            true,
+            false,
+            false,
+            false,
+            true,
+            "ordered, not answered",
+        ),
+        (
+            false,
+            false,
+            true,
+            true,
+            false,
+            true,
+            "saved and whole in the cluster",
+        ),
+        (
+            false,
+            false,
+            true,
+            false,
+            true,
+            true,
+            "saved, its report on its way",
+        ),
+        (
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            "saved, its places freed since",
+        ),
+        (
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            "failed, or cut by a restart",
+        ),
+    ] {
+        assert_eq!(
+            save_under_way(first, unanswered, saved, whole, pending),
+            under_way,
+            "{case}"
+        );
+    }
+}

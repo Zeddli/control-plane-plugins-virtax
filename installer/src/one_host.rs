@@ -3,7 +3,7 @@
 //! nodes are on one host from the host itself (its machine id), never from their addresses; the file's one
 //! address, the host's own, stays where the API is reached from another computer and what the ranges give out.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use anyhow::{Context, Result, bail};
 
@@ -247,6 +247,32 @@ pub(crate) fn ingress_own_ports(
         own.extend([(53, "tcp", "DNS"), (53, "udp", "DNS")]);
     }
     own
+}
+
+/// Why a single node's control node, as the file gives it, would listen where its ingress node takes what arrives:
+/// its console or its API at a port the ingress node takes for itself ([`ingress_own_ports`]), of the host's address
+/// `host` or of every address. The file alone decides it, before any host is changed.
+pub(crate) fn listens_where_the_ingress_takes(
+    spec: &ClusterSpec,
+    host: Ipv4Addr,
+) -> Option<String> {
+    let own = ingress_own_ports(spec, host);
+    let control = spec.control.first()?;
+    [
+        ("the console", "console_listen", control.console_listen),
+        ("the API", "api_listen", control.api_listen),
+    ]
+    .into_iter()
+    .find_map(|(what, key, at)| {
+        let at = at?;
+        let here = at.ip().is_unspecified() || at.ip() == IpAddr::V4(host);
+        let (port, protocol, whose) = own
+            .iter()
+            .find(|(port, protocol, _)| here && *port == at.port() && *protocol == "tcp")?;
+        Some(format!(
+            "{what} would listen at {at}, on port {port} of the host's address, which the ingress node takes for itself ({port}/{protocol}, {whose}): on a single node what arrives there is handed to the ingress node, so {what} would never be reached there; give {key} another port, or 127.0.0.1"
+        ))
+    })
 }
 
 /// The host's own sockets on the host's address, or on every address, at a port and protocol the ingress node is to
@@ -510,6 +536,9 @@ pub(crate) fn place(spec: &mut ClusterSpec, one: OneHost) -> Result<()> {
             "the range for ports '{unbounded}' on the host's address says no only, so it would give out every port of the address, the host's own ssh server among them: a single node's range for ports names the ports it gives out, such as only = [{{ from = 30000, to = 32767 }}]"
         );
     }
+    if let Some(why) = listens_where_the_ingress_takes(spec, one.host) {
+        bail!("{why}");
+    }
     if let Some(control) = spec.control.first() {
         let api = control
             .api_listen
@@ -544,6 +573,7 @@ pub(crate) fn place(spec: &mut ClusterSpec, one: OneHost) -> Result<()> {
         node.edge = vec![FAR_END.to_owned()];
         node.set_apart = true;
     }
+    crate::spec::check_carried(&card, "the single node's host card")?;
     spec.single_node = Some(SingleNode { one, card, spans });
     Ok(())
 }
@@ -578,13 +608,72 @@ pub(crate) fn cluster_blocks(spec: &ClusterSpec) -> Result<Vec<(Prefix, String)>
     Ok(blocks)
 }
 
-/// What the host is asked of the firewalls already on it: ufw's state, the policy of iptables' FORWARD chain, and
-/// whether Docker's own chain for rules of the host's is there.
-pub(crate) const FIREWALL_LOOK: &str = "echo \"ufw $(sudo -n ufw status 2>/dev/null | head -n 1)\"; echo \"forward $(sudo -n iptables -S FORWARD 2>/dev/null | head -n 1)\"; echo \"docker-user $(sudo -n iptables -S DOCKER-USER 2>/dev/null | head -n 1)\"; echo \"firewalld $(sudo -n firewall-cmd --state 2>/dev/null)\"";
+/// What the host is asked of the firewalls already on it: ufw's state, iptables' FORWARD chain whole (its policy
+/// first, then its rules), Docker's own chain for rules of the host's whole when it is there, and firewalld's state.
+pub(crate) const FIREWALL_LOOK: &str = "echo \"ufw $(sudo -n ufw status 2>/dev/null | head -n 1)\"; sudo -n iptables -S FORWARD 2>/dev/null | sed 's/^/forward /'; sudo -n iptables -S DOCKER-USER 2>/dev/null | sed 's/^/docker-user /'; echo \"firewalld $(sudo -n firewall-cmd --state 2>/dev/null)\"";
+
+/// Whether iptables' FORWARD chain, as [`FIREWALL_LOOK`] said it, drops what machines of `machines` send out, as
+/// virtax_forward_path judges it for the worker too: its policy is DROP, and no rule of the shapes the warning gives,
+/// reached in FORWARD or in the DOCKER-USER it jumps to before anything that may drop them, lets them out and back.
+/// The chain to give the lines in when it does: Docker's, when the host has it, since Docker keeps what is put there.
+pub(crate) fn forward_dropping(said: &str, machines: &str) -> Option<(&'static str, &'static str)> {
+    let rules: Vec<&str> = said
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("forward ")
+                .or_else(|| line.strip_prefix("docker-user "))
+        })
+        .map(str::trim)
+        .collect();
+    let rules = rules.join("\n");
+    let into = match virtax_forward_path::Block::parse(machines) {
+        Some(block) => virtax_forward_path::in_iptables(&rules, block)?.into,
+        None => rules
+            .lines()
+            .any(|line| line == "-P FORWARD DROP")
+            .then(
+                || match rules.lines().any(|line| line == "-N DOCKER-USER") {
+                    true => virtax_forward_path::Into::DockerUser,
+                    false => virtax_forward_path::Into::Forward,
+                },
+            )?,
+    };
+    Some((
+        into.chain(),
+        match into {
+            virtax_forward_path::Into::DockerUser => "Docker's chain for the host's own rules",
+            virtax_forward_path::Into::Forward => "the FORWARD chain",
+        },
+    ))
+}
+
+/// The ports a single node's control node listens on where callers from outside reach it, the host's address `host`
+/// or every address, as the file gives them: the API's, which is the host's at 7400 when the file says none, and the
+/// console's where the file puts it there (it is the control node's own address otherwise).
+pub(crate) fn control_listens(spec: &ClusterSpec, host: Ipv4Addr) -> Vec<u16> {
+    let reached = |at: SocketAddr| at.ip().is_unspecified() || at.ip() == IpAddr::V4(host);
+    let mut ports = Vec::new();
+    for node in spec.control.iter().take(1) {
+        let api = node
+            .api_listen
+            .unwrap_or(SocketAddr::new(host.into(), virtax_control_api::PORT));
+        for at in [Some(api), node.console_listen].into_iter().flatten() {
+            if reached(at) && !ports.contains(&at.port()) {
+                ports.push(at.port());
+            }
+        }
+    }
+    ports
+}
 
 /// What a single node's host's firewalls would do to it, in words, from what [`FIREWALL_LOOK`] said: each a warning
-/// with what to add. Nothing of the firewalls is changed.
-pub(crate) fn firewall_warnings(said: &str, spans: &[(u16, u16)], machines: &str) -> Vec<String> {
+/// with what to add, the control node's `listens` among the ports. Nothing of the firewalls is changed.
+pub(crate) fn firewall_warnings(
+    said: &str,
+    listens: &[u16],
+    spans: &[(u16, u16)],
+    machines: &str,
+) -> Vec<String> {
     let line = |key: &str| {
         said.lines()
             .find_map(|line| line.strip_prefix(&format!("{key} ")))
@@ -601,11 +690,14 @@ pub(crate) fn firewall_warnings(said: &str, spans: &[(u16, u16)], machines: &str
                 false => format!("{from}:{to}"),
             })
             .collect();
-        let mut rules = vec![
-            "ufw allow 7400/tcp".to_owned(),
+        let mut rules: Vec<String> = listens
+            .iter()
+            .map(|port| format!("ufw allow {port}/tcp"))
+            .collect();
+        rules.extend([
             "ufw allow 80/tcp".to_owned(),
             "ufw allow 443/tcp".to_owned(),
-        ];
+        ]);
         for ports in &ports {
             rules.push(format!("ufw allow {ports}/tcp"));
             rules.push(format!("ufw allow {ports}/udp"));
@@ -624,11 +716,14 @@ pub(crate) fn firewall_warnings(said: &str, spans: &[(u16, u16)], machines: &str
         ));
     }
     if line("firewalld") == "running" {
-        let mut ports = vec![
-            "--add-port=7400/tcp".to_owned(),
+        let mut ports: Vec<String> = listens
+            .iter()
+            .map(|port| format!("--add-port={port}/tcp"))
+            .collect();
+        ports.extend([
             "--add-port=80/tcp".to_owned(),
             "--add-port=443/tcp".to_owned(),
-        ];
+        ]);
         for (from, to) in spans {
             let span = match from == to {
                 true => from.to_string(),
@@ -642,13 +737,9 @@ pub(crate) fn firewall_warnings(said: &str, spans: &[(u16, u16)], machines: &str
             ports.join(" ")
         ));
     }
-    if line("forward") == "-P FORWARD DROP" {
-        let (chain, whose) = match line("docker-user").is_empty() {
-            false => ("DOCKER-USER", "Docker's chain for the host's own rules"),
-            true => ("FORWARD", "the FORWARD chain"),
-        };
+    if let Some((chain, whose)) = forward_dropping(said, machines) {
         warnings.push(format!(
-            "the host forwards nothing unless a rule lets it (iptables' FORWARD policy is DROP, as Docker or ufw sets it), so machines reach nothing outside; let them, in {whose}: iptables -I {chain} -s {machines} -j ACCEPT; iptables -I {chain} -d {machines} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT. Rules added so are gone at the host's next start unless kept (iptables-persistent, or the firewall's own files)"
+            "the host forwards nothing unless a rule lets it (iptables' FORWARD policy is DROP, as Docker or ufw sets it, and FORWARD, or the DOCKER-USER it jumps to, has no rule of the two below's shapes letting {machines} out and back before anything that may drop them), so machines reach nothing outside; let them, in {whose}: iptables -I {chain} -s {machines} -j ACCEPT; iptables -I {chain} -d {machines} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT. Rules added so are gone at the host's next start unless kept (iptables-persistent, or the firewall's own files)"
         ));
     }
     warnings
@@ -747,6 +838,9 @@ pub(crate) async fn look(
             local.1
         );
     }
+    if let Some(why) = listens_where_the_ingress_takes(spec, host) {
+        bail!("{why}");
+    }
     let said_sockets = crate::ssh::run(ssh, "sudo -n ss -Htlnp && echo --- && sudo -n ss -Hulnp")
         .await
         .with_context(|| format!("failed to read what the host at {ssh} listens on"))?;
@@ -779,7 +873,12 @@ pub(crate) async fn look(
         .addresses
         .as_deref()
         .unwrap_or(MACHINE_ADDRESSES);
-    for warning in firewall_warnings(&firewalls.stdout, &spans, machines) {
+    for warning in firewall_warnings(
+        &firewalls.stdout,
+        &control_listens(spec, host),
+        &spans,
+        machines,
+    ) {
         println!("  warning: {ssh}: {warning}");
     }
     match pick(&seen(said_rest), &cluster_blocks(spec)?) {

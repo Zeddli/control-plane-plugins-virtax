@@ -27,6 +27,7 @@ use super::table::{Field, Kind, NoIndexes, Table, Untaken, untallied};
 use super::taken::{Counters, Taken as TakenOf, Taking};
 use super::touched::{Rows, Touched};
 use super::volumes::{Layers, Volumes};
+use super::waiting_said::WaitingSaid;
 use crate::proto;
 
 /// The one list of the kinds held in [`Tables`], one line a kind: its
@@ -290,6 +291,7 @@ held!(
     points_taken: Table<TakenOf<Points>>,
     disks_taken: Table<TakenOf<Disks>>,
     pins_held: Table<PinsHeld>,
+    waiting_said: Table<WaitingSaid>,
     plugins: Table<Plugins>,
     plugin_modules: Table<PluginModules>,
     plugin_rows: Table<PluginRows>;

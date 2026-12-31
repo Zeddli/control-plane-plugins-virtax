@@ -512,7 +512,7 @@ fn every_plugin_is_off_before_the_change_the_operator_names() {
     let blue = super::admit_tests::described_change("there-before-last", "it", Some("blue"));
     let raise = change(Change::RaiseRules(proto::RaiseRules {
         to: 5,
-        judged: Vec::new(),
+        ..Default::default()
     }));
     let of = |plugin: &str| String::from(plugin);
     let runs_one = [

@@ -249,6 +249,37 @@ pub struct Pointed {
     pub _pad: [u8; 3],
 }
 
+/// What an entry of [`names::OWN_OPENED`] knows of its connection, in the
+/// two low bits of its value; the rest is the time it was last known at.
+pub mod own {
+    /// Open: the machine sent more than its opening, so it was answered.
+    pub const OPEN: u64 = 0;
+    /// The machine sent its opening, at the time kept, and no more since as
+    /// far as this entry knows: the record of openings tells the worker
+    /// whether it did.
+    pub const OPENING: u64 = 1;
+    /// The machine sent its FIN.
+    pub const CLOSING: u64 = 2;
+    pub const STATE: u64 = 3;
+
+    /// The value for `state` at `now`.
+    pub const fn value(now: u64, state: u64) -> u64 {
+        (now & !STATE) | state
+    }
+}
+
+/// A port of a machine some public port points at, whatever the public
+/// address and port: what a machine sends from it on a flow it did not open
+/// is an answer to a caller of that port.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Published {
+    pub machine: Address,
+    pub machine_port: [u8; 2],
+    pub protocol: u8,
+    pub _pad: u8,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FlowKey {
@@ -379,6 +410,10 @@ pub struct Config {
 
 pub mod flags {
     pub const TRACE: u8 = 1;
+    /// The programs are an ingress node's of a single node, whose machines'
+    /// calls arrive with their own addresses: set only by that ingress
+    /// node, from its single node's pins; a worker never sets or reads it.
+    pub const SINGLE_NODE: u8 = 2;
 }
 
 pub mod names {
@@ -453,6 +488,14 @@ pub mod names {
     /// points at, as the worker's view has them once it follows the
     /// cluster; an answer is kept in [`ANSWERS`] only under one of them.
     pub const POINTED: &str = "VIRTAX_POINTED";
+    pub const PUBLISHED: &str = "VIRTAX_PUBLISHED";
+    pub const OWN_OPENED: &str = "VIRTAX_OWN_OPENED";
+    /// On a worker: how many of [`OWN_OPENED`] each machine has, as its
+    /// programs count them and the worker counts them again.
+    pub const OWN_COUNT: &str = "VIRTAX_OWN_COUNT";
+    /// On a worker: the machines refused a noting in [`OWN_OPENED`], and
+    /// when last: for them the guard drops nothing.
+    pub const OWN_REFUSED: &str = "VIRTAX_OWN_REFUSED";
     /// On a worker: the blocks of the ranges of its own configuration whose
     /// answers leave from the workers; no answer leaves under another.
     pub const ANSWERED_FROM: &str = "VIRTAX_ANSWERED_FROM";
@@ -475,6 +518,10 @@ pub mod most {
     pub const PORTS: u32 = 65_536;
     pub const FLOWS: u32 = 262_144;
     pub const POINTED: u32 = 262_144;
+    pub const OWN_OPENED: u32 = 262_144;
+    /// How many of [`OWN_OPENED`] one machine may have: no machine takes the
+    /// record from the others.
+    pub const OWN_SHARE: u64 = 8_192;
     pub const DIRECTLY: u32 = 16_384;
     pub const LEFT: u32 = 65_536;
     pub const BY_NODES: u32 = 1_048_576;
@@ -554,8 +601,23 @@ pub mod reason {
     /// A machine's packet for a single node's public address its egress
     /// rules do not let out.
     pub const NOT_HANDED_ACROSS: u32 = 30;
+    /// A machine's TCP segment that opens nothing, sent from a port a public
+    /// port points at, on a flow the machine did not open and the worker
+    /// does not know, as after a hibernation: dropped, so that it does not
+    /// leave under the worker's own address and its caller resets nothing.
+    pub const NOT_OPENED: u32 = 31;
+    /// Not a drop: a connection a machine opened from a port a public port
+    /// points at found the record of such openings full, so it is not in it:
+    /// once the worker no longer notes it otherwise, what the machine sends
+    /// on it is taken for a caller's and dropped.
+    pub const OWN_OPENINGS_FULL: u32 = 32;
+    /// A packet from outside the cluster bearing the very address of one of
+    /// its machines, at an ingress node, or a call through a public port
+    /// bearing a machine's address at a worker off a single node: no
+    /// machine's, whatever a from says.
+    pub const MACHINES_ADDRESS_FROM_OUTSIDE: u32 = 33;
     /// How many reasons the drops' counts have room for.
-    pub const MOST: u32 = 32;
+    pub const MOST: u32 = 40;
 
     /// The reason a dropped packet is counted under: its own, or
     /// [`NOT_REDIRECTED`] for a packet the kernel refused to send on, which
@@ -599,6 +661,9 @@ pub mod reason {
             NOT_AN_ENDPOINT => "not-a-far-endpoint",
             NO_NAMES => "no-names-for-the-routed-network",
             NOT_AN_ANSWER => "not-an-answer-of-names",
+            NOT_OPENED => "public-flow-not-known",
+            OWN_OPENINGS_FULL => "own-openings-from-public-ports-full",
+            MACHINES_ADDRESS_FROM_OUTSIDE => "a-machines-address-from-outside",
             HANDED_ACROSS => "handed-across",
             NOT_HANDED_ACROSS => "not-handed-across",
             _ => "other",
@@ -622,7 +687,7 @@ pub struct Trace {
 mod user {
     use super::{
         Back, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, Net, Pointed, PortKey, Public,
-        Range, Scoped, SingleNodeConfig, Tap, Through, Trace,
+        Published, Range, Scoped, SingleNodeConfig, Tap, Through, Trace,
     };
 
     macro_rules! pod {
@@ -643,6 +708,7 @@ mod user {
         Public,
         Back,
         Pointed,
+        Published,
         Egress,
         Config,
         Trace,

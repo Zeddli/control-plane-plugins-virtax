@@ -43,15 +43,30 @@ async fn control_node_kek(
     .expect("the configuration reads");
     let node = virtax_cluster::Node::Control(common.controls[0].clone());
     let keep = keep.join("ctl-0");
-    let cluster = Arc::new(
-        match applies {
+    // A node opened again on the keep a node just stopped had waits until that
+    // one has let its store go (its last task ended), as long as it takes,
+    // within OPENED_AGAIN: the store is Locked until then.
+    let opening = std::time::Instant::now();
+    let cluster = Arc::new(loop {
+        let started = match applies {
             Some(applies) => {
-                virtax_cluster::Cluster::start_applying(node, common, &keep, applies).await
+                virtax_cluster::Cluster::start_applying(
+                    node.clone(),
+                    common.clone(),
+                    &keep,
+                    applies,
+                )
+                .await
             }
-            None => virtax_cluster::Cluster::start(node, common, &keep).await,
+            None => virtax_cluster::Cluster::start(node.clone(), common.clone(), &keep).await,
+        };
+        match started {
+            Err(error) if locked(&error) && opening.elapsed() < OPENED_AGAIN => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            started => break started.expect("the node starts"),
         }
-        .expect("the node starts"),
-    );
+    });
     tokio::time::timeout(Duration::from_secs(20), async {
         while !cluster.is_leader() {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -60,6 +75,24 @@ async fn control_node_kek(
     .await
     .expect("it leads");
     cluster
+}
+
+/// How long a node opened again on a keep waits for the node before it to
+/// have let the keep's store go.
+const OPENED_AGAIN: Duration = Duration::from_secs(60);
+
+/// Whether a start was refused because the keep's store is still held: by a
+/// node on it that stopped and has not yet let it go.
+fn locked(error: &virtax_cluster::Unstarted) -> bool {
+    let virtax_cluster::Unstarted::Raft(
+        virtax_cluster::raft::Unstarted::State(io) | virtax_cluster::raft::Unstarted::Log(io),
+    ) = error
+    else {
+        return false;
+    };
+    io.get_ref()
+        .and_then(|inner| inner.downcast_ref::<fjall::Error>())
+        .is_some_and(|inner| matches!(inner, fjall::Error::Locked))
 }
 
 fn pair(name: &str) -> (String, String) {
@@ -175,7 +208,11 @@ async fn a_raise_over_2500_certificates_is_agreed_and_each_has_its_pair_after_it
     let state = api.state();
     assert!(!virtax_cluster::rules::eleventh(&state), "at the tenth");
     let judged = api.judged_at_the_raise(&state, 11);
-    let raise = RaiseRules { to: 11, judged };
+    let raise = RaiseRules {
+        controls: Vec::new(),
+        to: 11,
+        judged,
+    };
     assert!(
         raise.judged.len() < MANY,
         "the raise carries only what its budget takes: {}",
@@ -272,7 +309,11 @@ async fn a_set_made_before_the_raise_and_applied_after_it_ends_showing_its_pair(
     tokio::spawn(super::judge_again(api.clone(), stop.clone()));
     let judged = api.judged_at_the_raise(&api.state(), 11);
     let _: Noted = api
-        .propose(Change::RaiseRules(RaiseRules { to: 11, judged }))
+        .propose(Change::RaiseRules(RaiseRules {
+            controls: Vec::new(),
+            to: 11,
+            judged,
+        }))
         .await
         .expect("the raise is agreed");
     until_shown(&api, &[("crt_0".to_owned(), first[0].clone())]).await;
@@ -312,7 +353,11 @@ async fn a_raise_by_a_node_without_the_kek_leaves_every_certificate_to_be_judged
             "a node without the kek judges nothing: {judged:?}"
         );
         let _: Noted = api
-            .propose(Change::RaiseRules(RaiseRules { to: 11, judged }))
+            .propose(Change::RaiseRules(RaiseRules {
+                controls: Vec::new(),
+                to: 11,
+                judged,
+            }))
             .await
             .expect("the raise is agreed");
         assert!(virtax_cluster::rules::eleventh(&api.state()));

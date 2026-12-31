@@ -422,7 +422,7 @@ mod tests {
 
     /// Kinds written only from the ninth rules, which no log of this run
     /// reaches: they stand in key order, as every kind does from the fifth.
-    const FROM_THE_NINTH_RULES: &[&str] = &["pins_held"];
+    const FROM_THE_NINTH_RULES: &[&str] = &["pins_held", "waiting_said"];
 
     /// Kinds written only from the rules that have plugins, which stand in
     /// key order for the same reason.

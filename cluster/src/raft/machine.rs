@@ -146,6 +146,11 @@ impl Shared {
         self.agreed.subscribe()
     }
 
+    /// Follows how far in the record every change applied is told.
+    pub fn through(&self) -> watch::Receiver<Position> {
+        self.agreed.through()
+    }
+
     /// What holds this node up, in plain words, while its build cannot apply
     /// what the cluster agreed, or since the node could not run a plugin;
     /// none while nothing does.
@@ -1289,6 +1294,7 @@ impl RaftStateMachine<Types> for Machine {
                 answers.push((responder, Applied { at, outcome }));
             }
         }
+        let through = Position(self.kept.applied.as_ref().map_or(0, |id| id.index));
         self.hand_over();
         if self.keeping.is_none()
             && self.store.is_some()
@@ -1302,6 +1308,7 @@ impl RaftStateMachine<Types> for Machine {
         for agreed in agreed {
             self.shared.agreed.send(agreed);
         }
+        self.shared.agreed.reached(through);
         for (responder, applied) in answers {
             responder.send(applied);
         }

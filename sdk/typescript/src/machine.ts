@@ -1,4 +1,4 @@
-import type { Bytes, Cancel, Described, DiskId, Duplex, Json, MachineId, Matching, NetworkId, NodeName, Ref, Seconds, ServiceName, Update } from "./common.js";
+import type { Bytes, Cancel, Described, DiskId, Duplex, Json, MachineId, Matching, NetworkId, NodeName, PointId, Ref, Seconds, ServiceName, Update } from "./common.js";
 import type { Disk } from "./disk.js";
 import type { EfiImage, EfiResume, OciImage, OciResume } from "./image.js";
 import type { Egress, Network } from "./network.js";
@@ -135,6 +135,12 @@ interface MachineCommon extends Described {
   readonly arriving?: { readonly from: NodeName };
   /** While it is moving, when the move asked for a span of its own: the longest it may be held still for the switch, in milliseconds. */
   readonly heldStillAtMost?: number;
+  /** While a running machine is wanted stopped and the stop was not forced: how long it is given to shut down by itself before it is ended. */
+  readonly gently?: Seconds;
+  /** The point the machine carries on from when it next starts: the one it was made from until it has started once, and its own while it is hibernated. */
+  readonly from?: PointId;
+  /** When the machine was made. */
+  readonly made: Date;
 }
 
 export interface OciMachine extends MachineCommon {
@@ -165,6 +171,7 @@ interface Size {
   cpus?: number;
   /** How much memory it has: 1 GiB unless given, as `vx machine create` gives it. */
   memory?: Bytes;
+  /** How far it may be grown while it runs. Without it, it cannot be grown past what it starts with: the room to grow is set aside when its guest first boots, and a machine made from a point carries the room of the machine the point was taken of. So the limit is given when a machine is first made from a disk or an image, and not later. Memory is added in steps of 128 MiB from what it started with, so a limit on memory is kept as the largest size of whole steps that is not more than what was asked. */
   most?: { cpus: number; memory: Bytes };
 }
 
@@ -213,7 +220,7 @@ export interface Process extends Duplex {
   readonly errors: AsyncIterable<Uint8Array>;
   resize(size: { columns: number; rows: number }): Promise<void>;
   signal(signal: "INT" | "TERM" | "KILL" | "HUP"): Promise<void>;
-  /** How the command ended, or `{ taken: true }` when another caller joined it (`join`): it runs on, for them. */
+  /** How the command ended, or `{ taken: true }` when another caller joined it (`join`): it runs on, for them. Given up by its `signal`, it fails with the signal's reason, as `output` and `errors` do. */
   readonly exit: Promise<{ code: number } | { signal: string } | { taken: true }>;
   /** How many bytes of what the command wrote, output and errors together, this caller has had so far, those of the calls before a `joinAgain` too, and those a join was told are gone ({@link Process.missed}). */
   had(): number;
@@ -223,7 +230,9 @@ export interface Process extends Duplex {
    * Joins again a command started with `keep` and `as` whose call broke, going on exactly after what this caller has
    * had, and writing again what was written to it that the command had not read, the last 4 MiB of it, before it
    * answers: nothing it wrote and nothing written to it is lost or given twice, unless more than is kept came
-   * meanwhile ({@link Process.missed}).
+   * meanwhile ({@link Process.missed}). When its input was ended, the end is written again after those bytes, for it may
+   * have been lost with the call; on a terminal only when the command had not read all that was written, as an end
+   * there is a key.
    */
   joinAgain(options?: Cancel): Promise<Process>;
 }
@@ -377,6 +386,7 @@ export interface Machines {
   setEgress(machine: Ref<Machine>, net: string, egress: Egress): Promise<Machine>;
   setNames(machine: Ref<Machine>, net: string, names: readonly string[]): Promise<Machine>;
 
+  /** The machine's serial console. Closed, or given up by its `signal`, its `output` ends where it is, without a failure. */
   console(machine: Ref<Machine>, options?: Cancel): Promise<Duplex>;
 
   setEnvironment(machine: Inside, environment: Environment): Promise<OciMachine>;
@@ -387,7 +397,7 @@ export interface Machines {
   removeService(machine: Inside, service: ServiceName): Promise<OciMachine>;
   service(machine: Inside, service: ServiceName): GuestChannel;
 
-  /** Runs a command inside an oci machine and answers when it has ended. It runs as root unless `user` is given, with the machine's environment, secrets' values included. */
+  /** Runs a command inside an oci machine and answers when it has ended; given up by its `signal`, it fails with the signal's reason, never with what had come. It runs as root unless `user` is given, with the machine's environment, secrets' values included. */
   exec(
     machine: Inside,
     command: readonly string[],
@@ -397,7 +407,7 @@ export interface Machines {
   /** Joins again a kept command by the name it was given (`as`): what is written to it from now on is its input, and what it writes comes here. The caller that had it is told `{ taken: true }`. */
   join(machine: Inside, as: string, options?: { had?: number } & Cancel): Promise<Process>;
   connect(machine: Inside, options?: { shell?: string; user?: string; terminal?: { columns: number; rows: number } } & Cancel): Promise<Process>;
-  /** A connection to a port inside an oci machine. Each direction ends by itself: `end` ends what is written, and `output` ends where the machine's end ends what it sends, while what is written after still reaches it. */
+  /** A connection to a port inside an oci machine. Each direction ends by itself: `end` ends what is written, and `output` ends where the machine's end ends what it sends, while what is written after still reaches it. Closed, or given up by its `signal`, its `output` ends where it is, without a failure. */
   tunnel(machine: Inside, port: number, options?: Cancel): Promise<Duplex>;
 
   readonly fs: MachineFs;

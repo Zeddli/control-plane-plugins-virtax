@@ -4,6 +4,16 @@ use virtax_machine::Bytes;
 
 use crate::names::{MemoryLayerName, RegionName};
 
+/// One region the host module lists: its name, its own layer, and the
+/// memory it was made for, which a machine's vmm names from the machine
+/// (`memory_name`); None for one not mapped yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: RegionName,
+    pub own: MemoryLayerName,
+    pub memory: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
     pub name: RegionName,
@@ -66,6 +76,13 @@ pub trait Memory: Send + Sync + 'static {
 
     fn held(&self, layer: &MemoryLayerName) -> anyhow::Result<u64>;
 
+    /// Whether the host module has `layer` at all: false only where it says
+    /// it has no such layer; an error where it cannot be asked, or cannot
+    /// tell the one from the other.
+    fn knows(&self, layer: &MemoryLayerName) -> anyhow::Result<bool> {
+        self.held(layer).map(|_| true)
+    }
+
     /// The bytes the host could still give machines' memory now, where
     /// nothing puts memory away: None where the host module puts memory away
     /// and makes room itself, or where it is not known.
@@ -94,9 +111,9 @@ pub trait Memory: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
-    /// Every region the host module has, each with its own layer: None from
-    /// a module that cannot list them.
-    fn regions(&self) -> anyhow::Result<Option<Vec<(RegionName, MemoryLayerName)>>> {
+    /// Every region the host module has, each with its own layer and the
+    /// memory it was made for: None from a module that cannot list them.
+    fn regions(&self) -> anyhow::Result<Option<Vec<Listed>>> {
         Ok(None)
     }
 
@@ -1005,6 +1022,10 @@ impl Memory for Module {
         Ok(runs.iter().map(|run| run.size.0).sum())
     }
 
+    fn knows(&self, name: &MemoryLayerName) -> anyhow::Result<bool> {
+        Ok(control()?.holds(&layer(name)?)?.is_ok())
+    }
+
     /// The pages written since last asked. An error here is fatal to a move
     /// that reads in rounds: the module may have taken marks it could not
     /// tell (EFAULT), and those pages are never told again.
@@ -1023,15 +1044,14 @@ impl Memory for Module {
         Ok(runs.iter().map(|run| (run.from.0, run.size.0)).collect())
     }
 
-    fn regions(&self) -> anyhow::Result<Option<Vec<(RegionName, MemoryLayerName)>>> {
+    fn regions(&self) -> anyhow::Result<Option<Vec<Listed>>> {
         Ok(control()?.regions()?.map(|listed| {
             listed
                 .into_iter()
-                .map(|region| {
-                    (
-                        RegionName::from(region.region.as_str()),
-                        MemoryLayerName::from(region.own.as_str()),
-                    )
+                .map(|region| Listed {
+                    name: RegionName::from(region.region.as_str()),
+                    own: MemoryLayerName::from(region.own.as_str()),
+                    memory: region.memory.map(|memory| memory.as_str().to_owned()),
                 })
                 .collect()
         }))
@@ -1513,7 +1533,9 @@ mod tests {
                 .write(&memory, page * PAGE, &page.to_le_bytes())
                 .expect("the worker writes through its mapping");
         }
-        let away = std::env::temp_dir().join(format!("virtax-selfcheck-away-{run}"));
+        // On the host's disk: a put-away file in memory (a tmpfs /tmp) is
+        // refused by the module.
+        let away = std::path::Path::new("/var/tmp").join(format!("virtax-selfcheck-away-{run}"));
         std::fs::File::create(&away)
             .and_then(|file| file.set_len(2 * SIZE))
             .expect("the put-away file is made");
@@ -1523,6 +1545,7 @@ mod tests {
                 Some(&virtax_machine::HostFile::from(away.clone())),
                 Some(Bytes(SIZE / 3)),
             )
+            .expect("the module takes the order")
             .expect("pages are put away");
         let mut by_region = ByRegion::try_new(putting_away, &[(made.name.clone(), 0, SIZE)])
             .expect("the module reads")

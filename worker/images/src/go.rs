@@ -31,7 +31,9 @@ unsafe extern "C" {
         password: *const c_char,
         reach: *const c_char,
         architecture: *const c_char,
+        scratch: *const c_char,
         stall_millis: u64,
+        most_unpacked: u64,
         write: Write,
         context: *mut c_void,
         size: *mut u64,
@@ -45,6 +47,7 @@ unsafe extern "C" {
         password: *const c_char,
         reach: *const c_char,
         architecture: *const c_char,
+        scratch: *const c_char,
         stall_millis: u64,
         write: Write,
         context: *mut c_void,
@@ -244,23 +247,61 @@ pub(crate) fn resolve(
     }
 }
 
+/// How long [`from_image`] waits for the registry when nothing comes, and
+/// what the image's layers may unpack to in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Bounds {
+    pub(crate) stall: std::time::Duration,
+    pub(crate) unpacked: Unpacked,
+}
+
+/// What an image's layers may unpack to in all, for [`from_image`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unpacked {
+    /// As much as they hold.
+    Whole,
+    /// At most so many bytes: past them the call fails, saying so.
+    AtMost(u64),
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one call into the Go library"
+)]
 pub(crate) fn from_image(
     image: &str,
     digest: &str,
     credentials: Option<&Credentials>,
     reach: &str,
     architecture: Architecture,
-    stall: std::time::Duration,
+    scratch: &std::path::Path,
+    bounds: Bounds,
     sink: &mut dyn Sink,
 ) -> Outcome {
+    let Bounds { stall, unpacked } = bounds;
+    // Go takes 0 for no bound: a bound of 0 bytes is one byte.
+    let most = match unpacked {
+        Unpacked::Whole => 0,
+        Unpacked::AtMost(most) => most.max(1),
+    };
     let (username, password) = secret(credentials);
-    let [image, digest, username, password, reach, architecture] = match words([
+    let scratch = scratch.to_string_lossy();
+    let [
+        image,
+        digest,
+        username,
+        password,
+        reach,
+        architecture,
+        scratch,
+    ] = match words([
         ("the image's name", image),
         ("the image's digest", digest),
         ("the registry's user name", username),
         ("the registry's password", password),
         ("the reach", reach),
         ("the architecture", architecture.oci()),
+        ("the scratch directory", &scratch),
     ]) {
         Ok(words) => words,
         Err(reason) => return Outcome::Unusable(reason),
@@ -276,7 +317,9 @@ pub(crate) fn from_image(
                 password.as_ptr(),
                 reach.as_ptr(),
                 architecture.as_ptr(),
+                scratch.as_ptr(),
                 millis(stall),
+                most,
                 write,
                 context,
                 &raw mut out.bytes,
@@ -287,23 +330,38 @@ pub(crate) fn from_image(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parts of one call into the Go library"
+)]
 pub(crate) fn files(
     image: &str,
     digest: &str,
     credentials: Option<&Credentials>,
     reach: &str,
     architecture: Architecture,
+    scratch: &std::path::Path,
     stall: std::time::Duration,
     sink: &mut dyn Sink,
 ) -> Outcome {
     let (username, password) = secret(credentials);
-    let [image, digest, username, password, reach, architecture] = match words([
+    let scratch = scratch.to_string_lossy();
+    let [
+        image,
+        digest,
+        username,
+        password,
+        reach,
+        architecture,
+        scratch,
+    ] = match words([
         ("the image's name", image),
         ("the image's digest", digest),
         ("the registry's user name", username),
         ("the registry's password", password),
         ("the reach", reach),
         ("the architecture", architecture.oci()),
+        ("the scratch directory", &scratch),
     ]) {
         Ok(words) => words,
         Err(reason) => return Outcome::Unusable(reason),
@@ -319,6 +377,7 @@ pub(crate) fn files(
                 password.as_ptr(),
                 reach.as_ptr(),
                 architecture.as_ptr(),
+                scratch.as_ptr(),
                 millis(stall),
                 write,
                 context,

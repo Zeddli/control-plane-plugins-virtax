@@ -7,6 +7,7 @@ fn apply(state: &mut State, change: proto::Change) -> Outcome {
 fn raise(to: u32) -> proto::Change {
     proto::Change {
         change: Some(Change::RaiseRules(proto::RaiseRules {
+            controls: Vec::new(),
             to,
             judged: Vec::new(),
         })),
@@ -42,6 +43,26 @@ fn the_rules_are_raised_from_the_change_on_and_never_lowered_or_raised_to_what_i
     refused(&mut state, 6);
     assert!(matches!(apply(&mut state, raise(8)), Outcome::Done(_)));
     assert_eq!(state.rules(), 8);
+}
+
+/// The first rules with plugins are virtax's thirteenth: at its fifteenth
+/// they are older, however large their number is.
+#[test]
+fn a_raise_to_a_larger_number_of_older_rules_is_refused() {
+    let mut state = State::from(proto::State {
+        rules: 15,
+        ..Default::default()
+    });
+    assert!(matches!(
+        apply(&mut state, raise(crate::rules::PLUGINS)),
+        Outcome::Refused(_)
+    ));
+    assert_eq!(state.rules(), 15);
+    assert!(matches!(
+        apply(&mut state, raise(crate::rules::PLUGIN_LINE + 15)),
+        Outcome::Done(_)
+    ));
+    assert_eq!(state.rules(), 1015);
 }
 
 #[test]

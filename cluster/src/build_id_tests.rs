@@ -274,6 +274,7 @@ fn the_sources_name_only_features_that_do_not_change_how_a_change_is_applied() {
         "planted",
         "counted",
         "telemetry",
+        "proposals-said",
     ];
     let root = repository();
     let mut named = BTreeSet::new();

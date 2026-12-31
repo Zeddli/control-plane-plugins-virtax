@@ -959,6 +959,7 @@ fn logged(
                 to: newest,
             }),
             size: None,
+            of_itself: false,
         }));
         log.push(C::Capacity(proto::Capacity {
             node: String::from(*worker),
@@ -994,6 +995,10 @@ fn logged(
     }));
     log.waiting_for_room();
     log.leaving_with_places();
+    if virtax_cluster::rules::fourteenth_number(log.rules) {
+        log.dead_leaving_holding_a_disk();
+        log.proven_under_one_name();
+    }
     log.room_over_free_places();
     log.gateway_on_held_addresses();
     for at in 0..steps {
@@ -1147,6 +1152,7 @@ impl Log {
                     },
                 }),
                 size: None,
+                of_itself: false,
             })),
             8 => self.report(Reported::RoomWanted(proto::reported::RoomWanted { node })),
             9 => {
@@ -2329,6 +2335,92 @@ impl Log {
         }));
     }
 
+    /// From the fourteenth rules: a worker whose machine stopped there, its
+    /// disk still held by it, is found dead, drained and leaves holding it:
+    /// the disk is said lost by it and stays held by it.
+    fn dead_leaving_holding_a_disk(&mut self) {
+        let node = "w7";
+        self.push(C::Join(proto::JoinNode {
+            name: String::from(node),
+            at: String::from("10.0.0.7"),
+            kind: proto::NodeKind::Worker as i32,
+            applies: Some(proto::Applies {
+                from: 1,
+                to: self.newest(),
+            }),
+            has: x86_64_has(self.rules),
+        }));
+        self.push(C::Health(proto::FoundHealth {
+            node: String::from(node),
+            found: proto::Found::Alive as i32,
+        }));
+        let disk = "dead-held";
+        self.whole_disk(disk, node);
+        let machine = self.running_from(disk, node);
+        self.stopped(&machine, node);
+        self.push(C::Health(proto::FoundHealth {
+            node: String::from(node),
+            found: proto::Found::Dead as i32,
+        }));
+        self.push(C::Drain(proto::DrainNode {
+            node: String::from(node),
+        }));
+        self.push(C::Leave(proto::LeaveNode {
+            node: String::from(node),
+        }));
+    }
+
+    /// From the fourteenth rules: two certificates proven over DNS at once
+    /// under one name, a name and the wildcard under it, whose provings end
+    /// one after the other, the first tried again before the second is
+    /// removed. It rolls no dice, so that the rest of the log is as it was.
+    fn proven_under_one_name(&mut self) {
+        let made = self.time();
+        self.push(C::CreateZone(proto::CreateZone {
+            id: String::from("zone-proofs"),
+            made,
+            domain: String::from("proofs.example"),
+            name_servers: Vec::new(),
+            described: None,
+        }));
+        for (id, hostname) in [
+            ("apex-cert", "proofs.example"),
+            ("wild-cert", "*.proofs.example"),
+        ] {
+            let made = self.time();
+            self.push(C::IssueCertificate(proto::IssueCertificate {
+                id: String::from(id),
+                made,
+                hostnames: vec![String::from(hostname)],
+                issuer: Some(self.issuer()),
+                described: None,
+            }));
+        }
+        let prove = |certificate: &str, value: &str| {
+            C::Prove(proto::Prove {
+                certificate: String::from(certificate),
+                dns: vec![proto::DnsProof {
+                    name: String::from("_acme-challenge.proofs.example"),
+                    value: String::from(value),
+                }],
+                http: Vec::new(),
+            })
+        };
+        let proved = |certificate: &str| {
+            C::Proved(proto::Proved {
+                certificate: String::from(certificate),
+            })
+        };
+        self.push(prove("apex-cert", "apex-1"));
+        self.push(prove("wild-cert", "wild-1"));
+        self.push(proved("apex-cert"));
+        self.push(prove("apex-cert", "apex-2"));
+        self.push(C::RemoveCertificate(proto::RemoveCertificate {
+            certificate: String::from("wild-cert"),
+        }));
+        self.push(proved("apex-cert"));
+    }
+
     /// Machines asked for without a worker, several at once and large, so
     /// that the cluster picks their workers and some wait for room until
     /// others stop.
@@ -2580,6 +2672,8 @@ impl Log {
                 found: proto::Found::Alive as i32,
             }));
             self.push(C::Built(proto::Built {
+                of_itself: virtax_cluster::rules::fifteenth_number(self.rules)
+                    && node.starts_with("ctl-"),
                 node,
                 build: String::from("build8"),
                 applies: Some(proto::Applies { from: 5, to: 8 }),
@@ -2588,6 +2682,7 @@ impl Log {
         }
         self.raised = Some(self.changes.len());
         self.push(C::RaiseRules(proto::RaiseRules {
+            controls: Vec::new(),
             to: 8,
             judged: Vec::new(),
         }));
@@ -2842,6 +2937,8 @@ impl Log {
                 found: proto::Found::Alive as i32,
             }));
             self.push(C::Built(proto::Built {
+                of_itself: virtax_cluster::rules::fifteenth_number(self.rules)
+                    && node.starts_with("ctl-"),
                 node,
                 build: String::from("build7"),
                 applies: Some(proto::Applies { from: 1, to: 7 }),
@@ -2850,6 +2947,7 @@ impl Log {
         }
         self.raised = Some(self.changes.len());
         self.push(C::RaiseRules(proto::RaiseRules {
+            controls: Vec::new(),
             to: 7,
             judged: Vec::new(),
         }));
@@ -2878,10 +2976,12 @@ impl Log {
                     to: self.newest(),
                 }),
                 size: None,
+                of_itself: false,
             }));
         }
         self.raised = Some(self.changes.len());
         self.push(C::RaiseRules(proto::RaiseRules {
+            controls: Vec::new(),
             to: self.newest(),
             judged: Vec::new(),
         }));
@@ -2889,6 +2989,7 @@ impl Log {
 
     fn raise(&mut self) {
         self.push(C::RaiseRules(proto::RaiseRules {
+            controls: Vec::new(),
             to: 2 + self.dice.roll(3) as u32,
             judged: Vec::new(),
         }));
@@ -3786,6 +3887,7 @@ impl Log {
             build: String::from("build0"),
             applies: None,
             size: None,
+            of_itself: false,
         }));
         self.push(C::HoldAddresses(proto::HoldAddresses {
             node: String::new(),
@@ -3893,6 +3995,7 @@ impl Log {
                 build,
                 applies,
                 size: None,
+                of_itself: virtax_cluster::rules::fifteenth_number(self.rules),
             }));
         }
         if round + 1 == ROUNDS {
@@ -3904,6 +4007,7 @@ impl Log {
                     to: self.newest(),
                 }),
                 size: None,
+                of_itself: virtax_cluster::rules::fifteenth_number(self.rules),
             }));
         }
         self.push(C::Leave(proto::LeaveNode { node: node("i9") }));

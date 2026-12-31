@@ -1218,6 +1218,7 @@ fn the_stores_names_and_forms_are_the_format() {
             "points_taken",
             "disks_taken",
             "pins_held",
+            "waiting_said",
             "plugins",
             "plugin_modules",
             "plugin_rows"
@@ -1288,6 +1289,7 @@ fn names_with(meta: &str) -> Vec<&str> {
         "stores_taken",
         "taken",
         "volumes",
+        "waiting_said",
         "zones",
         "zones_taken",
     ];

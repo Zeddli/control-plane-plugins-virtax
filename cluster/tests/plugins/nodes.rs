@@ -9,8 +9,9 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Server;
 use virtax_cluster::apply::Outcome;
+use virtax_cluster::proto::change::Change as Kind;
 use virtax_cluster::proto::nodes_client::NodesClient;
-use virtax_cluster::proto::{Change, CompactRequest};
+use virtax_cluster::proto::{Change, CompactRequest, JoinNode, NodeKind};
 use virtax_cluster::state::State;
 use virtax_cluster::{
     Cluster, Common, Learner, Node, NodeAddress, NodeName, Position, Worker, ports,
@@ -107,6 +108,21 @@ impl Up {
             .await
             .expect("the change reaches the node in time")
             .expect("the node is not held up");
+    }
+}
+
+/// What makes the learner at `at` a member. A control node has it agreed
+/// before it tells the leader of the learner, and the leader lets go of a
+/// learner that is no member.
+pub fn joins(at: Ipv4Addr) -> Change {
+    Change {
+        change: Some(Kind::Join(JoinNode {
+            name: String::from("worker-0"),
+            at: at.to_string(),
+            kind: NodeKind::Worker.into(),
+            applies: Some(virtax_cluster::APPLIES),
+            has: None,
+        })),
     }
 }
 

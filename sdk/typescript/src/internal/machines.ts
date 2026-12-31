@@ -268,6 +268,9 @@ export function machineOut(wire: W): Machine {
     ...(present(wire, "moving") && wire["moving"] ? { moving: wire["moving"] } : {}),
     ...(wire["arriving"]?.["from"] ? { arriving: { from: wire["arriving"]["from"] } } : {}),
     ...(present(wire, "held_still_at_most") ? { heldStillAtMost: Number(wire["held_still_at_most"]) } : {}),
+    ...(present(wire, "gently") ? { gently: Number(wire["gently"]) } : {}),
+    ...(present(wire, "from") && wire["from"] ? { from: outward("point", wire["from"]) } : {}),
+    made: time(wire["made"]),
     phase: phaseOut(wire["phase"]),
     wanted: phaseOut(wire["wanted"]),
     needs: needsOut(wire["needs"]),
@@ -391,7 +394,7 @@ export class Machines$ implements Machines {
     const from = given["from"] as W;
     const request: W = {
       ...describing(options as Described),
-      devices: (options.devices ?? []).map((device, index) => deviceIn(named(device, index, options.devices ?? []))),
+      devices: named(options.devices ?? []).map(deviceIn),
     };
     if (given["on"] !== undefined) request["on"] = given["on"];
     if ("point" in from) {
@@ -572,6 +575,8 @@ export class Machines$ implements Machines {
    * agreed; it is also read every few seconds, and the events followed again from where they stopped, in case they are lost.
    */
   async #until<T>(id: MachineId | undefined, act: () => Promise<unknown>, check: (placed: W) => T | undefined, signal?: AbortSignal, seen?: (event: W) => void): Promise<T> {
+    // A wait given up before it begins asks nothing: a listener added to a signal aborted already is never called.
+    if (signal?.aborted) throw signal.reason;
     let machine = id === undefined ? undefined : inward("machine", id);
     const ending = new AbortController();
     const end = () => ending.abort(signal?.reason);
@@ -652,6 +657,8 @@ export class Machines$ implements Machines {
 
   capture(machine: any, options?: Described, waiting?: Waiting): Promise<any>;
   async capture(machine: Ref<Machine>, options: Described = {}, waiting?: Waiting): Promise<Point> {
+    // A capture given up before it begins asks nothing: no point is taken and left behind.
+    if (waiting?.signal?.aborted) throw waiting.signal.reason;
     const taken = pointOut(await this.wire.unary("Machine", "Capture", { machine: inward("machine", ref(machine)), ...describing(options) }));
     if (!waiting?.wait) return taken;
     return new Points$(this.wire).ready(taken, waiting.signal !== undefined ? { signal: waiting.signal } : {});
@@ -762,7 +769,7 @@ export class Machines$ implements Machines {
   }
 
   async console(machine: Ref<Machine>, options: Cancel = {}): Promise<Duplex> {
-    const call = this.wire.duplex("Machine", "Console", options);
+    const call = this.wire.duplex("Machine", "Console", options, true);
     await call.send({ machine: inward("machine", ref(machine)) });
     return chunks(call, "typed");
   }
@@ -839,7 +846,7 @@ export class Machines$ implements Machines {
     await call.send({ start: { machine: id, exec: rest } });
     const again =
       options.keep === true && options.as !== undefined ? this.again(machine, options.as) : undefined;
-    return started(call, new Kept(), 0, again);
+    return started(call, new Kept(options.terminal !== undefined), 0, again);
   }
 
   async join(machine: OciMachine | MachineId, as: string, options: { had?: number } & Cancel = {}): Promise<Process> {
@@ -860,7 +867,11 @@ export class Machines$ implements Machines {
       const read = await Promise.race([process.read, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5_000).unref?.())]);
       if (read !== undefined) {
         const typed = kept.from(read);
-        await Promise.all([...pieces(typed)].map((part) => call.send({ typed: { bytes: part } })));
+        // The end goes after the bytes, as they all go on the call at once and in order.
+        await Promise.all([
+          ...[...pieces(typed)].map((part) => call.send({ typed: { bytes: part } })),
+          ...(kept.endsAgain(read) ? [call.send({ typed: { end: true } })] : []),
+        ]);
       } else void process.read.then((late) => late !== undefined && console.warn(`virtax: the join of ${as} said what its command read after 5 s: what it had not read is not written again`));
       return process;
     };
@@ -879,7 +890,7 @@ export class Machines$ implements Machines {
   }
 
   async tunnel(machine: OciMachine | MachineId, port: number, options: Cancel = {}): Promise<Duplex> {
-    const call = this.wire.duplex("Inside", "Tunnel", options);
+    const call = this.wire.duplex("Inside", "Tunnel", options, true);
     await call.send({ start: { machine: inward("machine", ref(machine)), port: { port }, halves: true } });
     return halves(call);
   }
@@ -897,10 +908,20 @@ export class Machines$ implements Machines {
   }
 }
 
-function named(device: Device, index: number, all: readonly Device[]): Device {
-  if (device.name !== "") return device;
-  const sameKind = all.slice(0, index).filter((other) => other.kind === device.kind).length;
-  return { ...device, name: `${device.kind}${sameKind}` };
+/**
+ * The devices of a machine being made, each given no name given the next free name of its kind: free of every name the
+ * caller gave in the list and of the names given before it, as addDevice names one.
+ */
+function named(devices: readonly Device[]): Device[] {
+  const used = new Set(devices.map((device) => device.name).filter((name) => name !== ""));
+  return devices.map((device) => {
+    if (device.name !== "") return device;
+    let index = 0;
+    while (used.has(`${device.kind}${index}`)) index += 1;
+    const name = `${device.kind}${index}`;
+    used.add(name);
+    return { ...device, name };
+  });
 }
 
 export function failing<T>(error: Error): AsyncIterable<T> {
@@ -933,6 +954,19 @@ class Kept {
   private size = 0;
   /** Where in all that was written the bytes kept begin. */
   private begins = 0;
+  /** Whether the command's input was ended. */
+  ended = false;
+
+  constructor(readonly terminal = false) {}
+
+  /**
+   * Whether a join that has `read` bytes of the command's input writes its end again: when the end was written, on its
+   * own input always, for an end it already has is let fall; on a terminal, where an end is a key that a shell takes
+   * for exit, only when the command had not read all that was written, so that the end cannot have come.
+   */
+  endsAgain(read: number): boolean {
+    return this.ended && (!this.terminal || read < this.begins + this.size);
+  }
 
   keep(bytes: Uint8Array): void {
     this.chunks.push(bytes.slice());
@@ -1109,6 +1143,7 @@ function processOf(
       await Promise.all([...pieces(typed)].map((part) => call.send({ typed: { bytes: part } })));
     },
     end: async () => {
+      kept.ended = true;
       await call.send({ typed: { end: true } });
       await call.end();
     },

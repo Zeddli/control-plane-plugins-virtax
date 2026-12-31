@@ -256,32 +256,47 @@ fn a_raise_waits_for_the_same_nodes_in_the_same_order_however_the_control_builds
     );
 }
 
-/// What a build of this crate says it applies, and what virtax's own builds
-/// say, one of today and one of its next release.
+/// What a build of this crate says it applies, and what others say: the first
+/// that had plugins, made of virtax 0.1.25, and virtax's own of today and of
+/// its next release.
 const OURS: Applies = crate::APPLIES;
-const STOCK: Applies = Applies { from: 5, to: 13 };
-const NEXT_STOCK: Applies = Applies { from: 5, to: 14 };
+const FIRST_OURS: Applies = Applies { from: 5, to: 1013 };
+const STOCK: Applies = Applies { from: 5, to: 15 };
+const NEXT_STOCK: Applies = Applies { from: 5, to: 16 };
 
 #[test]
 fn a_build_with_plugins_applies_virtax_s_rules_and_the_newest_of_them_with_plugins() {
-    for rules in [5, 12, 13, 1013] {
+    for rules in [5, 12, 13, 15, 1013, 1015] {
         assert!(can(Some(OURS), rules), "{rules}");
     }
-    for rules in [4, 14, 1004, 1014, 2013] {
+    for rules in [4, 16, 1004, 1016, 2015] {
         assert!(!can(Some(OURS), rules), "{rules}");
     }
-    assert_eq!(in_words(OURS), "5 to 13, and 1013");
+    assert_eq!(in_words(OURS), "5 to 15, and 1013 to 1015");
+    assert_eq!(in_words(FIRST_OURS), "5 to 13, and 1013");
+}
+
+/// 1013 is a larger number than 15, and older rules of virtax's.
+#[test]
+fn rules_are_newer_only_when_nothing_in_them_is_older() {
+    for (one, other) in [(6, 5), (1013, 13), (1015, 13), (1015, 15), (1015, 1013)] {
+        assert!(newer(one, other), "{one} is newer than {other}");
+        assert!(!newer(other, one), "{other} is older than {one}");
+    }
+    for (one, other) in [(15, 1013), (14, 1013), (1015, 1015)] {
+        assert!(!newer(one, other) && !newer(other, one), "{one}, {other}");
+    }
 }
 
 #[test]
 fn a_build_of_virtax_without_plugins_never_applies_rules_that_have_them() {
     for stock in [STOCK, NEXT_STOCK] {
-        for rules in [1005, 1013, 1014] {
+        for rules in [1005, 1013, 1015] {
             assert!(!can(Some(stock), rules), "{rules}");
         }
-        assert!(can(Some(stock), 13));
+        assert!(can(Some(stock), 15));
     }
-    assert_eq!(in_words(STOCK), "5 to 13");
+    assert_eq!(in_words(STOCK), "5 to 15");
 }
 
 #[test]
@@ -292,7 +307,7 @@ fn virtax_s_own_rules_are_the_same_with_plugins_as_without() {
             ..Default::default()
         })
     };
-    let (without, with) = (at(13), at(1013));
+    let (without, with) = (at(15), at(1015));
     for asks in [
         fifth as fn(&State) -> bool,
         sixth,
@@ -304,10 +319,16 @@ fn virtax_s_own_rules_are_the_same_with_plugins_as_without() {
         twelfth,
         thirteenth,
         doubt_held,
+        fourteenth,
+        fifteenth,
     ] {
         assert!(asks(&without) && asks(&with));
     }
     assert!(!plugins(&without) && plugins(&with));
+    // The first with plugins were virtax's thirteenth, and stay that.
+    let first = at(1013);
+    assert!(plugins(&first) && thirteenth(&first));
+    assert!(!fourteenth(&first) && !fifteenth(&first));
 }
 
 /// A cluster agreed on `rules`, its control node of this build.
@@ -331,15 +352,15 @@ fn agreed_on(rules: u32, members: &[Applies]) -> State {
 fn plugins_are_raised_to_once_every_node_has_them_and_never_beside_one_that_does_not() {
     let controls = [String::from("ctl-0")];
     assert_eq!(
-        raisable(&agreed_on(13, &[OURS, OURS]), &controls),
-        Some(1013)
+        raisable(&agreed_on(15, &[OURS, OURS]), &controls),
+        Some(1015)
     );
     for stock in [STOCK, NEXT_STOCK] {
-        let state = agreed_on(13, &[OURS, stock]);
+        let state = agreed_on(15, &[OURS, stock]);
         assert_eq!(raisable(&state, &controls), None);
-        assert!(!all_can(&state, 1013), "the apply judges it alike");
+        assert!(!all_can(&state, 1015), "the apply judges it alike");
         let held = raise(&state, &controls).expect("the raise is held back");
-        assert_eq!(held.to, 1013);
+        assert_eq!(held.to, 1015);
         assert_eq!(
             held.waits_for,
             vec![Waiting {
@@ -356,8 +377,36 @@ fn beside_a_newer_virtax_the_rules_are_raised_to_what_both_apply() {
     let state = agreed_on(12, &[OURS, NEXT_STOCK]);
     assert_eq!(
         raisable(&state, &controls),
-        Some(13),
-        "neither 14, which this build cannot apply, nor 1013, which the other cannot"
+        Some(15),
+        "neither 16, which this build cannot apply, nor 1015, which the other cannot"
     );
-    assert!(all_can(&state, 13));
+    assert!(all_can(&state, 15));
+}
+
+#[test]
+fn a_cluster_with_plugins_follows_virtax_to_newer_rules_once_every_node_can() {
+    let controls = [String::from("ctl-0")];
+    assert_eq!(
+        raisable(&agreed_on(1013, &[OURS, OURS]), &controls),
+        Some(1015)
+    );
+    let state = agreed_on(1013, &[OURS, FIRST_OURS]);
+    assert_eq!(raisable(&state, &controls), None);
+    assert!(!all_can(&state, 1015));
+    let held = raise(&state, &controls).expect("the raise is held back");
+    assert_eq!((held.to, held.waits_for.len()), (1015, 1));
+    assert_eq!(held.waits_for[0].applies, Some(FIRST_OURS));
+}
+
+/// No node of the first build with plugins joins a cluster on virtax's
+/// fifteenth rules. One that is counted there all the same, as the state of a
+/// node put back by hand may have it, takes nobody back to the thirteenth.
+#[test]
+fn plugins_never_take_a_cluster_back_to_older_rules_of_virtax() {
+    assert!(!can(Some(FIRST_OURS), 15));
+    let controls = [String::from("ctl-0")];
+    assert_eq!(
+        raisable(&agreed_on(15, &[OURS, FIRST_OURS]), &controls),
+        None
+    );
 }

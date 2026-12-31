@@ -192,6 +192,12 @@ pub trait Backend: Send {
     /// Tells the device's threads to stop and lets go of its queues: what
     /// is left to end (each thread, joined) is ended where no lock is held.
     fn reset(&mut self) -> Ending;
+    /// Ends the device for good, as its machine goes (a stop, forced or
+    /// not) or it is taken away: nothing of it is asked of what serves it,
+    /// which takes it as gone. As a reset unless the device says otherwise.
+    fn end(&mut self) -> Ending {
+        self.reset()
+    }
     fn watch(&mut self, _changes: Changes) {}
     /// Has what joins it again after its link broke try, off this thread:
     /// its driver's start found it out of reach.
@@ -621,6 +627,28 @@ impl Transport {
         }
         // A device that needs a reset says so until the driver gives it one.
         let mut status = status | (self.status & NEEDS_RESET);
+        // A driver clears no status bit but by a reset (the virtio rules):
+        // one that takes back a bit of a device it started, DRIVER_OK or
+        // FEATURES_OK among them, is served no more until it resets it. Its
+        // status keeps what it had, with NEEDS_RESET, so that a state taken
+        // afterwards holds it stopped and brings it back needing a reset. Read
+        // from what the driver wrote, before what the device does not offer
+        // is taken out of it below: a block whose link is down offers nothing.
+        let taken_back = self.status & !status & !NEEDS_RESET;
+        if self.begun && taken_back != 0 {
+            self.status |= status | NEEDS_RESET;
+            if self.started_again {
+                return;
+            }
+            tracing::warn!(device = %self.label.name, taken_back = format!("{taken_back:#x}"), "a driver takes back a status bit of a device it did not reset since it started it: the device needs a reset");
+            self.started_again = true;
+            self.unjoined = false;
+            self.held = None;
+            let ended = self.backend.reset();
+            self.ending = std::mem::take(&mut self.ending).and(ended);
+            self.config_changed();
+            return;
+        }
         if status & FEATURES_OK != 0 && self.driver_features & !self.backend.features() != 0 {
             status &= !FEATURES_OK;
         }
@@ -1287,7 +1315,9 @@ impl Function for Transport {
 
 impl Drop for Transport {
     fn drop(&mut self) {
-        let _ended = self.backend.reset();
+        // The machine goes, or the device is taken away: it is ended, never
+        // reset, so that nothing waits on what serves it.
+        let _ended = self.backend.end();
         let wanted = self.registered;
         if let Some(old) = wanted {
             for (index, event) in self.notify.iter().enumerate() {

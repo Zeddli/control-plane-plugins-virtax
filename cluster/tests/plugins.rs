@@ -1,8 +1,8 @@
 //! The same log gives the same state on every node, whatever the plugins in
 //! it do: on a node that applies each change once, on the spare copy each
 //! node repeats every change on, and on one that starts again from what it
-//! kept. And while no plugin is on, the cluster does what virtax's own
-//! thirteenth rules do.
+//! kept. And while no plugin is on, the cluster does what virtax's own rules
+//! do.
 //!
 //! `plugins_nodes.rs` holds the same of nodes that agree over the network,
 //! and `plugins_planted.rs` shows that these tests notice what could make two
@@ -39,6 +39,7 @@ use paths::{PATHS, Path, along, start};
 use virtax_cluster::apply::{Outcome, apply_to};
 use virtax_cluster::asked::itself;
 use virtax_cluster::proto::{self, Change, PluginFailure, PluginHook, PluginMode};
+use virtax_cluster::rules;
 use virtax_cluster::state::{Machines, PluginRows, Plugins, State};
 use virtax_machine::proto as model;
 
@@ -379,18 +380,21 @@ fn do_the_same(
     }
 }
 
-/// The rules with plugins are virtax's thirteenth and nothing else, until a
-/// plugin is installed: the same log, of nodes that can follow either, does
-/// the same at both.
+/// The rules with plugins are virtax's fifteenth and nothing else, and the
+/// first that had any its thirteenth, until a plugin is installed: the same
+/// log, of nodes that can follow either, does the same at both.
 #[test]
 fn with_no_plugin_installed_a_log_does_what_it_does_at_virtax_s_own_rules() {
-    let own = virtax_cluster::rules::base(RULES);
-    assert_eq!((own, RULES), (13, 1013));
-    at_once(&SEEDS, |seed| {
+    assert_eq!((rules::PLUGINS, RULES), (1013, 1015));
+    let each: Vec<(u32, u64)> = [rules::PLUGINS, RULES]
+        .into_iter()
+        .flat_map(|rules| SEEDS.map(|seed| (rules, seed)))
+        .collect();
+    at_once(&each, |(at, seed)| {
         let changes = generator::generated(seed, STEPS, RULES);
         do_the_same(
-            (start(own, seed), changes.clone()),
-            (start(RULES, seed), changes),
+            (start(rules::base(at), seed), changes.clone()),
+            (start(at, seed), changes),
             &[OF_THE_RULES],
         );
     });

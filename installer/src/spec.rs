@@ -732,6 +732,7 @@ impl ClusterSpec {
             check_unique_name(&mut names, &node.name, "control")?;
             check_non_empty(&node.ssh, "control.ssh", &node.name)?;
             check_non_empty(&node.at, "control.at", &node.name)?;
+            check_carried(&node.at, &format!("control '{}''s at", node.name))?;
             let console = node.console_listen_addr()?;
             if let Some(api) = node.api_listen
                 && virtax_cluster::configuration::clash(api, console)
@@ -754,33 +755,18 @@ impl ClusterSpec {
             check_push_before_stop(&node.name, node.storage.push_before_stop_seconds)?;
             if let Some(outside) = &node.outside {
                 check_non_empty(outside, "worker.outside", &node.name)?;
-                if outside.chars().any(char::is_whitespace) {
-                    bail!(
-                        "worker '{}' outside interface {:?} cannot contain whitespace",
-                        node.name,
-                        outside
-                    );
-                }
+                check_carried(
+                    outside,
+                    &format!("worker '{}''s outside interface", node.name),
+                )?;
             }
             if let Some(scratch) = &node.scratch {
                 check_non_empty(scratch, "worker.scratch", &node.name)?;
-                if scratch.chars().any(char::is_whitespace) {
-                    bail!(
-                        "worker '{}' scratch path {:?} cannot contain whitespace",
-                        node.name,
-                        scratch
-                    );
-                }
+                check_carried(scratch, &format!("worker '{}''s scratch", node.name))?;
             }
             if let Some(vmm_assets) = &node.vmm_assets {
                 check_non_empty(vmm_assets, "worker.vmm_assets", &node.name)?;
-                if vmm_assets.chars().any(char::is_whitespace) {
-                    bail!(
-                        "worker '{}' vmm_assets path {:?} cannot contain whitespace",
-                        node.name,
-                        vmm_assets
-                    );
-                }
+                check_carried(vmm_assets, &format!("worker '{}''s vmm_assets", node.name))?;
             }
             if let Some(put_away) = &node.put_away {
                 let file = put_away.file.to_str().ok_or_else(|| {
@@ -958,6 +944,8 @@ impl ClusterSpec {
         }
 
         check_file_pools(&self.worker)?;
+        check_one_namespace(&self.worker)?;
+        check_one_worker_s_bytes(&self.worker)?;
         check_buckets(&self.worker)?;
         check_machines_block(self, &[])?;
         check_evpn(self)?;
@@ -987,13 +975,10 @@ impl ClusterSpec {
                 );
             }
             for card in &node.edge {
-                if card.is_empty() || card.chars().any(char::is_whitespace) {
-                    bail!(
-                        "ingress '{}' edge interface {:?} must be non-empty without whitespace",
-                        node.name,
-                        card
-                    );
+                if card.is_empty() {
+                    bail!("ingress '{}' edge interface must be non-empty", node.name);
                 }
+                check_carried(card, &format!("ingress '{}''s edge card", node.name))?;
             }
         }
 
@@ -1428,6 +1413,97 @@ pub(crate) fn check_machines_block(
     )
 }
 
+/// An NVMe namespace's id as one, however it is written: in capitals or not, with dashes or without.
+fn nguid_said(nguid: &str) -> String {
+    nguid
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// A pool volume is one by its name in the whole cluster: every worker that names a namespace pool `NAME` names the
+/// same namespace, its id compared however it is written. A pool given two namespaces on two workers is refused,
+/// naming both: the cluster holds one volume `NAME`, so a disk one worker wrote to its namespace would be looked for
+/// in another's.
+fn check_one_namespace(workers: &[WorkerNode]) -> Result<()> {
+    let mut first: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    let mut differs = Vec::new();
+    for node in workers {
+        for (name, pool) in &node.storage.pools {
+            let StoragePoolSpec::Namespace { nguid, .. } = pool else {
+                continue;
+            };
+            match first.get(name.as_str()) {
+                None => {
+                    first.insert(name.as_str(), (node.name.as_str(), nguid.as_str()));
+                }
+                Some((earlier, was)) if nguid_said(was) != nguid_said(nguid) => {
+                    differs.push(format!(
+                        "pool '{name}' names nguid {was} on worker '{earlier}' and nguid {nguid} on worker '{}'",
+                        node.name
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if differs.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{}: the cluster holds one pool volume by each name, so a disk one worker wrote to its namespace would be looked for in another's; in a new cluster file give the pool the same nguid on every worker, or give the other a name of its own; in a cluster that already holds disks, a changed nguid or name moves where they are looked for, so stop its machines and copy their disks out before changing either",
+        differs.join("; ")
+    )
+}
+
+/// No two pool volumes of one worker are the same bytes: two that are one NVMe namespace (however its id is
+/// written) are refused unless each has stretches of its own, which the stretches' own check keeps from meeting;
+/// two that are one file are refused. Each is named with its worker: the cluster hands out the room of each apart, so
+/// the machines' disks in one would write over those in the other.
+fn check_one_worker_s_bytes(workers: &[WorkerNode]) -> Result<()> {
+    let mut clashes = Vec::new();
+    for node in workers {
+        let stretched: Vec<String> = node
+            .resolved_stretches()?
+            .into_iter()
+            .map(|stretch| stretch.pool)
+            .collect();
+        let pools: Vec<(&String, &StoragePoolSpec)> = node.storage.pools.iter().collect();
+        for (index, (name, pool)) in pools.iter().enumerate() {
+            for (other, other_pool) in &pools[index + 1..] {
+                match (pool, other_pool) {
+                    (
+                        StoragePoolSpec::Namespace { nguid, .. },
+                        StoragePoolSpec::Namespace { nguid: theirs, .. },
+                    ) if nguid_said(nguid) == nguid_said(theirs)
+                        && !(stretched.contains(name) && stretched.contains(other)) =>
+                    {
+                        clashes.push(format!(
+                            "pool volumes '{name}' and '{other}' of worker '{}' are one NVMe namespace, nguid {nguid}, so they would write over each other: give each a namespace of its own",
+                            node.name
+                        ));
+                    }
+                    (
+                        StoragePoolSpec::File { file, .. },
+                        StoragePoolSpec::File { file: theirs, .. },
+                    ) if file == theirs => {
+                        clashes.push(format!(
+                            "pool volumes '{name}' and '{other}' of worker '{}' are one file, {file}, so they would write over each other: give each a file of its own",
+                            node.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if clashes.is_empty() {
+        return Ok(());
+    }
+    bail!("{}", clashes.join("; "))
+}
+
 fn check_file_pools(workers: &[WorkerNode]) -> Result<()> {
     if workers.len() < 2 {
         return Ok(());
@@ -1568,9 +1644,7 @@ pub fn parse_stretch(
     stretch: &str,
     pools: &BTreeMap<String, StoragePoolSpec>,
 ) -> Result<ResolvedStretch> {
-    if stretch.chars().any(char::is_whitespace) {
-        bail!("worker '{node}' stretch {stretch:?} cannot contain whitespace");
-    }
+    check_carried(stretch, &format!("worker '{node}''s stretch"))?;
     let Some((pool, rest)) = stretch.split_once(':') else {
         bail!(
             "worker '{node}' stretch {stretch:?} must have format POOL:FROM..TO (e.g. storage-1:0..512GiB) or POOL:FROM:TO"
@@ -1644,4 +1718,36 @@ fn parse_bytes(text: &str) -> Result<u64> {
     value
         .checked_mul(multiplier)
         .ok_or_else(|| anyhow::anyhow!("byte size {text:?} overflows u64"))
+}
+
+/// The first character of `value` that a unit's arguments cannot carry, in
+/// words. The installer writes a node's own arguments into one double-quoted
+/// value of the unit's environment file (VIRTAX_WORKER_ARGS and the like),
+/// which systemd splits at whitespace where ExecStart names it, and in which
+/// a double quote ends the value, a backslash escapes and a dollar sign is
+/// expanded: none of those, nor a control character, can be carried as it
+/// is.
+pub(crate) fn uncarried(value: &str) -> Option<String> {
+    value.chars().find_map(|character| match character {
+        ' ' => Some(String::from("a space")),
+        '\t' => Some(String::from("a tab")),
+        '\n' | '\r' => Some(String::from("a line's end")),
+        '"' => Some(String::from("a double quote")),
+        '\\' => Some(String::from("a backslash")),
+        '$' => Some(String::from("a dollar sign")),
+        other if other.is_whitespace() => Some(format!("the space {other:?}")),
+        other if other.is_control() => Some(format!("the control character {other:?}")),
+        _ => None,
+    })
+}
+
+/// Refuses `value`, said as `what` in the words, when a unit's arguments
+/// cannot carry it ([`uncarried`]).
+pub(crate) fn check_carried(value: &str, what: &str) -> Result<()> {
+    if let Some(said) = uncarried(value) {
+        bail!(
+            "{what} {value:?} holds {said}, which its unit's arguments cannot carry: give it without whitespace, double quotes, backslashes, dollar signs or control characters"
+        );
+    }
+    Ok(())
 }

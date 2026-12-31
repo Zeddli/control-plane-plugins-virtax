@@ -99,6 +99,7 @@ const HELD: &[&str] = &[
     "points_taken",
     "disks_taken",
     "pins_held",
+    "waiting_said",
     "plugins",
     "plugin_modules",
     "plugin_rows",

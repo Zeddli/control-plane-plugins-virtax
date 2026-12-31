@@ -568,6 +568,11 @@ impl Serialize for Error {
 fn invalid<M: SerializeMap>(failure: &Invalid, out: &mut Object<M>) -> Result<(), M::Error> {
     match failure {
         Invalid::NameTwice { name } | Invalid::NotAName { name } => out.field("name", name),
+        Invalid::NodeNameTooLong { length, most } => {
+            out.field("length", length)?;
+            out.field("most", most)
+        }
+        Invalid::WorkerNotAtAnIpv4Address { at } => out.field("at", at),
         Invalid::NothingToRun { disk } => out.field("disk", disk),
         Invalid::NotSmaller { size } => out.field("size", size),
         Invalid::NotASignal { signal } => out.field("signal", signal),
@@ -644,7 +649,9 @@ fn invalid<M: SerializeMap>(failure: &Invalid, out: &mut Object<M>) -> Result<()
         Invalid::NotASpan { held_still_at_most } => {
             out.field("heldStillAtMost", held_still_at_most)
         }
-        Invalid::GicV2Processors { cpus } => out.field("cpus", cpus),
+        Invalid::GicV2Processors { cpus } | Invalid::TooManyProcessors { cpus } => {
+            out.field("cpus", cpus)
+        }
         Invalid::NoInterruptControllerThere { architecture } => {
             out.field("architecture", architecture)
         }
@@ -802,7 +809,13 @@ fn conflict<M: SerializeMap>(failure: &Conflict, out: &mut Object<M>) -> Result<
         Conflict::NoEndpointThere { node } => out.field("node", node),
         Conflict::NoInit { machine } => out.field("machine", machine),
         Conflict::BootBlockStays { block } => out.field("block", block),
-        Conflict::NotDrained { node } => out.field("node", node),
+        Conflict::NotDrained { node, disks } => {
+            out.field("node", node)?;
+            if !disks.is_empty() {
+                out.field("disks", disks)?;
+            }
+            Ok(())
+        }
         Conflict::NotArriving { machine } => out.field("machine", machine),
         Conflict::RunsThere { machine, on } | Conflict::NotHeard { machine, on } => {
             out.field("machine", machine)?;

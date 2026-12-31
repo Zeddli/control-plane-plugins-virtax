@@ -28,8 +28,8 @@ pub fn founding(state: &crate::state::State) -> bool {
 }
 
 /// What a number of rules is made of: this many times the version of the
-/// plugins (`plugins/`, `apply::plugin`), and virtax's own number. 1013 is
-/// virtax's thirteenth rules with the first version of the plugins, and 13
+/// plugins (`plugins/`, `apply::plugin`), and virtax's own number. 1015 is
+/// virtax's fifteenth rules with the first version of the plugins, and 15
 /// the same rules without any. A build of virtax without plugins knows no
 /// number this large, so it never joins a cluster that has them, and what
 /// virtax adds to its own rules never comes to stand for something else here.
@@ -39,7 +39,8 @@ pub fn founding(state: &crate::state::State) -> bool {
 /// they are told.
 pub const PLUGIN_LINE: u32 = 1000;
 
-/// The number of the first rules that have plugins.
+/// The number of the first rules that have plugins: they came to virtax's
+/// thirteenth.
 pub const PLUGINS: u32 = PLUGIN_LINE + THIRTEENTH;
 
 /// The number of virtax's own rules in `rules`, which is what everything
@@ -232,6 +233,73 @@ pub fn doubt_held_number(rules: u32) -> bool {
     base(rules) >= DOUBT_HELD
 }
 
+/// The number of the fourteenth rules: a draining worker is drained only
+/// once no machine is on it, it holds no disk it has not let go, and no
+/// machine that moved from it is still on its way; a disk it said lost does
+/// not hold its drain, since it can never let such a disk go; a worker that
+/// is dead is drained once no machine is on it, as before. A worker that still holds a
+/// disk does not leave, and is told which disks; a dead one leaves, and the
+/// disks it held are said lost by it and stay held by it, never nobody's. A
+/// node that leaves holds no address, nor again whatever it says: the
+/// hosts' records are made again without it, a gateway on it names no
+/// holder, and another node's configuration may name it; until one does, a
+/// certificate of a host on it is not renewed over HTTP. A pinned point
+/// that carries another keeps that one's memory and state
+/// (`apply::pin::layers_of`). A pin standing at the raise grows by them with
+/// no room asked, since room is judged only at a pin change: where it does
+/// not fit it shows as waiting and short, and the next pin change to that
+/// worker counts the larger set and may be refused NoRoomToPin, until a
+/// caller unpins or frees room. At the raise, addresses held by a node that
+/// is no member are held by none: one that left before it, or one that never
+/// joined (a known control node keeps what it holds), and such a node's DNS
+/// listener goes; the zones' name servers, the hosts' records and the
+/// gateways on them are made again. The raise refuses nothing, and repairs
+/// nothing else: a worker drained before it stays drained. From them too
+/// an ingress node opens each API connection it copies to a control node
+/// with a header naming its caller, vouched for with the node key, which a
+/// control node of an older build could not read. A certificate keeps the
+/// values its proving over DNS put in place, and the end of its proving or
+/// its removal takes from the records only the values no other certificate
+/// keeps: two certificates proven at once under one name (a name and the
+/// wildcard under it) each leave the other's, and the record goes with the
+/// last value.
+pub const FOURTEENTH: u32 = 14;
+
+/// Whether `state` applies changes by the fourteenth rules or newer.
+pub fn fourteenth(state: &crate::state::State) -> bool {
+    fourteenth_number(crate::rules_of(state))
+}
+
+/// [`fourteenth`] for a number of rules that no state holds yet.
+pub fn fourteenth_number(rules: u32) -> bool {
+    base(rules) >= FOURTEENTH
+}
+
+/// The fifteenth rules: placement counts the memory a point captured of a
+/// hibernated machine carries under the machine made from it. The change
+/// that leaves a draining worker with no machine on it and nothing held back
+/// drains it, whatever its kind: a machine carried on elsewhere from a point,
+/// a start or a wake that ends an arrival from it; not the next change that
+/// happens to settle drains. And a start given up ends the arrival it was,
+/// so a draining worker does not wait for someone to start, wake or stop
+/// that machine. The cluster keeps the build of a node that is no member
+/// only as a control node says it of itself: a member's build agreed after
+/// it left keeps nothing. And the raise to them does not count the build
+/// kept of a name that is neither a member nor a control node (one its
+/// leader's configuration names, or a voter of the cluster's raft), and
+/// forgets it and the rules it said, and what that name held.
+pub const FIFTEENTH: u32 = 15;
+
+/// Whether `state` applies changes by the fifteenth rules or newer.
+pub fn fifteenth(state: &crate::state::State) -> bool {
+    fifteenth_number(crate::rules_of(state))
+}
+
+/// [`fifteenth`] for a number of rules that no state holds yet.
+pub fn fifteenth_number(rules: u32) -> bool {
+    base(rules) >= FIFTEENTH
+}
+
 /// Whether a node whose build said `applies` can apply `rules`: one that
 /// said nothing cannot.
 pub fn can(applies: Option<Applies>, rules: u32) -> bool {
@@ -244,21 +312,29 @@ pub fn past(applies: Applies, rules: u32) -> bool {
     base(rules) > base(applies.to) || line(rules) > line(applies.to)
 }
 
+/// Whether `rules` are newer than the `agreed` ones: by virtax's own number or
+/// by the version of the plugins, and older by neither. 1013 is not newer than
+/// 15, though it is the larger number.
+pub fn newer(rules: u32, agreed: u32) -> bool {
+    rules != agreed && base(rules) >= base(agreed) && line(rules) >= line(agreed)
+}
+
 /// The newest rules that go past neither `one` nor `other`, each the newest
 /// some build applies: the older of virtax's own numbers with the older
-/// version of the plugins. Beside a build of virtax at 14 without plugins one
-/// at 1013 is held to 13, which is neither's newest.
+/// version of the plugins. Beside a build of virtax at 16 without plugins one
+/// at 1015 is held to 15, which is neither's newest.
 fn within_both(one: u32, other: u32) -> u32 {
     line(one).min(line(other)) * PLUGIN_LINE + base(one).min(base(other))
 }
 
-/// The rules a build that said `applies` can apply, in words: "5 to 13", or
-/// "5 to 13, and 1013" for one that has plugins.
+/// The rules a build that said `applies` can apply, in words: "5 to 15", or
+/// "5 to 15, and 1013 to 1015" for one that has plugins.
 pub fn in_words(applies: Applies) -> String {
     let Applies { from, to } = applies;
     match line(to) {
         0 => format!("{from} to {to}"),
-        _ => format!("{from} to {}, and {to}", base(to)),
+        _ if to <= PLUGINS => format!("{from} to {}, and {to}", base(to)),
+        _ => format!("{from} to {}, and {PLUGINS} to {to}", base(to)),
     }
 }
 
@@ -266,8 +342,10 @@ pub fn in_words(applies: Applies) -> String {
 /// it: each control node that has said its build, and each member, which
 /// holds a raise back while it is down as one that has said nothing does.
 /// The leader judges a raise by it, and every node judges the raise again by
-/// it as it applies it, so that the two can never disagree.
-fn said(state: &State) -> Vec<(String, Option<Applies>)> {
+/// it as it applies it, so that the two can never disagree. With `controls`,
+/// the control nodes a leader's configuration names, a build kept of a name
+/// that is neither a member nor one of them is not counted ([`left_behind`]).
+fn said(state: &State, controls: Option<&[String]>) -> Vec<(String, Option<Applies>)> {
     let members = state.table::<Members>().in_order().filter_map(|member| {
         let name = String::from(member_name(member)?);
         let alive = member.health() == proto::Health::Alive;
@@ -277,6 +355,7 @@ fn said(state: &State) -> Vec<(String, Option<Applies>)> {
     state
         .table::<ControlBuilds>()
         .in_order()
+        .filter(|known| controls.is_none_or(|controls| !left(state, controls, &known.node)))
         .map(|known| {
             (
                 known.node.clone(),
@@ -287,10 +366,56 @@ fn said(state: &State) -> Vec<(String, Option<Applies>)> {
         .collect()
 }
 
+/// Whether the record keeps the build of `node` though it is neither a
+/// member nor one of `controls`: a member whose build was told after it
+/// left, below the fifteenth rules.
+fn left(state: &State, controls: &[String], node: &String) -> bool {
+    state.table::<Members>().get(node).is_none() && !controls.contains(node)
+}
+
+/// The control nodes a leader judges and names a raise by: those its
+/// configuration names, `configured`, and every node whose build the record
+/// keeps as a control node's and that is a voter of the cluster's raft,
+/// `voters` (their ids, [`crate::raft::voters`]). A control node one
+/// configuration names before another's does, and which runs, is so never
+/// taken for a build left behind: its build is counted, and kept.
+pub fn controls_at_the_raise(
+    state: &State,
+    configured: &[String],
+    voters: &std::collections::BTreeSet<u64>,
+) -> Vec<String> {
+    let mut controls = configured.to_vec();
+    for known in state.table::<ControlBuilds>().in_order() {
+        let id = crate::raft::id(&crate::NodeName::from(known.node.clone()));
+        if voters.contains(&id) && !controls.contains(&known.node) {
+            controls.push(known.node.clone());
+        }
+    }
+    controls
+}
+
+/// The builds the record keeps of names that are neither members nor one of
+/// `controls`, the control nodes a leader's configuration names: by name,
+/// with the build. The raise to the fifteenth rules does not count them, and
+/// forgets them.
+pub fn left_behind(state: &State, controls: &[String]) -> Vec<(String, String)> {
+    state
+        .table::<ControlBuilds>()
+        .in_order()
+        .filter(|known| left(state, controls, &known.node))
+        .map(|known| (known.node.clone(), known.build.clone()))
+        .collect()
+}
+
 /// What every node has said, with each configured control node that has not
-/// said its build yet, as one that has said nothing.
-fn said_by_all(state: &State, controls: &[String]) -> Vec<(String, Option<Applies>)> {
-    let mut nodes = said(state);
+/// said its build yet, as one that has said nothing. Counted as `counted`
+/// says, as [`said`] counts.
+fn said_by_all(
+    state: &State,
+    controls: &[String],
+    counted: Option<&[String]>,
+) -> Vec<(String, Option<Applies>)> {
+    let mut nodes = said(state, counted);
     for name in controls {
         if !nodes.iter().any(|(known, _)| known == name) {
             nodes.push((name.clone(), None));
@@ -302,14 +427,22 @@ fn said_by_all(state: &State, controls: &[String]) -> Vec<(String, Option<Applie
 /// The newest rules some node's build applies, when they are newer than the
 /// agreed ones and some node holds a raise to them back: none when no node
 /// applies newer rules, or every node can follow. `controls` are the control
-/// nodes the configuration names.
+/// nodes the configuration names. A raise to the fifteenth rules or newer
+/// does not count a build that [`left_behind`] names.
 pub fn raise(state: &State, controls: &[String]) -> Option<Raise> {
-    let nodes = said_by_all(state, controls);
-    let to = nodes
-        .iter()
-        .filter_map(|(_, applies)| applies.map(|applies| applies.to))
-        .max()?;
-    if to <= crate::rules_of(state) {
+    let newest = |nodes: &[(String, Option<Applies>)]| {
+        nodes
+            .iter()
+            .filter_map(|(_, applies)| applies.map(|applies| applies.to))
+            .max()
+    };
+    let without = said_by_all(state, controls, Some(controls));
+    let nodes = match newest(&without) {
+        Some(to) if fifteenth_number(to) => without,
+        _ => said_by_all(state, controls, None),
+    };
+    let to = newest(&nodes)?;
+    if !newer(to, crate::rules_of(state)) {
         return None;
     }
     let waits_for: Vec<Waiting> = nodes
@@ -327,26 +460,42 @@ pub fn raise(state: &State, controls: &[String]) -> Option<Raise> {
 /// that the leader never proposes a raise the apply would refuse, nor one
 /// past a control node that has not said its build yet. Never past what
 /// this build applies, whatever the nodes said: a leader does not propose
-/// rules it would be held at.
+/// rules it would be held at. A raise to the fifteenth rules or newer is
+/// judged without the builds [`left_behind`] names, as its apply judges it.
 pub fn raisable(state: &State, controls: &[String]) -> Option<u32> {
-    let agreed = crate::rules_of(state);
-    let nodes = said_by_all(state, controls);
-    let newest = nodes
-        .iter()
-        .map(|(_, applies)| applies.map(|applies| applies.to))
-        .reduce(|one, other| Some(within_both(one?, other?)))??;
-    let newest = within_both(newest, crate::APPLIES.to);
-    (newest > agreed
-        && nodes.iter().all(|(_, applies)| can(*applies, newest))
-        && all_can(state, newest))
-    .then_some(newest)
+    let judged = |counted: Option<&[String]>| {
+        let agreed = crate::rules_of(state);
+        let nodes = said_by_all(state, controls, counted);
+        let newest = nodes
+            .iter()
+            .map(|(_, applies)| applies.map(|applies| applies.to))
+            .reduce(|one, other| Some(within_both(one?, other?)))??;
+        let newest = within_both(newest, crate::APPLIES.to);
+        (newer(newest, agreed)
+            && nodes.iter().all(|(_, applies)| can(*applies, newest))
+            && all_can_raising(state, newest, counted))
+        .then_some(newest)
+    };
+    judged(Some(controls))
+        .filter(|to| fifteenth_number(*to))
+        .or_else(|| judged(None))
 }
 
 /// Whether every node the state knows can apply `rules`, judged from the
 /// state alone, as each node does when it applies a raise and as the leader
 /// does before it proposes one.
 pub fn all_can(state: &State, rules: u32) -> bool {
-    said(state).iter().all(|(_, applies)| can(*applies, rules))
+    all_can_raising(state, rules, None)
+}
+
+/// [`all_can`] for a raise that names `controls`, the control nodes its
+/// leader's configuration names: a raise to the fifteenth rules or newer
+/// does not count a build that [`left_behind`] names.
+pub fn all_can_raising(state: &State, rules: u32, controls: Option<&[String]>) -> bool {
+    let counted = controls.filter(|_| fifteenth_number(rules));
+    said(state, counted)
+        .iter()
+        .all(|(_, applies)| can(*applies, rules))
 }
 
 pub mod fifth;

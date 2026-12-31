@@ -143,13 +143,10 @@ impl Asking {
                 None
             }
             ChannelMsg::RequestShell { .. } => Some(Asked::Shell),
-            ChannelMsg::Exec { command, .. } => {
-                let command = String::from_utf8_lossy(&command).into_owned();
-                Some(match scp::parse(&command) {
-                    Some(scp) => Asked::Scp(scp),
-                    None => Asked::Command(command),
-                })
-            }
+            ChannelMsg::Exec { command, .. } => Some(match scp::parse(&command) {
+                Some(scp) => Asked::Scp(scp),
+                None => Asked::Command(String::from_utf8_lossy(&command).into_owned()),
+            }),
             ChannelMsg::RequestSubsystem { name, .. } => {
                 Subsystem::parse(&name).map(Asked::Subsystem)
             }
@@ -370,7 +367,7 @@ async fn exec(
             Some(Written::Unavailable) => true,
             Some(Written::Output(bytes)) => {
                 had += bytes.len() as u64;
-                if writing.data_bytes(bytes).await.is_err() {
+                if !sent(&ends, writing.data_bytes(bytes)).await {
                     ended = true;
                     break;
                 }
@@ -378,7 +375,7 @@ async fn exec(
             }
             Some(Written::Errors(bytes)) => {
                 had += bytes.len() as u64;
-                if writing.extended_data_bytes(ERRORS, bytes).await.is_err() {
+                if !sent(&ends, writing.extended_data_bytes(ERRORS, bytes)).await {
                     ended = true;
                     break;
                 }
@@ -392,10 +389,11 @@ async fn exec(
                 had += gone;
                 tracing::warn!(machine = %signed.machine, gone, "what a command wrote while its call was broken is not all kept");
                 let said = format!("{gone} bytes the command wrote meanwhile are gone\r\n");
-                if writing
-                    .extended_data_bytes(ERRORS, Bytes::from(said))
-                    .await
-                    .is_err()
+                if !sent(
+                    &ends,
+                    writing.extended_data_bytes(ERRORS, Bytes::from(said)),
+                )
+                .await
                 {
                     ended = true;
                     break;
@@ -403,26 +401,30 @@ async fn exec(
                 continue;
             }
             Some(Written::Exited(Exited::Code(code))) => {
-                let _ = writing
-                    .exit_status(u32::from_ne_bytes(code.to_ne_bytes()))
-                    .await;
-                told_end = true;
+                told_end = sent(
+                    &ends,
+                    writing.exit_status(u32::from_ne_bytes(code.to_ne_bytes())),
+                )
+                .await;
                 break;
             }
             Some(Written::Exited(Exited::Signal(name))) => {
-                let _ = handle
-                    .exit_signal_request(id, sig(&name), false, String::new(), String::new())
-                    .await;
-                told_end = true;
+                told_end = sent(
+                    &ends,
+                    handle.exit_signal_request(id, sig(&name), false, String::new(), String::new()),
+                )
+                .await;
                 break;
             }
             Some(Written::Taken) => {
-                let _ = writing
-                    .extended_data_bytes(
+                sent(
+                    &ends,
+                    writing.extended_data_bytes(
                         ERRORS,
                         Bytes::from_static(b"the command was taken up by another connection\r\n"),
-                    )
-                    .await;
+                    ),
+                )
+                .await;
                 break;
             }
         };
@@ -446,9 +448,11 @@ async fn exec(
                 replaying = Some(replay);
             }
             Err(why) => {
-                let _ = writing
-                    .extended_data_bytes(ERRORS, Bytes::from(not_joined(broke, &why)))
-                    .await;
+                sent(
+                    &ends,
+                    writing.extended_data_bytes(ERRORS, Bytes::from(not_joined(broke, &why))),
+                )
+                .await;
                 break;
             }
         }
@@ -466,7 +470,9 @@ async fn exec(
         drop(call);
         drop(written);
     }
-    end(&writing, None).await;
+    // Bounded as every write here is: a session's end is said to a client
+    // that may be gone without a word.
+    let _ = tokio::time::timeout(HANGING_UP, end(&writing, None)).await;
     if told_end {
         forget(&signed, &name).await;
     }
@@ -519,6 +525,18 @@ async fn hang_up_where_it_moved(signed: &Signed, name: &str, had: u64, hang_up: 
         Err(why) => {
             tracing::info!(machine = %signed.machine, exec = name, why, "a command whose session ended while its machine moved is not hung up");
         }
+    }
+}
+
+/// Writes `write` to the person unless the session ends first: whether it
+/// was written. A client gone without a word leaves a write waiting at a
+/// window it never opens again, for good; only the session's end, its
+/// connection's keepalive gone unanswered among them, comes back from it.
+async fn sent<E>(ends: &CancellationToken, write: impl Future<Output = Result<(), E>>) -> bool {
+    tokio::select! {
+        biased;
+        () = ends.cancelled() => false,
+        written = write => written.is_ok(),
     }
 }
 

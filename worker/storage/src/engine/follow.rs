@@ -389,7 +389,7 @@ impl Engine {
                 if following.frozen[at].is_some() {
                     continue;
                 }
-                match self.frozen_layer(name, &segments, None) {
+                match self.frozen_layer(name, &segments, None, false) {
                     Ok(layer) => following.frozen[at] = Some(layer),
                     Err(EngineError::NotWhole(layer)) => {
                         tracing::info!(%volume, %layer, "a frozen layer of a followed volume is not whole in the pool yet");
@@ -500,9 +500,11 @@ impl Engine {
         tail: &Tail,
         until_resumed: bool,
     ) -> Result<Arc<Disk>, EngineError> {
-        let taken = self.asking_again(volume, super::TAKEN_OVER_ASKED_AGAIN_MOST, |last| {
-            self.take_over_once(volume, tail, until_resumed, last)
-        });
+        let taken = self.asking_again(
+            volume,
+            super::TAKEN_OVER_ASKED_AGAIN_MOST,
+            |last, _frozen_again| self.take_over_once(volume, tail, until_resumed, last),
+        );
         if taken.is_err() {
             self.forget_empty_slot(volume);
         }
@@ -566,7 +568,9 @@ impl Engine {
         };
         for (at, name) in follower.frozen.iter().enumerate() {
             match &following.frozen[at] {
-                None => following.frozen[at] = Some(self.frozen_layer(name, &segments, None)?),
+                None => {
+                    following.frozen[at] = Some(self.frozen_layer(name, &segments, None, false)?)
+                }
                 // Opened while followed, maybe on a view behind: what it
                 // lacked may be named now.
                 Some(layer) if layer.phase() == Phase::Whole => {
@@ -722,22 +726,34 @@ impl Engine {
 
     /// Gives up a released volume once another worker has it: nothing of its
     /// live layer is pushed or given back from here any more, as the places
-    /// it holds are that worker's now.
+    /// it holds are that worker's now. A volume whose live layer is lost here
+    /// is given up the same way, at its machine's removal.
     /// A volume not warm here is given up already: that is told at once.
     pub fn give_up_volume(&self, volume: &VolumeName) -> Result<(), EngineError> {
+        let letting = self.letting_go_of(volume);
+        self.give_up_here(volume)?;
+        // As a drop: told only once none of its layers' give-backs is kept
+        // for a put on its way (see `Engine::tell_dropped`).
+        self.tell_dropped(volume, &letting)?;
+        Ok(())
+    }
+
+    /// Gives `volume` up here as [`Self::give_up_volume`] does, telling
+    /// nothing: a volume not warm here is given up already.
+    pub(super) fn give_up_here(&self, volume: &VolumeName) -> Result<(), EngineError> {
         let opening = self.forgetting.read().map_err(|_| EngineError::Stopped)?;
         let Some(disk) = self.disk(volume) else {
             drop(opening);
             tracing::info!(%volume, "a volume to be given up is not warm here: it is given up already");
             self.forget_empty_slot(volume);
             self.forget_held_strays_of(volume);
-            self.tell_dropped(volume)?;
             return Ok(());
         };
         self.forget_held_strays_of(volume);
         let chain = disk.chain();
         if let Some(live) = &chain.live
             && !live.is_released()
+            && !chain.top_down().any(|layer| layer.lost().is_some())
         {
             return Err(EngineError::TakesWrites(volume.clone()));
         }
@@ -762,10 +778,7 @@ impl Engine {
         let frozen: Vec<Arc<Layer>> = chain.frozen.iter().rev().cloned().collect();
         self.give_up_unused(&frozen)?;
         self.whole_again_before_letting_go(volume, &frozen);
-        tracing::info!(%volume, "a volume another worker has now is let go here, its live layer still live");
-        // As a drop: told only once none of its layers' give-backs is kept
-        // for a put on its way (see `Engine::tell_dropped`).
-        self.tell_dropped(volume)?;
+        tracing::info!(%volume, "a volume another worker has now, or one with a layer lost here, is let go here, its live layer still live");
         Ok(())
     }
 

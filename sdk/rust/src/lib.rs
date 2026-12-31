@@ -55,7 +55,7 @@ pub use error::{
     AskedPort, Class, Conflict, Error, Exhausted, Forbidden, Given, Invalid, Limited, Missing,
     RulePart, TargetList, Transport, Unavailable, Unready,
 };
-pub use fs::{Entry, EntryType, Fs, Read};
+pub use fs::{Entry, EntryType, Fs, Read, WriteFailed};
 pub use gateways::{
     Authorize, CreateGateway, Gateway, GatewayHandle, Gateways, HostKey, ListGateways, SshKey,
     UpdateGateway,
@@ -87,8 +87,8 @@ pub use network::{
     Network, NetworkHandle, Networks, Routes, Sessions, UpdateNetwork,
 };
 pub use nodes::{
-    Control, Drain, EndpointSeen, Health, Ingress, Learner, LinkSeen, Member, Membership, Node,
-    NodeHandle, Nodes, Overcommit, Placement, Worker,
+    Control, Drain, EndpointSeen, Health, Holding, Ingress, Learner, LinkSeen, Member, Membership,
+    Node, NodeHandle, Nodes, Overcommit, Placement, Worker,
 };
 pub use plugin::{
     CallPlugin, ConfigurePlugin, HookHealth, InstallPlugin, ListPlugins, Plugin, PluginAnswer,

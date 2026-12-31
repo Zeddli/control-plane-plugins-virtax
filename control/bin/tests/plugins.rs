@@ -34,9 +34,9 @@ const AT_ONCE: usize = 100;
 const LIMIT: usize = 10;
 const RUNS: usize = 20;
 
-/// The rules virtax's own 0.1.25 says its nodes can apply: it knows nothing
+/// The rules virtax's own 0.1.28 says its nodes can apply: it knows nothing
 /// of plugins.
-const VIRTAX_S_OWN: Applies = Applies { from: 5, to: 13 };
+const VIRTAX_S_OWN: Applies = Applies { from: 5, to: 15 };
 
 const PLUGIN_REFUSED: &str = "type.googleapis.com/virtax.cluster.PluginRefused";
 const CANNOT_FOLLOW: &str = "type.googleapis.com/virtax.cluster.CannotFollow";
@@ -74,7 +74,7 @@ async fn a_node_that_knows_nothing_of_plugins_is_refused_and_told_why() {
             let refused = joining.await.expect_err("it cannot follow");
             assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
             let why: CannotFollow = detail(&refused, CANNOT_FOLLOW).expect("why");
-            assert_eq!(why.agreed, virtax_cluster::rules::PLUGINS);
+            assert_eq!(why.agreed, virtax_cluster::APPLIES.to);
             let first = Applies { from: 1, to: 1 };
             assert_eq!(why.applies, Some(applies.unwrap_or(first)));
         }

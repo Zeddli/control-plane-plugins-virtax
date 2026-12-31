@@ -23,7 +23,6 @@ const _: () = assert!(
 /// How long a vmm whose machine is stopped is given to exit: it has nothing
 /// left to do, and exits at once.
 pub const STOPPED: Duration = Duration::from_secs(1);
-const DEVICE_NAME: usize = 15;
 
 pub type Orders = VmmClient<GrpcClientService<Channel>>;
 
@@ -228,7 +227,24 @@ impl Processes for Program {
     }
 
     fn spawn(&self, socket: &Path) -> anyhow::Result<()> {
-        let log = std::fs::File::create(log_of(socket))?;
+        let log = {
+            use std::os::unix::fs::OpenOptionsExt;
+            // One left at its name is let go first, and a new one made: a
+            // descriptor opened on the one left sees nothing of this vmm's.
+            let log = log_of(socket);
+            match std::fs::remove_file(&log) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&log)?
+        };
         let mut command = tokio::process::Command::new(&self.program);
         command
             .arg("--orders")
@@ -450,7 +466,20 @@ async fn ended_by_its_pid_within(
     gone_within: Duration,
 ) -> anyhow::Result<()> {
     held(&ENDED_HERE).insert(socket.to_owned());
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM)?;
+    match nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM) {
+        Ok(()) => {}
+        // Gone before it was asked: it ended of itself, nothing was sent, and
+        // it is ended as one gone is.
+        Err(nix::errno::Errno::ESRCH) => {
+            held(&ENDED_HERE).remove(socket);
+            let _ = std::fs::remove_file(socket);
+            return Ok(());
+        }
+        Err(error) => {
+            held(&ENDED_HERE).remove(socket);
+            return Err(error.into());
+        }
+    }
     let started = Instant::now();
     while !gone(pid) && started.elapsed() < within {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -546,29 +575,28 @@ fn ip(arguments: &[&str]) -> anyhow::Result<()> {
     }
 }
 
-pub fn tap_name(prefix: &str, machine: &str, net: &str) -> String {
-    let hash = format!("{machine}/{net}")
-        .bytes()
-        .fold(0x811c_9dc5_u32, |hash, byte| {
-            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-        });
-    let mut name = format!("{prefix}{hash:08x}");
-    name.truncate(DEVICE_NAME);
-    name
+/// The name of the device of net `net` of `machine` on this worker: the
+/// one it was allotted, kept with it ([`crate::taps`]).
+pub fn tap_name(taps: &crate::taps::Taps, machine: &str, net: &str) -> String {
+    taps.name(machine, net)
 }
 
-fn make_tap(name: &str) -> anyhow::Result<()> {
-    let _ = ip(&["link", "del", name]);
-    ip(&[
-        "tuntap",
-        "add",
-        "dev",
-        name,
-        "mode",
-        "tap",
-        "multi_queue",
-        "vnet_hdr",
-    ])?;
+/// Makes the tap `name`, allotted to a net of this worker: one there is
+/// that net's own, made for it before, and is only set up again; no device
+/// is ever taken away to make another.
+pub(crate) fn make_tap(name: &str) -> anyhow::Result<()> {
+    if !Path::new("/sys/class/net").join(name).exists() {
+        ip(&[
+            "tuntap",
+            "add",
+            "dev",
+            name,
+            "mode",
+            "tap",
+            "multi_queue",
+            "vnet_hdr",
+        ])?;
+    }
     ip(&["link", "set", name, "up"])
 }
 
@@ -755,6 +783,59 @@ mod tests {
         program
     }
 
+    /// The log of a vmm this worker starts is read and written by its
+    /// owner alone, the worker's: it carries what the vmm and its machine
+    /// said.
+    #[tokio::test]
+    async fn the_log_of_a_vmm_this_worker_starts_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.logged.sock");
+        let program = Program {
+            program: PathBuf::from("/bin/true"),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
+        };
+        program.spawn(&socket).expect("started");
+        let mode = std::fs::metadata(log_of(&socket))
+            .expect("its log")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600);
+    }
+
+    /// A log left at the vmm's name by one before, of any mode, is its
+    /// owner's alone once this worker starts a vmm there.
+    #[tokio::test]
+    async fn a_log_left_where_this_worker_starts_a_vmm_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.again.sock");
+        std::fs::write(log_of(&socket), b"what one before said").expect("a log left");
+        std::fs::set_permissions(log_of(&socket), std::fs::Permissions::from_mode(0o644))
+            .expect("0644");
+        let mut held = std::fs::File::open(log_of(&socket)).expect("held open");
+        let program = Program {
+            program: PathBuf::from("/bin/true"),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
+        };
+        program.spawn(&socket).expect("started");
+        let mode = std::fs::metadata(log_of(&socket))
+            .expect("its log")
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600);
+        let mut seen = Vec::new();
+        std::io::Read::read_to_end(&mut held, &mut seen).expect("read");
+        assert_eq!(
+            seen, b"what one before said",
+            "a descriptor opened on the log left sees nothing of this vmm's"
+        );
+    }
+
     #[tokio::test]
     async fn a_vmm_this_worker_started_that_takes_no_connection_is_ended_by_its_pid_keeping_its_log()
      {
@@ -857,6 +938,35 @@ mod tests {
         waiter.join().expect("waited for");
     }
 
+    /// A vmm gone before its end is asked, between the look that found it
+    /// and the signal, is ended as one gone is: its socket goes, and nothing
+    /// is kept of an end this worker never sent.
+    #[tokio::test]
+    async fn a_vmm_gone_before_its_end_is_asked_is_ended() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.gone.sock");
+        std::fs::write(&socket, b"").expect("its socket");
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("a process");
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
+        child.wait().expect("waited for");
+        assert!(gone(pid), "the process is gone");
+        ended_by_its_pid_within(
+            &socket,
+            pid,
+            Duration::from_millis(200),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("ended: it is gone");
+        assert!(!socket.exists(), "its socket goes");
+        assert!(
+            !held(&ENDED_HERE).contains(&socket),
+            "no end is kept as sent"
+        );
+    }
+
     #[tokio::test]
     async fn a_vmm_ended_as_asked_takes_its_log_with_it_and_one_gone_before_keeps_it() {
         let vmms = tempfile::tempdir().expect("a directory");
@@ -900,10 +1010,14 @@ mod tests {
 
     #[test]
     fn a_tap_is_named_the_same_for_the_same_net_of_the_same_machine() {
-        let one = tap_name("vx", "m1", "eth0");
-        assert_eq!(one, tap_name("vx", "m1", "eth0"));
-        assert_ne!(one, tap_name("vx", "m2", "eth0"));
+        let (vx, long) = (
+            crate::taps::Taps::from("vx"),
+            crate::taps::Taps::from("virtax-x"),
+        );
+        let one = tap_name(&vx, "m1", "eth0");
+        assert_eq!(one, tap_name(&vx, "m1", "eth0"));
+        assert_ne!(one, tap_name(&vx, "m2", "eth0"));
         assert_eq!(one.len(), 10);
-        assert_eq!(tap_name("virtax-x", "m1", "eth0").len(), 15);
+        assert_eq!(tap_name(&long, "m1", "eth0").len(), 15);
     }
 }
