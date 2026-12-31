@@ -210,6 +210,23 @@ pub(crate) fn taken_ports(
         .collect()
 }
 
+/// What a single node's host must not listen on at its own address, beside the spans: what its ingress node takes
+/// for itself there. 80 and 443 whatever the ranges say, as the single node's own set-up hands them across and refuses
+/// a listener of the host's own on them; 53 (TCP and UDP) when the file gives the ingress node the address to answer
+/// DNS on.
+pub(crate) fn single_node_own_ports(
+    spec: &ClusterSpec,
+    host: Ipv4Addr,
+) -> Vec<(u16, &'static str, &'static str)> {
+    let mut own = vec![(80, "tcp", "hosts"), (443, "tcp", "hosts")];
+    own.extend(
+        ingress_own_ports(spec, host)
+            .into_iter()
+            .filter(|(port, _, _)| *port == 53),
+    );
+    own
+}
+
 /// The ports of the host's address the ingress node of a single node takes for itself, beside the spans: 80 and 443
 /// when a range for hosts holds the address, and 53 (TCP and UDP) when the file gives the ingress node the address to
 /// answer DNS on. Each with its protocol and what it is for.
@@ -845,7 +862,7 @@ pub(crate) async fn look(
         .await
         .with_context(|| format!("failed to read what the host at {ssh} listens on"))?;
     let sockets = listening(&said_sockets.stdout);
-    let own = ingress_own_ports(spec, host);
+    let own = single_node_own_ports(spec, host);
     let taken = taken_own_ports(&sockets, &own, host);
     if !taken.is_empty() {
         bail!(

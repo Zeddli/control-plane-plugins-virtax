@@ -3,7 +3,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::one_host::{ingress_own_ports, listening, taken_own_ports};
+use crate::one_host::{ingress_own_ports, listening, single_node_own_ports, taken_own_ports};
 use crate::spec::{ClusterSpec, kept_for_examples};
 use crate::stubs::executable;
 use crate::up::{outside_check, put_away_check};
@@ -728,5 +728,55 @@ fn a_file_to_put_memory_away_in_whose_file_system_cannot_be_told_is_refused() {
             "/var/lib".to_owned(),
             "sh -c\nstat -f".to_owned(),
         ),
+    );
+}
+
+#[test]
+fn a_single_node_s_host_listening_on_80_or_443_is_refused_with_no_range_for_hosts() {
+    let host = Ipv4Addr::new(172, 31, 7, 230);
+    let file = r#"
+[cluster]
+ssh = "doppel@172.31.7.230"
+at = "172.31.7.230"
+addresses = "10.128.0.0/10"
+
+[[cluster.ranges]]
+name = "ports"
+use = "ports"
+blocks = ["172.31.7.230/32"]
+only = [{ from = 30000, to = 32767 }]
+
+[cluster.worker]
+outside = "ens5"
+
+[[control]]
+name = "ctl-0"
+
+[[worker]]
+name = "worker-0"
+[worker.storage.pools.local]
+file = "/var/lib/virtax/pool.img"
+size = "64GiB"
+
+[[ingress]]
+name = "ingress-0"
+addresses = ["172.31.7.230"]
+"#;
+    let spec = ClusterSpec::parse(file).expect("the issue's file");
+    let own = single_node_own_ports(&spec, host);
+    assert_eq!(
+        own,
+        [(80, "tcp", "hosts"), (443, "tcp", "hosts")],
+        "the single node's ingress takes 80 and 443 of the address whatever the ranges; 53 only with DNS there"
+    );
+    let sockets = "LISTEN 0      511          0.0.0.0:443        0.0.0.0:* users:((\"caddy\",pid=812,fd=6))\n---\n";
+    assert_eq!(
+        taken_own_ports(&listening(sockets), &own, host),
+        ["caddy on 0.0.0.0:443/tcp"]
+    );
+    assert_eq!(
+        ingress_own_ports(&spec, host),
+        [],
+        "the firewall's lines for an ingress node of several hosts still name 80 and 443 only where hosts are served"
     );
 }
