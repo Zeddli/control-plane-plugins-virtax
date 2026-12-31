@@ -321,7 +321,7 @@ fn a_start_from_regions_recorded_twice_over_three_captures_makes_none_uncertain(
 }
 
 /// A machine on a worker whose record holds `regions`.
-fn on_a_worker(regions: Vec<Region>) -> crate::state::Machine {
+pub(super) fn on_a_worker(regions: Vec<Region>) -> crate::state::Machine {
     use crate::state::{Boot, InterruptController, Phase, Shape};
     crate::state::Machine {
         interrupt_controller: InterruptController::GicV3,
