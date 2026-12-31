@@ -71,3 +71,44 @@ async fn a_follower_further_behind_than_the_log_keeps_is_told_how_many_it_missed
         "{failed}"
     );
 }
+
+/// A plain tail, with no follow, gives the lines it gave before: all that is
+/// kept, or its last ones, and then ends, though lines go on being written.
+#[tokio::test]
+async fn a_plain_tail_gives_what_is_kept_and_ends() {
+    let machine = Machine::resume(Handoff::default());
+    for number in 0..1_000 {
+        machine.log.write(
+            virtax_init_proto::init::Stream::Output,
+            number.to_string().as_bytes(),
+        );
+    }
+    for tail in [None, Some(5)] {
+        let kept: Vec<String> = machine
+            .log
+            .kept()
+            .into_iter()
+            .map(|line| line.line)
+            .collect();
+        let wanted = match tail {
+            Some(tail) => kept[kept.len() - usize::try_from(tail).unwrap_or(0)..].to_vec(),
+            None => kept,
+        };
+        let mut lines = machine.logs(&LogsRequest {
+            follow: Some(false),
+            tail,
+        });
+        machine.log.write(
+            virtax_init_proto::init::Stream::Output,
+            b"after the tail began",
+        );
+        let mut came = Vec::new();
+        while let Some(line) = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next())
+            .await
+            .expect("the tail ends")
+        {
+            came.push(line.expect("a line").line);
+        }
+        assert_eq!(came, wanted, "tail {tail:?}");
+    }
+}

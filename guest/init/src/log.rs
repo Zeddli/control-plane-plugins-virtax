@@ -76,6 +76,11 @@ pub struct Following {
 }
 
 impl Following {
+    /// The number of the next line it is handed.
+    pub fn at(&self) -> u64 {
+        self.next
+    }
+
     pub async fn next(&mut self) -> Followed {
         loop {
             self.written.borrow_and_update();
@@ -212,8 +217,28 @@ impl Log {
         }
     }
 
+    /// A follower from the first of the lines kept, or of the last `tail`
+    /// of them, and the number the next line written will have: what is
+    /// kept now is the follower's up to it. Nothing is copied here: the
+    /// follower takes the lines in batches, as it takes those written after.
+    pub fn from(self: &Arc<Self>, tail: Option<u64>) -> (Following, u64) {
+        let kept = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = kept.lines.len() as u64;
+        let from = kept.next - tail.map_or(held, |tail| tail.min(held));
+        (
+            Following {
+                log: Arc::downgrade(self),
+                next: from,
+                written: self.written.subscribe(),
+            },
+            kept.next,
+        )
+    }
+
     /// The lines kept, or only the last `tail` of them, and a follower that
-    /// goes on from just after them.
+    /// goes on from just after them: for tests, which read what was kept
+    /// whole (the logs call takes it in batches, [`Log::from`]).
+    #[cfg(test)]
     pub fn read(self: &Arc<Self>, tail: Option<u64>) -> (Vec<Line>, Following) {
         let kept = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
         let skip = tail
@@ -540,6 +565,36 @@ mod tests {
             came += lines.len();
         }
         assert_eq!(came, 100);
+    }
+
+    /// A follow from the start of a full log takes what is kept in batches,
+    /// none over the bound, and nothing is copied whole as it starts.
+    #[tokio::test]
+    async fn a_follow_from_a_full_log_takes_what_is_kept_in_batches() {
+        let log = Log::new(Vec::new());
+        let long = vec![b'x'; LONGEST];
+        for _ in 0..KEPT_BYTES / LONGEST {
+            log.write(Stream::Output, &long);
+        }
+        let kept = log.kept().len();
+        let (mut following, now) = log.from(None);
+        assert_eq!(
+            now - following.at(),
+            kept as u64,
+            "it starts at the first kept"
+        );
+        let mut came = 0;
+        while following.at() < now {
+            let Followed::Lines(lines) = following.next().await else {
+                panic!("no lines after {came}");
+            };
+            let bytes: usize = lines.iter().map(|line| line.line.len()).sum();
+            assert!(bytes <= TAKEN_BYTES_AT_ONCE, "a batch of {bytes} bytes");
+            came += lines.len();
+        }
+        assert_eq!(came, kept);
+        let (tailed, now) = log.from(Some(3));
+        assert_eq!(now - tailed.at(), 3, "a tail starts at its last lines");
     }
 
     /// A follow ends once the log is gone, as the machine's end drops it.

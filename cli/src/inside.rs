@@ -379,8 +379,9 @@ impl Logs {
                         // written while it was away is not repeated.
                         let behind = matches!(&ended, Err(status) if status.code() == tonic::Code::DataLoss);
                         cx.out.status(out::Status::Warning, &match ended {
+                            // At the least: more may be let go before it follows again.
                             Err(status) if behind => format!(
-                                "the log was followed too slowly: {}; it goes on from the first line the machine still keeps",
+                                "the log was followed too slowly: at least {}; it goes on from the first line the machine still keeps",
                                 status.message()
                             ),
                             Err(status) => format!(
@@ -394,8 +395,12 @@ impl Logs {
                             true => None,
                             false => Some(0),
                         };
+                        // A follow too slow is followed again at once, so that as few more as can be are let go
+                        // meanwhile; the wait is for a connection that broke.
                         let again = async {
-                            tokio::time::sleep(crate::cluster::FOLLOW_AGAIN_AFTER).await;
+                            if !behind {
+                                tokio::time::sleep(crate::cluster::FOLLOW_AGAIN_AFTER).await;
+                            }
                             logs(cx, &request).await
                         };
                         match interrupt.before(again).await? {

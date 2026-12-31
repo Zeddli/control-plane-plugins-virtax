@@ -20,6 +20,20 @@ static LOGS: Mutex<Vec<Option<u32>>> = Mutex::new(Vec::new());
 static READIES: AtomicUsize = AtomicUsize::new(0);
 static SLOW: AtomicUsize = AtomicUsize::new(0);
 static SLOW_TAILS: Mutex<Vec<Option<u32>>> = Mutex::new(Vec::new());
+/// When each follow of a log was asked, by machine.
+static ASKED_AT: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// The time between the first two asks for `machine`'s log.
+fn between_asks(machine: &str) -> Duration {
+    let asked: Vec<std::time::Instant> = ASKED_AT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|(of, _)| of == machine)
+        .map(|(_, at)| *at)
+        .collect();
+    asked[1] - asked[0]
+}
 
 #[derive(Clone)]
 struct Fake {
@@ -56,6 +70,10 @@ impl i::inside_server::Inside for Fake {
         request: Request<i::LogsRequest>,
     ) -> Result<Response<BoxStream<i::Line>>, Status> {
         let request = request.into_inner();
+        ASKED_AT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((request.machine.clone(), std::time::Instant::now()));
         let line = |text: &str| i::Line {
             line: text.to_owned(),
             ..Default::default()
@@ -199,6 +217,11 @@ async fn a_followed_log_goes_on_from_now_when_its_stream_ends() {
     .await;
     assert_eq!(seen, ["before the restart", "after the restart"]);
     assert!(
+        between_asks("m-1") >= Duration::from_millis(190),
+        "a broken follow waits before it follows again: {:?}",
+        between_asks("m-1")
+    );
+    assert!(
         said.contains("what is written until it goes on again is not shown"),
         "the gap is not said: {said:?}"
     );
@@ -217,7 +240,9 @@ async fn a_followed_log_too_slow_for_the_machine_says_how_many_lines_it_missed()
     let (seen, said) = lines_and_said(api, &["machine", "logs", "m-slow", "--follow"], 2).await;
     assert_eq!(seen, ["before it fell behind", "after it fell behind"]);
     assert!(
-        said.contains("the log was followed too slowly: 7 lines were written and no longer kept"),
+        said.contains(
+            "the log was followed too slowly: at least 7 lines were written and no longer kept"
+        ),
         "the lines missed are not said: {said:?}"
     );
     assert!(
@@ -232,6 +257,11 @@ async fn a_followed_log_too_slow_for_the_machine_says_how_many_lines_it_missed()
         asked[..2],
         [None, None],
         "followed again from the first line still kept, not from now"
+    );
+    assert!(
+        between_asks("m-slow") < Duration::from_millis(150),
+        "followed again at once, not after the wait for a broken connection: {:?}",
+        between_asks("m-slow")
     );
 }
 

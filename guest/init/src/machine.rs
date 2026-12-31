@@ -1872,25 +1872,32 @@ impl Machine {
     }
 
     fn logs(&self, request: &LogsRequest) -> BoxStream<Line> {
-        let (lines, mut following) = self.log.read(request.tail);
+        // What is kept, from the first line the tail asks for, and then with
+        // follow each line as it is written: all of it taken in batches at the
+        // caller's own pace, nothing copied whole, and the channel to the
+        // caller a few lines deep, so a slow caller holds a batch and those
+        // few lines of the machine's memory. One that falls further behind
+        // than the log keeps is told how many lines it missed, never handed a
+        // log with a gap it does not know of (public 3176).
+        let (mut following, now) = self.log.from(request.tail);
         let follow = request.follow.unwrap_or(false);
-        let (send, receive) = tokio::sync::mpsc::channel(256);
+        let (send, receive) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
-            for line in lines {
-                if send.send(Ok(line)).await.is_err() {
+            loop {
+                if !follow && following.at() >= now {
                     return;
                 }
-            }
-            if !follow {
-                return;
-            }
-            // Each line as it is written, at the caller's own pace from those
-            // the log keeps; one that falls further behind than the log keeps
-            // is told how many lines it missed, never handed a log with a
-            // gap it does not know of (public 3176).
-            loop {
                 match following.next().await {
-                    crate::log::Followed::Lines(lines) => {
+                    crate::log::Followed::Lines(mut lines) => {
+                        // A plain tail ends with what was kept as it began.
+                        if !follow {
+                            let past = following.at().saturating_sub(now);
+                            lines.truncate(
+                                lines
+                                    .len()
+                                    .saturating_sub(usize::try_from(past).unwrap_or(usize::MAX)),
+                            );
+                        }
                         for line in lines {
                             if send.send(Ok(line)).await.is_err() {
                                 return;
