@@ -226,10 +226,12 @@ fn a_start_whose_thread_cannot_be_made_ends_the_threads_it_had_made() {
     assert_eq!(gate.wanted(), Wanted::Stop);
 }
 
-/// A machine whose processor, as it runs, holds a hypervisor its machine
-/// runs itself (SVM on and its global interrupt flag clear, as between its
-/// CLGI and its STGI) is seen to by the processor's own thread at an exit it
-/// handles, and kept so; one whose processor holds none (SVM off) is not.
+/// A machine whose processor, as it runs, runs a hypervisor of the
+/// machine's own is seen to by the processor's own thread at an exit it
+/// handles, and kept so: SVM on with nothing nested (an SVM hypervisor
+/// between its guest's runs, as kvm_amd is once loaded), and SVM on with its
+/// global interrupt flag clear (between its CLGI and its STGI); one whose
+/// processor runs none (SVM off) is not.
 #[test]
 #[ignore = "needs /dev/kvm"]
 fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
@@ -247,7 +249,7 @@ fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
         println!("virtax-try: this host's KVM gives no SVM: nothing to try here");
         return;
     }
-    let seen = |gif_clear: bool| {
+    let seen = |svm: bool, gif_clear: bool| {
         let vm = kvm.create_vm().expect("a VM");
         // SAFETY: an anonymous private mapping of SIZE bytes, unmapped below.
         let memory = unsafe {
@@ -280,7 +282,7 @@ fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
         let mut sregs = vcpu.get_sregs().expect("its special registers");
         sregs.cs.base = 0;
         sregs.cs.selector = 0;
-        if gif_clear {
+        if svm {
             sregs.efer |= EFER_SVME;
         }
         vcpu.set_sregs(&sregs).expect("set");
@@ -319,6 +321,16 @@ fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
         unsafe { libc::munmap(memory, SIZE) };
         seen
     };
-    assert!(!seen(false), "a processor holding none is not seen to");
-    assert!(seen(true), "its thread sees it at an exit, at once");
+    assert!(
+        !seen(false, false),
+        "a processor running none is not seen to"
+    );
+    assert!(
+        seen(true, false),
+        "SVM on, nothing nested: its thread sees it at an exit, at once"
+    );
+    assert!(
+        seen(true, true),
+        "SVM on, its global interrupt flag clear: seen as well"
+    );
 }

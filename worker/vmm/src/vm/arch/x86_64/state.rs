@@ -483,12 +483,14 @@ fn set_nested_state(vcpu: &VcpuFd, saved: &saved::Processor, host: &Host) -> any
     }
     let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
     let room = buffer.as_mut_bytes();
-    anyhow::ensure!(
-        saved.nested.len() <= room.len(),
-        "the saved nested state has {} bytes where this vmm keeps {}",
-        saved.nested.len(),
-        room.len()
-    );
+    if saved.nested.len() > room.len() {
+        return Err(crate::vm::NotTaken(format!(
+            "what its processors hold of the hypervisor it runs itself ({} bytes, where this vmm keeps {})",
+            saved.nested.len(),
+            room.len()
+        ))
+        .into());
+    }
     room[..saved.nested.len()].copy_from_slice(&saved.nested);
     vcpu.set_nested_state(&buffer).map_err(|error| {
         anyhow::Error::from(crate::vm::NotTaken(format!(
@@ -1409,6 +1411,43 @@ mod tests {
         .expect("one MSR");
         zero.get_msrs(&mut read).expect("read");
         assert_eq!(read.as_slice()[0].data, 0x7000, "its host save area");
+    }
+
+    /// On KVM: a saved nested state larger than this vmm keeps, its header
+    /// of this host's kind and its length, is refused as a register the host
+    /// does not take (NotTaken), in words, as every refusal of a state is,
+    /// and not as a fault.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn on_kvm_a_nested_state_larger_than_this_vmm_keeps_is_not_taken() {
+        let kvm = Kvm::new().expect("KVM");
+        let host = Host::new(&kvm).expect("the host");
+        let Some(format) = host_format(&host.cpuid).filter(|_| host.nested) else {
+            println!("virtax-try: this host's KVM gives neither VMX nor SVM: nothing to try here");
+            return;
+        };
+        let vm = kvm.create_vm().expect("a VM");
+        super::super::create(&vm, crate::fitting::InterruptController::GicV3, 1)
+            .expect("its interrupt controllers");
+        let vcpu = vm.create_vcpu(0).expect("processor 0");
+        let room = kvm_ioctls::KvmNestedStateBuffer::empty().as_bytes().len();
+        let mut nested = vec![0u8; room + 4096];
+        nested[2..4].copy_from_slice(&format.to_le_bytes());
+        let size = u32::try_from(nested.len()).expect("small");
+        nested[4..8].copy_from_slice(&size.to_le_bytes());
+        let saved = saved::Processor {
+            nested,
+            ..Default::default()
+        };
+        let refused = set_nested_state(&vcpu, &saved, &host).expect_err("refused");
+        assert!(
+            refused.downcast_ref::<crate::vm::NotTaken>().is_some(),
+            "refused as not taken: {refused:#}"
+        );
+        assert!(
+            format!("{refused:#}").contains("where this vmm keeps"),
+            "{refused:#}"
+        );
     }
 
     /// A processor saved with SVM on ran a hypervisor of its machine's own,

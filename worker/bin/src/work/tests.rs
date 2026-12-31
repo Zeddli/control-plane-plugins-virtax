@@ -9394,3 +9394,39 @@ fn what_a_machine_moved_without_its_hypervisor_was_said_of_is_said_here_once_it_
     assert!(lock(&arrived).is_empty(), "said once");
     crate::waiting::over(&id, crate::waiting::Source::InSmm);
 }
+
+/// A run of refused saves lets a move take the machine without its
+/// hypervisor once the patience has passed since its first, while refusals
+/// keep coming within IN_SMM_FRESH; one refusal and then none for longer is
+/// over, and the next refusal begins a new run, with the patience anew.
+#[test]
+fn a_run_of_refusals_in_smm_counts_within_a_minute_and_is_over_past_it() {
+    use super::{IN_SMM_FRESH, IN_SMM_PATIENCE, SmmRefusals};
+    let start = Instant::now();
+    let mut run = SmmRefusals::default();
+    assert!(!run.lets_go(start), "no refusal, nothing let go");
+    assert_eq!(run.refused(start), start);
+    assert!(
+        !run.lets_go(start + IN_SMM_PATIENCE / 2),
+        "within the patience"
+    );
+    assert!(run.lets_go(start + IN_SMM_PATIENCE), "past it");
+    let later = start + IN_SMM_FRESH / 2;
+    assert_eq!(
+        run.refused(later),
+        start,
+        "a refusal within the minute goes on the run"
+    );
+    assert!(
+        run.lets_go(later + IN_SMM_FRESH / 2),
+        "the run stands from its last"
+    );
+    let days = later + IN_SMM_FRESH + Duration::from_secs(1);
+    assert!(run.aged(days), "none for longer than the minute: over");
+    assert!(
+        !run.lets_go(days),
+        "a hold days later is no ask past the patience"
+    );
+    assert_eq!(run.refused(days), days, "it begins a new run");
+    assert!(!run.lets_go(days + IN_SMM_PATIENCE / 2));
+}

@@ -827,12 +827,14 @@ struct Running {
     /// opened). Forgotten with the run: at the machine's next start, and at
     /// this worker's own.
     never_runs_on: BTreeMap<NodeName, String>,
-    /// When a save of the machine was first refused in this run because its
+    /// The saves of the machine refused in this vmm's run because its
     /// processors were in system management mode with a hypervisor of its
-    /// own on (HeldInSmm): a move asked [`IN_SMM_PATIENCE`] after it saves it
-    /// without that hypervisor, saying so, so that nothing the machine does
-    /// inside keeps it on this worker. Forgotten once a save goes through.
-    in_smm_since: Option<Instant>,
+    /// own on (HeldInSmm): a move asked [`IN_SMM_PATIENCE`] after the first
+    /// of a run of them saves it without that hypervisor, saying so, so that
+    /// nothing the machine does inside keeps it on this worker. Forgotten
+    /// once a save goes through whole, and a run of them that saw none for
+    /// [`IN_SMM_FRESH`] is over. A restart of the machine's own keeps it.
+    in_smm: SmmRefusals,
     /// Whether the vmm may hold a run of the machine that the cluster no
     /// longer has: found at this worker's start, or resumed here since it
     /// was made. A start or a wake whose resume has not gone through holds
@@ -947,11 +949,17 @@ impl Running {
     /// hypervisor of its own on, [`IN_SMM_PATIENCE`] ago or more, one that
     /// takes it without that hypervisor, said on the machine first; any
     /// other is refused again in that case.
-    fn save_asked(&self, id: &MachineId, for_a_move: bool) -> (vmm::SaveRequest, Option<String>) {
-        let without_hypervisor = for_a_move
-            && self
-                .in_smm_since
-                .is_some_and(|since| since.elapsed() >= IN_SMM_PATIENCE);
+    fn save_asked(
+        &mut self,
+        id: &MachineId,
+        for_a_move: bool,
+    ) -> (vmm::SaveRequest, Option<String>) {
+        let now = Instant::now();
+        if self.in_smm.aged(now) {
+            self.in_smm = SmmRefusals::default();
+            waiting::over(id, waiting::Source::InSmm);
+        }
+        let without_hypervisor = for_a_move && self.in_smm.lets_go(now);
         let said = without_hypervisor.then(|| {
             let why = format!(
                 "its processors stayed in system management mode with a hypervisor of its own on for {} s or more: it was moved without that hypervisor, which KVM cannot be given back whole, and the machine's own handler finds it off",
@@ -970,7 +978,7 @@ impl Running {
     /// machine, with what a move asked again does.
     fn save_refused(&mut self, id: &MachineId, status: tonic::Status) -> anyhow::Error {
         if held_in_smm(&status) {
-            let since = *self.in_smm_since.get_or_insert_with(Instant::now);
+            let since = self.in_smm.refused(Instant::now());
             let why = format!(
                 "{}; a move asked {} s or more after the first refusal takes it without that hypervisor",
                 status.message(),
@@ -986,7 +994,7 @@ impl Running {
     /// said of a move without its hypervisor: the machine's state was taken
     /// whole.
     fn saved_whole(&mut self, id: &MachineId) {
-        self.in_smm_since = None;
+        self.in_smm = SmmRefusals::default();
         // Nothing is reported where nothing was said.
         waiting::over(id, waiting::Source::InSmm);
     }
@@ -2722,7 +2730,7 @@ fn found_running(
         told_begin: Arc::default(),
         replaced: Arc::default(),
         never_runs_on: BTreeMap::new(),
-        in_smm_since: None,
+        in_smm: SmmRefusals::default(),
     }
 }
 
@@ -4279,6 +4287,45 @@ fn says_how_it_arrived(
         waiting::says(id, waiting::Source::InSmm, said);
     }
 }
+
+/// A run of saves of a machine refused for its processors in system
+/// management mode with a hypervisor of its own on: the first and the last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SmmRefusals(Option<(Instant, Instant)>);
+
+impl SmmRefusals {
+    /// Counts a refusal at `now`: one of the run, or the first of a new one
+    /// where none came for [`IN_SMM_FRESH`]. Answers the run's first.
+    fn refused(&mut self, now: Instant) -> Instant {
+        let first = match self.0 {
+            Some((first, last)) if now.saturating_duration_since(last) <= IN_SMM_FRESH => first,
+            _ => now,
+        };
+        self.0 = Some((first, now));
+        first
+    }
+
+    /// Whether a run of refusals is over at `now`: none came for
+    /// [`IN_SMM_FRESH`], so that a hold days after one refusal is a new
+    /// first ask, not one past the patience.
+    fn aged(&self, now: Instant) -> bool {
+        self.0
+            .is_some_and(|(_, last)| now.saturating_duration_since(last) > IN_SMM_FRESH)
+    }
+
+    /// Whether a save at `now` takes the machine without its hypervisor: the
+    /// run began [`IN_SMM_PATIENCE`] ago or more and is not over.
+    fn lets_go(&self, now: Instant) -> bool {
+        !self.aged(now)
+            && self
+                .0
+                .is_some_and(|(first, _)| now.saturating_duration_since(first) >= IN_SMM_PATIENCE)
+    }
+}
+
+/// How long a run of refused saves stands without another: a machine asked
+/// to move, refused, then not again for longer, meets the patience anew.
+pub(super) const IN_SMM_FRESH: Duration = Duration::from_secs(60);
 
 /// How long after a save of a machine was first refused for its processors
 /// in system management mode with a hypervisor of its own on a move saves it
@@ -9873,8 +9920,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     running.given = Given::default();
                     running.altered = alter::Altered::default();
                     running.never_runs_on.clear();
-                    // in_smm_since is kept: a machine that restarts itself
-                    // between the asks of a move has the patience run on.
+                    // in_smm is kept: a machine that restarts itself between
+                    // the asks of a move has the patience run on.
                 }
             }
             Ok(_) => {
@@ -12495,6 +12542,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         wanted: &Machine,
         state: &Saved,
     ) -> anyhow::Result<Running> {
+        // A new vmm: no refusal of an earlier one stands, nor its words.
+        waiting::over(id, waiting::Source::InSmm);
         let socket = lock(&self.expecting)
             .get_mut(id)
             .and_then(|expected| expected.vmm.take())
@@ -12553,7 +12602,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             told_begin: Arc::default(),
             replaced: Arc::default(),
             never_runs_on: BTreeMap::new(),
-            in_smm_since: None,
+            in_smm: SmmRefusals::default(),
         })
     }
 
@@ -12564,6 +12613,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         state: Option<&Saved>,
         point: Option<&PointId>,
     ) -> anyhow::Result<Running> {
+        // A new vmm: no refusal of an earlier one stands, nor its words.
+        waiting::over(id, waiting::Source::InSmm);
         let carried_on = state.is_some();
         let held_for_it = lock(&self.expecting)
             .get_mut(id)
@@ -12694,7 +12745,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 told_begin: Arc::default(),
                 replaced: Arc::default(),
                 never_runs_on: BTreeMap::new(),
-                in_smm_since: None,
+                in_smm: SmmRefusals::default(),
             }),
             // A refusal for holding a machine already is that machine's
             // vmm: a start that failed ends no vmm but the one made for it.
