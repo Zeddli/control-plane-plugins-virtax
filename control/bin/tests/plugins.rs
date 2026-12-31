@@ -312,27 +312,15 @@ async fn changes_as(cluster: &Cluster, proof: &Proof) -> Vec<(&'static str, Resu
     let disable = plugin::DisableRequest { plugin: named() };
     let remove = plugin::RemoveRequest { plugin: named() };
     vec![
-        (
-            "install",
-            ask!(through(0), install, install).await.map(drop),
-        ),
-        (
-            "configure",
-            ask!(through(1), configure, configure).await.map(drop),
-        ),
-        (
-            "upgrade",
-            ask!(through(2), upgrade, upgrade).await.map(drop),
-        ),
-        ("update", ask!(through(0), update, update).await.map(drop)),
-        ("shadow", ask!(through(1), shadow, shadow).await.map(drop)),
-        ("enable", ask!(through(2), enable, enable).await.map(drop)),
-        ("command", ask!(through(0), call, forget).await.map(drop)),
-        (
-            "disable",
-            ask!(through(1), disable, disable).await.map(drop),
-        ),
-        ("remove", ask!(through(2), remove, remove).await.map(drop)),
+        ("install", make!(through(0), install, install).await),
+        ("configure", make!(through(1), configure, configure).await),
+        ("upgrade", make!(through(2), upgrade, upgrade).await),
+        ("update", make!(through(0), update, update).await),
+        ("shadow", make!(through(1), shadow, shadow).await),
+        ("enable", make!(through(2), enable, enable).await),
+        ("command", make!(through(0), call, forget).await),
+        ("disable", make!(through(1), disable, disable).await),
+        ("remove", make!(through(2), remove, remove).await),
     ]
 }
 
@@ -450,7 +438,7 @@ async fn whom_the_configuration_names_alone_changes_plugins() {
         module: METER.to_vec(),
         ..Default::default()
     };
-    ask!(cluster.plugins_as(0, &session), install, install)
+    make!(cluster.plugins_as(0, &session), install, install)
         .await
         .expect("it is one of those named");
     may_only_ask(&cluster, &cluster.proof).await;

@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,9 +142,7 @@ where
         let asked = ask();
         async move {
             match asked.await {
-                Err(status) if status.code() == Code::Unavailable => None,
-                // No node said this: the connection to it broke.
-                Err(status) if std::error::Error::source(&status).is_some() => None,
+                Err(status) if says_nothing(&status) => None,
                 answered => Some(answered.map(Response::into_inner)),
             }
         }
@@ -151,11 +150,58 @@ where
     .await
 }
 
+/// Whether nobody leads, or nobody can say what came of it, or no node said
+/// this and the connection to it broke.
+fn says_nothing(status: &Status) -> bool {
+    status.code() == Code::Unavailable || std::error::Error::source(status).is_some()
+}
+
+/// What `ask` is answered in the end, which asks for a change of a plugin.
+/// When nobody could say what came of it and it was made all the same, asking
+/// again finds the name taken, or the plugin gone: then it is made, too.
+pub async fn made<T, F>(mut ask: impl FnMut() -> F) -> Result<(), Status>
+where
+    F: Future<Output = Result<Response<T>, Status>>,
+{
+    let unsaid = &AtomicBool::new(false);
+    let answered = answered(|| {
+        let asked = ask();
+        async move {
+            let answered = asked.await;
+            if answered.as_ref().is_err_and(says_nothing) {
+                unsaid.store(true, Ordering::Relaxed);
+            }
+            answered
+        }
+    })
+    .await;
+    match answered {
+        Err(status) if unsaid.load(Ordering::Relaxed) && is_made(&status) => Ok(()),
+        answered => answered.map(drop),
+    }
+}
+
+/// Whether a change of a plugin is refused as one is that was made already.
+fn is_made(status: &Status) -> bool {
+    status.code() == Code::NotFound || status.message().contains("another plugin is called")
+}
+
 /// What a client is answered in the end to one call.
 macro_rules! ask {
     ($client:expr, $call:ident, $request:expr) => {{
         let (client, request) = ($client, $request);
         $crate::nodes::answered(move || {
+            let (mut client, request) = (client.clone(), request.clone());
+            async move { client.$call(request).await }
+        })
+    }};
+}
+
+/// Whether one change of a plugin is made in the end, however often it takes.
+macro_rules! make {
+    ($client:expr, $call:ident, $request:expr) => {{
+        let (client, request) = ($client, $request);
+        $crate::nodes::made(move || {
             let (mut client, request) = (client.clone(), request.clone());
             async move { client.$call(request).await }
         })
@@ -323,7 +369,7 @@ impl Cluster {
             config: settings,
             ..Default::default()
         };
-        ask!(self.plugins(through), install, request)
+        make!(self.plugins(through), install, request)
             .await
             .expect("the plugin is installed");
     }
