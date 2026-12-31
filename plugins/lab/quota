@@ -2,7 +2,8 @@
 """quota: a hundred creates at once through three control nodes, for a team
 that may have ten machines. First each caller is a script that counts the
 team's machines and creates one when there are fewer than ten, as one would
-without a plugin. Then the plugin `quota` has the limit.
+without a plugin. Then the plugin `quota` has the limit. And then six creates
+for a team that nobody gave one, while there is a limit for all such teams.
 
 usage: LAB=... plugins/lab/quota
 """
@@ -12,12 +13,14 @@ import itertools
 from lab import CONTROLS, IDLE, SMALL, Refused, at_once, clear, disks, ends, install, machines, plugins, say, table, vx
 
 LIMIT, CREATES = 10, 100
+BY_DEFAULT, MORE = 2, 6
 BLUE = ("--label", "team=blue")
+MADE_UP = ("--label", "team=made-up")
 
 
-def create(asked):
+def create(asked, team=BLUE):
     disk, at = asked
-    return vx("machine", "create", disk, *BLUE, *SMALL, *IDLE, at=at)
+    return vx("machine", "create", disk, *team, *SMALL, *IDLE, at=at)
 
 
 def count_then_create(asked):
@@ -71,10 +74,23 @@ if by_quota:
 if otherwise:
     say(f"  {len(otherwise)} creates failed otherwise, such as: {otherwise[0]}")
 same = all(ids == there[CONTROLS[0]] for ids in there.values())
+
+say("", f"A team that nobody gave a limit, with default.machines={BY_DEFAULT}, asks for {MORE} at once:")
+vx("plugin", "set", "quota", f"default.machines={BY_DEFAULT}")
+asked = list(zip(disks(MORE), itertools.cycle(CONTROLS)))
+answers = at_once(asked, lambda one: create(one, MADE_UP))
+by_default = [answer for answer in answers if isinstance(answer, Refused) and "by default" in str(answer)]
+known = {at: len(machines(*MADE_UP, at=at)) for at in CONTROLS}
+say(f"  {known[CONTROLS[0]]} are made, and {len(by_default)} refused", *(f"  {why}" for why in by_default[:1]))
+for (disk, _), answer in zip(asked, answers):
+    if isinstance(answer, Refused):
+        vx("disk", "remove", disk)
 ends(
     "quota",
-    len(there[CONTROLS[0]]) == LIMIT and same and by_quota,
+    len(there[CONTROLS[0]]) == LIMIT and same and by_quota
+    and set(known.values()) == {BY_DEFAULT} and len(by_default) == MORE - BY_DEFAULT,
     f"with the plugin {len(there[CONTROLS[0]])} machines, the same on every control node, and {len(by_quota)} "
-    f"creates refused; of the scripts that count first {raced + full} went ahead, and made {raced} machines{until_full}",
+    f"creates refused; of the scripts that count first {raced + full} went ahead, and made {raced} machines{until_full}; "
+    f"a team without a limit of its own got the {BY_DEFAULT} that are the default",
     page,
 )

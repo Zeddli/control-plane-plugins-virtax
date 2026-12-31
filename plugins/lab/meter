@@ -2,7 +2,8 @@
 """meter: three teams start and stop machines for a minute, and the control
 node that leads is killed twice meanwhile. What the plugin `meter` then says
 each team used is asked of every control node, and counted a second time from
-the log of each by a program that knows nothing of the plugin's.
+the log of each by a program that knows nothing of the plugin's. At last it is
+given prices, and says what that comes to.
 
 usage: LAB=... plugins/lab/meter
 """
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 
 from lab import (CONTROLS, IDLE, LAB, Refused, booted, clear, disks, ends, install, leader, machines, plugins, point_of, say,
                  ssh, table, until, vx)
@@ -26,6 +28,9 @@ TEAMS = {
     "green": ("--cpus", 2, "--memory", "256M"),
     "red": ("--cpus", 1, "--memory", "384M"),
 }
+# What a GiB of memory and a processor cost for an hour, in no currency in
+# particular: enough that a minute comes to something.
+GIB_HOUR, CPU_HOUR = 5, 40
 # What a team does: most machines go on from a point and are up at once.
 FRESH, AGAIN, STOP = DID = ("a start from a point", "one that boots", "a stop")
 
@@ -110,6 +115,13 @@ def counted(at):
     return sums, int(changes[0]) if changes else 0
 
 
+def cost(memory, cpus):
+    """What that much comes to, to the nearest of its fourth decimal."""
+    whole = (Fraction(memory * GIB_HOUR, 1024) + cpus * CPU_HOUR) / (60 * 60 * 1000)
+    parts = int(whole * 10_000 + Fraction(1, 2))
+    return f"{parts // 10_000}.{parts % 10_000:04}"
+
+
 clear()
 if "meter" not in plugins():
     install("meter")
@@ -143,6 +155,9 @@ say(f"  {did} starts and stops in all; half take: {halves}", "")
 first = used(CONTROLS[0])
 until("every control node has the last change", lambda: all(used(at) == first for at in CONTROLS))
 from_log = {at: counted(at) for at in CONTROLS}
+vx("plugin", "set", "meter", f"price.gib_hour={GIB_HOUR}", f"price.cpu_hour={CPU_HOUR}")
+costs = {row["team"]: row["cost"] for row in vx("plugin", "call", "meter", "usage")["rows"]}
+vx("plugin", "set", "meter", "--unset", "price.gib_hour", "--unset", "price.cpu_hour")
 page = table(
     ["MiB and processors, times ms", *TEAMS],
     *([f"meter on {at}", *(" ".join(f"{n:,}" for n in used(at)[team]) for team in TEAMS)] for at in CONTROLS),
@@ -150,10 +165,13 @@ page = table(
         [f"the log of {at}, {changes:,} changes", *(" ".join(f"{n:,}" for n in sums.get(team, ())) for team in TEAMS)]
         for at, (sums, changes) in from_log.items()
     ),
+    [f"what it costs, at {GIB_HOUR} a GiB hour and {CPU_HOUR} a CPU hour", *(costs.get(team, "") for team in TEAMS)],
 )
 ends(
     "meter",
-    all(sums == first for sums, _ in from_log.values()) and set(first) == set(TEAMS),
+    all(sums == first for sums, _ in from_log.values())
+    and set(first) == set(TEAMS)
+    and costs == {team: cost(*amount) for team, amount in first.items()},
     f"after {did} starts and stops and {len(KILLED_AFTER)} killed leaders every control node has the same sums, "
     "and they are those counted from each node's log",
     page,
