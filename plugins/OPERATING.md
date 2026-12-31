@@ -18,7 +18,7 @@ In the examples `blue` stands for one of your teams. The plugins know no team by
 
 A release here is virtax's own release of the same number, such as 0.1.29, with five programs built from this repository in place of virtax's: `virtax-control`, `virtax-worker`, `virtax-ingress`, `vx` and `virtax-install`. The guest's kernel, the module for the workers' kernel and everything else are virtax's own files, byte for byte.
 
-**It is a changed copy. virtax's authors neither made nor checked it, and nobody but its author has reviewed it.** What is tested, and how, is in [the page about plugins](README.md#what-shows-that-it-holds).
+**It is a changed copy. virtax's authors neither made nor checked it, and nobody but its author has reviewed it.** What is tested, and how, is in [the page about plugins](README.md#what-shows-that-it-holds). Whatever is not about plugins is as in virtax's own release, its license and the hourly usage report to its makers too (`usage_reports` in `cluster.toml`).
 
 It needs what virtax needs of servers. To update a cluster while its machines run on, there have to be three control nodes, and room on the other workers for the machines of one. It is built for x86-64 and arm64. Whole clusters were only tried on x86-64: for arm64 there are the tests, which show that such a node comes to the same state.
 
@@ -100,7 +100,7 @@ A plugin itself can be turned off or removed at any time.
 
 2. **After some days look at what it would have done.** `vx plugin get quota` says how often it would have refused, and why the last time. `vx plugin call quota usage` shows what each team has: a team without a limit, and machines without a team, are easier to find now than when somebody is refused.
 3. **Turn it on:** `vx plugin enable quota`. It says no to what comes from now on. It stops and removes nothing that is there.
-4. **Keep its settings where you keep the cluster's.** A script of your `vx plugin install` and `vx plugin set` lines in version control is enough. `vx plugin get quota --json` prints what is set.
+4. **Keep its settings where you keep the cluster's.** A script of your `vx plugin install` and `vx plugin set` lines in version control is enough. `vx plugin get quota --json` prints what is set. Everyone who may use the cluster can read that, so nothing secret belongs in it.
 
 `vx plugin upgrade quota --file quota.wasm` puts another version in its place, with its settings and what it has written down. If the new one cannot go by those settings it is refused, and the old one stays.
 

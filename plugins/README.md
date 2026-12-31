@@ -176,7 +176,7 @@ try {
 console.table(await client.plugin.call("quota", "usage"));
 ```
 
-[`examples/plugins.ts`](../sdk/typescript/examples/plugins.ts) has all of it. The packages on npm and crates.io are virtax's own, and know no plugins.
+[`examples/plugins.ts`](../sdk/typescript/examples/plugins.ts) has all of it. The packages on npm, PyPI and crates.io are virtax's own, and cannot install or ask plugins. Programs that use them work with such a cluster all the same: what a plugin refuses reaches them as `forbidden`, with the plugin's sentence.
 
 ## Time
 
