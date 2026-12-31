@@ -355,13 +355,15 @@ class AsyncWire:
         """A call sent a stream that answers one, sent FIRST and given once the API has answered it: its refusal is
         this call's failure. A leader's change is not waited out: what was sent may have been carried out. It must
         begin, the API's answer to it started, within the bound from its first message, or it fails as its connection
-        lost; once begun it has no bound. With WITHIN, it fails TimedOut when not begun within that many seconds."""
+        lost; once begun it has no bound. A call of a guest service's own operation (`waits`) has none at all: it
+        answers when the service is done. With WITHIN, it fails TimedOut when not begun within that many seconds."""
         await self._open()
         channel = await self._ready(_Waiting())
         call = channel.duplex(method.path, method.serialize, method.deserialize, self._metadata)
         await call.send(first)
         try:
-            started = await call.started(ANSWERED_WITHIN if within is None else within)
+            begin = None if method.waits else ANSWERED_WITHIN
+            started = await call.started(begin if within is None else within)
         except io.RpcError as error:
             raise self.failed(error) from None
         if not started:

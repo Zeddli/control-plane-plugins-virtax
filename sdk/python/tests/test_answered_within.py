@@ -323,3 +323,43 @@ def test_a_stream_due_at_once_is_watched_by_one_thread_however_many_pieces(monke
         with client.fs.read("mch_1", "/f") as read:
             assert len(list(read)) == 50
     assert len(started) == 1, started
+
+
+CALL = "virtax.control.inside.Inside/Call"
+
+
+def answered_late(after: float) -> Callable[[Iterator[bytes], grpc.ServicerContext], Iterator[Message]]:
+    """A guest service's operation of one answer that sends its headers with its answer, long after the bound."""
+
+    def answer(requests: Iterator[bytes], context: grpc.ServicerContext) -> Iterator[Message]:
+        next(requests)
+        time.sleep(after)
+        yield inside_pb2.Chunk(bytes=b"done")
+
+    return answer
+
+
+def test_a_guest_call_waits_by_design_however_long_its_operation_takes() -> None:
+    async def run() -> None:
+        with serving() as (fake, at):
+            fake.both_ways(CALL, answered_late(BOUND * 4))
+            async with virtax.AsyncClient(at) as client:
+                started = time.monotonic()
+                call = await asyncio.wait_for(client.inside.call("mch_1", "backup", "/backup.Backup/Run"), 10)
+                async with call:
+                    first = await asyncio.wait_for(call.__anext__(), 10)
+                assert first.bytes == b"done"
+                assert time.monotonic() - started >= BOUND * 4, "it answered when the service was done"
+
+    asyncio.run(run())
+
+
+def test_the_blocking_guest_call_waits_too() -> None:
+    with serving() as (fake, at), virtax.Client(at) as client:
+        fake.both_ways(CALL, answered_late(BOUND * 4))
+
+        def call() -> bytes:
+            with client.inside.call("mch_1", "backup", "/backup.Backup/Run") as answering:
+                return next(iter(answering)).bytes
+
+        assert within(10, call) == b"done"
