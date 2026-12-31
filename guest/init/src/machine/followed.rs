@@ -112,3 +112,45 @@ async fn a_plain_tail_gives_what_is_kept_and_ends() {
         assert_eq!(came, wanted, "tail {tail:?}");
     }
 }
+
+/// A plain read, with no follow, that falls further behind than the log
+/// keeps ends there, told how many lines were let go before it reached them
+/// and that the log is not shown past them: words of its own, not a
+/// follow's.
+#[tokio::test]
+async fn a_plain_read_told_data_lost_hears_that_the_log_is_not_shown_past_them() {
+    let machine = Machine::resume(Handoff::default());
+    for number in 0..crate::log::KEPT {
+        machine.log.write(
+            virtax_init_proto::init::Stream::Output,
+            number.to_string().as_bytes(),
+        );
+    }
+    let mut lines = machine.logs(&LogsRequest {
+        follow: Some(false),
+        tail: None,
+    });
+    for number in 0..crate::log::KEPT {
+        machine.log.write(
+            virtax_init_proto::init::Stream::Output,
+            number.to_string().as_bytes(),
+        );
+    }
+    let failed = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), lines.next())
+            .await
+            .expect("the read goes on")
+        {
+            Some(Ok(_)) => {}
+            Some(Err(status)) => break status,
+            None => panic!("the read ended as if whole"),
+        }
+    };
+    assert_eq!(failed.code(), tonic::Code::DataLoss, "{failed}");
+    assert!(
+        failed
+            .message()
+            .ends_with(" lines were written and no longer kept before this read reached them; the log is not shown past them"),
+        "{failed}"
+    );
+}

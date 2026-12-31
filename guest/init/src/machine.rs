@@ -1905,11 +1905,15 @@ impl Machine {
                         }
                     }
                     crate::log::Followed::LeftOut(left_out) => {
-                        let _ = send
-                            .send(Err(Status::data_loss(format!(
+                        let said = match follow {
+                            true => format!(
                                 "{left_out} lines were written and no longer kept before this follow read them"
-                            ))))
-                            .await;
+                            ),
+                            false => format!(
+                                "{left_out} lines were written and no longer kept before this read reached them; the log is not shown past them"
+                            ),
+                        };
+                        let _ = send.send(Err(Status::data_loss(said))).await;
                         return;
                     }
                     crate::log::Followed::Closed => return,
