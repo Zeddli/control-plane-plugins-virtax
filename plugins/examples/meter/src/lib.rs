@@ -32,8 +32,8 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use core::fmt;
 
-use lockstep_plugin::Row;
 use lockstep_plugin::prelude::*;
+use lockstep_plugin::{Row, shortened};
 
 plugin! {
     name: "meter",
@@ -59,24 +59,10 @@ const USED: &str = "used/";
 const COUNTED_BY: &str = "label";
 
 /// What a team is kept under: its name, unless that is longer than the key of
-/// a row has room for. Then it is the beginning of the name, and a number made
-/// of all of it, which tells it from others that begin alike.
+/// a row has room for.
 fn kept_as(team: String) -> String {
-    // Of the 256 bytes the day takes up 16.
-    const MOST: usize = 240;
-    if team.len() <= MOST {
-        return team;
-    }
-    let number = team
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |number, byte| {
-            (number ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    let mut end = MOST - 17;
-    while !team.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}~{number:016x}", &team[..end])
+    // Of its 256 bytes the day takes up 16.
+    shortened(team, 240)
 }
 
 /// The row of what `team` runs.

@@ -32,6 +32,8 @@
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
+use crate::read::text;
+
 /// The version of this layout.
 pub const LAYOUT: u32 = 1;
 /// The length of the head.
@@ -355,8 +357,14 @@ impl<'a> Candidate<'a> {
     /// Its name.
     #[must_use]
     pub fn name(&self) -> &'a str {
-        let name = part(self.bytes, short(self.record, 52), short(self.record, 56));
-        core::str::from_utf8(name).unwrap_or_default()
+        text(self.name_bytes()).unwrap_or_default()
+    }
+
+    /// Its name as the bytes it is. That they are text is not looked at, which
+    /// is a third of what a look at a worker's name costs.
+    #[must_use]
+    pub fn name_bytes(&self) -> &'a [u8] {
+        part(self.bytes, short(self.record, 52), short(self.record, 56))
     }
 }
 

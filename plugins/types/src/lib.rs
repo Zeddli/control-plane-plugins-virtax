@@ -26,5 +26,5 @@ pub use hooks::{
     Action, Admit, Answer, Call, Caller, DiskAltered, Events, Grew, Init, MachineAltered,
     PointAltered, Record, Step, Value, Verdict, WorkerAltered, packed, unpacked,
 };
-pub use read::{Field, Read, label_of};
+pub use read::{Field, Glance, Read};
 pub use view::{Disk, Label, Machine, Network, Phase, Point, WorkerNode, labelled};

@@ -60,7 +60,21 @@ enum Kind<'a> {
     Bytes(&'a [u8]),
 }
 
+/// A number, which mostly has one byte: that of a longer one costs a plugin
+/// several times as much.
+#[inline(always)]
 fn varint(bytes: &mut &[u8]) -> Option<u64> {
+    match bytes.split_first()? {
+        (byte, rest) if *byte < 0x80 => {
+            *bytes = rest;
+            Some(u64::from(*byte))
+        }
+        _ => long_varint(bytes),
+    }
+}
+
+#[inline(never)]
+fn long_varint(bytes: &mut &[u8]) -> Option<u64> {
     let mut value = 0;
     for at in 0..10 {
         let (byte, rest) = bytes.split_first()?;
@@ -81,6 +95,7 @@ trait Holds {
 impl<'a> Field<'a> {
     /// Takes the first field off the message in `bytes`, with its number: none
     /// when they begin with nothing that virtax writes.
+    #[inline(always)]
     pub fn first(bytes: &mut &'a [u8]) -> Option<(u64, Self)> {
         let key = varint(bytes)?;
         let field = match key & 7 {
@@ -226,29 +241,123 @@ reads! {
     Rows { 1 rows, 2 more }
 }
 
-/// The value of the label `key` of the encoded [`Machine`] in `machine`, read
-/// where it lies: nothing is copied, and of the rest no more is looked at than
-/// where it ends.
-#[must_use]
-pub fn label_of<'a>(mut machine: &'a [u8], key: &str) -> Option<&'a str> {
-    while !machine.is_empty() {
-        let (3, label) = Field::first(&mut machine)? else {
-            continue;
+/// A [`Machine`] at a glance: as virtax encoded it, and read where it lies.
+/// Each look goes through it as far as what is looked for and copies nothing,
+/// which costs a small part of what reading the whole machine does.
+#[derive(Debug, Clone, Copy)]
+pub struct Glance<'a>(&'a [u8]);
+
+impl<'a> Glance<'a> {
+    /// At the machine that is encoded in `machine`.
+    #[must_use]
+    pub const fn at(machine: &'a [u8]) -> Self {
+        Self(machine)
+    }
+
+    /// The value of its label `key`.
+    #[must_use]
+    pub fn label(self, key: &str) -> Option<&'a str> {
+        // How the length of the key is written, or the first byte of that.
+        let long = match key.len() {
+            long @ ..0x80 => long,
+            long => long & 0x7f | 0x80,
         };
-        // Its key is written first, and a value only when it has letters.
-        let mut label = label.bytes()?;
-        let (1, named) = Field::first(&mut label)? else {
-            continue;
-        };
-        if named.bytes()? == key.as_bytes() {
-            let value = match label.is_empty() {
-                true => label,
-                false => Field::first(&mut label)?.1.bytes()?,
-            };
-            return core::str::from_utf8(value).ok();
+        let mut rest = self.0;
+        loop {
+            let label = found(&mut rest, 3)?;
+            // Its key is written first, and a value only when it has letters.
+            if label.get(1).is_none_or(|first| usize::from(*first) != long) {
+                continue;
+            }
+            let mut value = label;
+            if found(&mut value, 1)? == key.as_bytes() {
+                let value = match value {
+                    [] => value,
+                    _ => found(&mut value, 2)?,
+                };
+                return text(value);
+            }
         }
     }
-    None
+
+    /// The worker it is on, when it is on one.
+    #[must_use]
+    pub fn on(self) -> Option<&'a str> {
+        self.text(8)
+    }
+
+    /// The worker it is moving to, when it is.
+    #[must_use]
+    pub fn moving_to(self) -> Option<&'a str> {
+        self.text(11)
+    }
+
+    /// The worker it is on or, while it moves, the one it is moving to.
+    #[must_use]
+    pub fn worker(self) -> Option<&'a str> {
+        let mut rest = self.0;
+        let on = found(&mut rest, 8);
+        text(found(&mut rest, 11).or(on)?)
+    }
+
+    /// The text its field of this number holds.
+    fn text(self, wanted: u8) -> Option<&'a str> {
+        let mut rest = self.0;
+        text(found(&mut rest, wanted)?)
+    }
+}
+
+/// The text in `bytes`. Most names are ASCII, and that they are is seen eight
+/// letters at a time: Rust's own check costs a module fifty units of fuel for
+/// each letter of a short one.
+#[inline(never)]
+pub(crate) fn text(bytes: &[u8]) -> Option<&str> {
+    let (eights, rest) = bytes.as_chunks();
+    let eights = eights.iter().map(|eight| u64::from_le_bytes(*eight));
+    let ones = rest.iter().map(|one| u64::from(*one));
+    match eights.chain(ones).fold(0, |all, part| all | part) & 0x8080_8080_8080_8080 {
+        // SAFETY: a byte below 0x80 is a letter by itself, wherever it stands.
+        0 => Some(unsafe { core::str::from_utf8_unchecked(bytes) }),
+        _ => core::str::from_utf8(bytes).ok(),
+    }
+}
+
+/// Goes through the message in `rest` up to the next field of the number
+/// `wanted`, below 16, that holds text or a message, and gives what it holds:
+/// none when there is no such field before the end.
+///
+/// A loop pays at every turn for all that stands in it, so in this one is only
+/// what most fields need.
+fn found<'a>(rest: &mut &'a [u8], wanted: u8) -> Option<&'a [u8]> {
+    let (bytes, wanted) = (*rest, u16::from(wanted << 3 | 2));
+    let mut at = 0;
+    let (from, to) = loop {
+        // A number below 16 has one byte, and so has a length below 128: then
+        // both are looked at as one.
+        let two = u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?);
+        let from = at + 2;
+        let (from, to) = match two & 0x8087 {
+            2 => (from, from + usize::from(two >> 8)),
+            0 => (from, from),
+            _ => long_field(bytes, at)?,
+        };
+        if two & 0xff == wanted {
+            break (from, to);
+        }
+        at = to;
+    };
+    let field = bytes.get(from..to)?;
+    *rest = bytes.get(to..)?;
+    Some(field)
+}
+
+/// Where what the field at `at` holds begins and ends.
+#[inline(never)]
+fn long_field(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let mut rest = bytes.get(at..)?;
+    let (_, field) = Field::first(&mut rest)?;
+    let to = bytes.len() - rest.len();
+    Some((to - field.bytes().map_or(0, <[u8]>::len), to))
 }
 
 #[cfg(test)]
@@ -268,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_found_where_it_lies() {
+    fn a_glance_finds_what_a_machine_has_where_it_lies() {
         let label = |key: &str, value: &str| Label {
             key: String::from(key),
             value: String::from(value),
@@ -277,6 +386,7 @@ mod tests {
             id: String::from("mch_1"),
             name: String::from("team"),
             labels: vec![
+                label(&"\u{10348}".repeat(63), "long"),
                 label("env", "team"),
                 label("none", ""),
                 label("team", "bl\u{fc}e"),
@@ -286,18 +396,54 @@ mod tests {
             cpus: 2,
             memory: 1 << 30,
             on: Some(String::from("worker-1")),
+            moving_to: Some(String::from("worker-2")),
             ..Machine::default()
         };
         let bytes = machine.encode_to_vec();
-        for key in ["env", "none", "team", "team-2", "tea", "", "blue"] {
-            assert_eq!(label_of(&bytes, key), machine.label(key), "{key:?}");
+        let glance = Glance::at(&bytes);
+        let long = "\u{10348}".repeat(63);
+        for key in ["env", "none", "team", "team-2", "tea", "", "blue", &long] {
+            assert_eq!(glance.label(key), machine.label(key), "{key:?}");
         }
-        assert_eq!(label_of(&bytes, "none"), Some(""));
-        assert_eq!(label_of(&[], "team"), None);
-        // Cut short, it has the label whole or not at all.
+        assert_eq!(glance.label(&long), Some("long"));
+        assert_eq!(glance.label("none"), Some(""));
+        assert_eq!(glance.on(), Some("worker-1"));
+        assert_eq!(glance.moving_to(), Some("worker-2"));
+        for machine in [
+            Machine::default(),
+            Machine {
+                moving_to: None,
+                ..machine.clone()
+            },
+            Machine {
+                on: None,
+                ..machine.clone()
+            },
+            machine,
+        ] {
+            // A later version of virtax may tell more of a machine, under
+            // numbers and with lengths of more than one byte.
+            let long = "l".repeat(200);
+            let more = [&[0x80, 1, 0x82, 2, 0x8a, 1, 200, 1], long.as_bytes()].concat();
+            let own = machine.encode_to_vec();
+            for bytes in [[&own[..], &more].concat(), [&more[..], &own].concat()] {
+                let glance = Glance::at(&bytes);
+                assert_eq!(glance.on(), machine.on.as_deref());
+                assert_eq!(glance.moving_to(), machine.moving_to.as_deref());
+                assert_eq!(glance.worker(), machine.worker());
+                assert_eq!(glance.label("team"), machine.label("team"));
+            }
+        }
+        // Cut short, it has each whole or not at all.
         for end in 0..bytes.len() {
-            let value = label_of(&bytes[..end], "team");
-            assert!(value.is_none() || value == Some("bl\u{fc}e"), "{value:?}");
+            let glance = Glance::at(&bytes[..end]);
+            for (found, whole) in [
+                (glance.label("team"), "bl\u{fc}e"),
+                (glance.on(), "worker-1"),
+                (glance.moving_to(), "worker-2"),
+            ] {
+                assert!(found.is_none_or(|found| found == whole), "{found:?}");
+            }
         }
     }
 

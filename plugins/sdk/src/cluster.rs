@@ -1,13 +1,14 @@
 //! What a plugin may ask of the cluster.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 
 use lockstep_types::{
-    Disk, Field, Kind, Label, LabelTotal, Level, Machine, Network, Point, Query, Read, Row, Scan,
-    Total, WorkerNode,
+    Disk, Field, Glance, Kind, Label, LabelTotal, Level, Machine, Network, Point, Query, Read, Row,
+    Scan, Total, WorkerNode,
 };
 
 /// The cluster a hook is asked in. It is asked in the middle of a change, so
@@ -234,6 +235,32 @@ impl Listed {
     }
 }
 
+/// A name that is part of a row's key, which has room for 256 bytes: the name
+/// itself, unless it is longer than `most`. Then it is the beginning of it, and
+/// a number made of all of it, which tells it from others that begin alike.
+///
+/// ```
+/// # use lockstep_plugin::shortened;
+/// assert_eq!(shortened(String::from("blue"), 240), "blue");
+/// assert_eq!(shortened("blue".repeat(9), 30), "blueblueblueb~bc142a844a87fecd");
+/// ```
+#[must_use]
+pub fn shortened(name: String, most: usize) -> String {
+    if name.len() <= most {
+        return name;
+    }
+    let number = name
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |number, byte| {
+            (number ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let mut end = most.saturating_sub(17);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}~{number:016x}", &name[..end])
+}
+
 /// A row was not written: its key is empty or longer than 256 bytes, its
 /// value is longer than 64 KiB, or the plugin has as many rows, or as much in
 /// them, as one may.
@@ -289,6 +316,63 @@ impl<'a, T> Things<'a, T> {
         });
         self
     }
+
+    /// Reads the next page over this one.
+    fn turn(&mut self) {
+        self.more = false;
+        let (kind, query) = (self.kind, &self.query);
+        self.page
+            .again(|bytes| self.cluster.read_page(kind, query, bytes));
+        self.query.most = self.query.most.saturating_mul(4);
+    }
+
+    /// Notes that this page may not be all, and what the next goes on after.
+    fn goes_on_after(&mut self, last: Vec<u8>) {
+        self.query.after = String::from_utf8(last).ok();
+        self.more = self.query.after.is_some();
+    }
+}
+
+impl Things<'_, Machine> {
+    /// All of them as virtax encoded them, for whoever goes through every
+    /// machine of a large cluster and needs little of each: to look at one at
+    /// a glance costs a third of what reading it does. They are in memory all
+    /// at once, most of them with one or two hundred bytes.
+    #[must_use]
+    pub fn encoded(mut self) -> Encoded {
+        let mut pages = Vec::new();
+        while self.more {
+            self.turn();
+            let mut last = None;
+            while let Some((number, field)) = self.page.next() {
+                if number != Listed::ONE {
+                    last = field.bytes().map(<[u8]>::to_vec);
+                }
+            }
+            if let Some(last) = last {
+                self.goes_on_after(last);
+            }
+            pages.push(core::mem::take(&mut self.page.page));
+        }
+        Encoded(pages)
+    }
+}
+
+/// Machines as virtax encoded them, by the pages they came in.
+#[derive(Debug, Clone, Default)]
+pub struct Encoded(Vec<Vec<u8>>);
+
+impl Encoded {
+    /// Each of them, in the order of their ids.
+    pub fn glances(&self) -> impl Iterator<Item = Glance<'_>> {
+        self.0.iter().flat_map(|page| {
+            let mut rest = &page[..];
+            core::iter::from_fn(move || match Field::first(&mut rest)? {
+                (Listed::ONE, machine) => machine.bytes().map(Glance::at),
+                _ => None,
+            })
+        })
+    }
 }
 
 impl<T: Read> Iterator for Things<'_, T> {
@@ -301,18 +385,13 @@ impl<T: Read> Iterator for Things<'_, T> {
                 if number == Listed::ONE {
                     return thing(bytes);
                 }
-                // Where this may not be all, it names what to go on after.
-                self.query.after = String::from_utf8(bytes.to_vec()).ok();
-                self.more = self.query.after.is_some();
+                let last = bytes.to_vec();
+                self.goes_on_after(last);
             }
             if !self.more {
                 return None;
             }
-            self.more = false;
-            let (kind, query) = (self.kind, &self.query);
-            self.page
-                .again(|bytes| self.cluster.read_page(kind, query, bytes));
-            self.query.most = self.query.most.saturating_mul(4);
+            self.turn();
         }
     }
 }
@@ -408,8 +487,6 @@ impl fmt::Display for Size {
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
-
     use super::*;
     use crate::trial::{Trial, running};
 
@@ -431,6 +508,9 @@ mod tests {
             cluster.put("another", "").expect("it fits");
             let machines = cluster.machines().map(|machine| machine.id);
             assert_eq!(machines.collect::<Vec<_>>(), ids);
+            let encoded = cluster.machines().encoded();
+            let own = encoded.glances().map(|machine| machine.label("own"));
+            assert!(own.eq(ids.iter().map(|id| Some(id.as_str()))));
             let red = cluster.machines().labelled("team", "red");
             let odd = ids.iter().skip(1).step_by(2);
             assert_eq!(red.map(|machine| machine.id).collect::<Vec<_>>(), {

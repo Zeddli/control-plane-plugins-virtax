@@ -288,9 +288,20 @@ impl<'a> Trial<'a> {
         self
     }
 
-    /// One more worker the machine fits on.
+    /// The cluster has this worker, too, and the machine fits on it.
     #[must_use]
     pub fn worker(mut self, worker: On<'a>) -> Self {
+        let node = WorkerNode {
+            name: String::from(worker.name),
+            cpus: worker.cpus,
+            memory: worker.memory,
+            given: worker.given,
+            in_use: worker.in_use,
+            machines: worker.machines,
+            takes_machines: true,
+        };
+        let workers = &mut self.cluster.has.get_mut().workers;
+        workers.insert(node.name.clone(), node);
         self.workers.push(worker);
         self
     }

@@ -82,6 +82,12 @@ impl Machine {
     pub fn counts(&self) -> bool {
         matches!(self.wanted(), Phase::Running | Phase::Paused)
     }
+
+    /// The worker it is on or, while it moves, the one it is moving to.
+    #[must_use]
+    pub fn worker(&self) -> Option<&str> {
+        self.moving_to.as_deref().or(self.on.as_deref())
+    }
 }
 
 /// A worker as a plugin sees it.
