@@ -229,7 +229,7 @@ fn a_start_whose_thread_cannot_be_made_ends_the_threads_it_had_made() {
 /// A machine whose processor, as it runs, holds a hypervisor its machine
 /// runs itself (SVM on and its global interrupt flag clear, as between its
 /// CLGI and its STGI) is seen to by the processor's own thread at an exit it
-/// handles, and kept so; one whose processor holds none is not.
+/// handles, and kept so; one whose processor holds none (SVM off) is not.
 #[test]
 #[ignore = "needs /dev/kvm"]
 fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
@@ -280,7 +280,9 @@ fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
         let mut sregs = vcpu.get_sregs().expect("its special registers");
         sregs.cs.base = 0;
         sregs.cs.selector = 0;
-        sregs.efer |= EFER_SVME;
+        if gif_clear {
+            sregs.efer |= EFER_SVME;
+        }
         vcpu.set_sregs(&sregs).expect("set");
         let mut regs = vcpu.get_regs().expect("its registers");
         regs.rip = LOOP;
@@ -291,7 +293,7 @@ fn a_processor_holding_a_hypervisor_as_it_runs_is_seen_by_its_thread() {
             let header = buffer.as_mut_bytes();
             header[..8].fill(0);
             header[2..4].copy_from_slice(&1u16.to_le_bytes());
-            header[4..8].copy_from_slice(&136u32.to_le_bytes());
+            header[4..8].copy_from_slice(&128u32.to_le_bytes());
             vcpu.set_nested_state(&buffer)
                 .expect("its global interrupt flag clear");
         }

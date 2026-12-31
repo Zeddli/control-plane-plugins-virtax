@@ -37,6 +37,11 @@ pub fn holds_a_hypervisor_now(_vcpu: &kvm_ioctls::VcpuFd) -> bool {
     false
 }
 
+/// An arm64 processor never ran one as it was saved.
+pub fn ran_a_hypervisor(_saved: &saved::Processor) -> bool {
+    false
+}
+
 impl Host {
     pub fn new(kvm: &Kvm) -> anyhow::Result<Self> {
         Ok(Self {

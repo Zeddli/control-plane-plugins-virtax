@@ -2223,13 +2223,11 @@ impl Vm {
             let clock = lock(&self.clock);
             (u32::from(clock.index()), clock.setting())
         };
-        // A processor saved with its nested state is seen to hold a
-        // hypervisor, as a look of its thread would have seen it.
-        self.buses.hypervisor.saw(
-            processors
-                .iter()
-                .any(|processor| !processor.nested.is_empty()),
-        );
+        // A processor saved running a hypervisor of the machine's own is
+        // seen to, as a look of its thread would have seen it.
+        self.buses
+            .hypervisor
+            .saw(processors.iter().any(arch::ran_a_hypervisor));
         let hypervisor_seen = self.buses.hypervisor.seen();
         let state = saved::State {
             architecture: arch::ARCHITECTURE.into(),

@@ -90,19 +90,37 @@ impl Host {
     }
 }
 
-/// Whether `vcpu`, out of KVM_RUN on its own thread, holds a hypervisor its
-/// machine runs itself now, as [`holds_a_hypervisor`] says of the nested
-/// state KVM gives: a state larger than kvm-ioctls keeps (E2BIG) holds one.
-/// Read while an access the processor left for is still to be completed at
-/// its next run, which changes nothing of it: KVM gives the state as it
-/// stands (on VMX syncing its vmcs12 from the processor's own VMCS, as every
-/// exit of its guest does).
+/// Whether `vcpu`, out of KVM_RUN on its own thread, runs a hypervisor of
+/// its machine's own now: SVM on (EFER.SVME, which an SVM hypervisor turns on
+/// as it starts, and which is all it holds between its guest's runs), or a
+/// nested state [`holds_a_hypervisor`] says holds one (a state larger than
+/// kvm-ioctls keeps, E2BIG, does). Read while an access the processor left
+/// for is still to be completed at its next run, which changes nothing of
+/// it: KVM gives the state as it stands (on VMX syncing its vmcs12 from the
+/// processor's own VMCS, as every exit of its guest does).
 pub fn holds_a_hypervisor_now(vcpu: &VcpuFd) -> bool {
+    if vcpu
+        .get_sregs()
+        .is_ok_and(|sregs| sregs.efer & EFER_SVME != 0)
+    {
+        return true;
+    }
     let mut buffer = kvm_ioctls::KvmNestedStateBuffer::empty();
     match vcpu.nested_state(&mut buffer) {
         Ok(_) => holds_a_hypervisor(kept(buffer.as_bytes())),
         Err(error) => error.errno() == libc::E2BIG,
     }
+}
+
+/// EFER.SVME: SVM is on.
+const EFER_SVME: u64 = 1 << 12;
+
+/// Whether the processor `saved` ran a hypervisor of its machine's own as it
+/// was saved: SVM on, or a nested state kept.
+pub fn ran_a_hypervisor(saved: &saved::Processor) -> bool {
+    !saved.nested.is_empty()
+        || read::<kvm_bindings::kvm_sregs>(&saved.sregs, "special registers")
+            .is_ok_and(|sregs| sregs.efer & EFER_SVME != 0)
 }
 
 /// The bytes of a kvm_nested_state that its header says are its own.
@@ -480,8 +498,8 @@ fn set_nested_state(vcpu: &VcpuFd, saved: &saved::Processor, host: &Host) -> any
 }
 
 /// The kvm_nested_state header's size: flags (u16), format (u16), size
-/// (u32), then 128 bytes of the format's own.
-const NESTED_HEADER: usize = 8 + 128;
+/// (u32), then 120 bytes of the format's own (a union padded to 120).
+const NESTED_HEADER: usize = 8 + 120;
 const FORMAT_VMX: u16 = 0;
 const FORMAT_SVM: u16 = 1;
 
@@ -1342,7 +1360,6 @@ mod tests {
     #[test]
     #[ignore = "needs /dev/kvm"]
     fn on_kvm_a_processor_with_svm_on_is_restored_with_it() {
-        const EFER_SVME: u64 = 1 << 12;
         const VM_HSAVE_PA: u32 = 0xc001_0117;
         let kvm = Kvm::new().expect("KVM");
         let host = Host::new(&kvm).expect("the host");
@@ -1394,6 +1411,24 @@ mod tests {
         assert_eq!(read.as_slice()[0].data, 0x7000, "its host save area");
     }
 
+    /// A processor saved with SVM on ran a hypervisor of its machine's own,
+    /// though it held nothing nested (an SVM hypervisor between its guest's
+    /// runs); one saved with a nested state did; one with neither did not.
+    #[test]
+    fn a_processor_saved_with_svm_on_or_a_nested_state_ran_a_hypervisor() {
+        let with = |efer: u64, nested: Vec<u8>| saved::Processor {
+            sregs: bytes(&kvm_bindings::kvm_sregs {
+                efer,
+                ..Default::default()
+            }),
+            nested,
+            ..Default::default()
+        };
+        assert!(ran_a_hypervisor(&with(EFER_SVME | 0x500, Vec::new())));
+        assert!(ran_a_hypervisor(&with(0x500, vec![1])));
+        assert!(!ran_a_hypervisor(&with(0x500, Vec::new())));
+    }
+
     /// A saved nested state of the other vendor's, or whose header says
     /// another length than was kept, is refused in words before KVM sees it.
     #[test]
@@ -1404,27 +1439,27 @@ mod tests {
             bytes[4..8].copy_from_slice(&size.to_le_bytes());
             bytes
         };
-        assert_eq!(not_of(&state(FORMAT_VMX, 136, 136), Some(FORMAT_VMX)), None);
+        assert_eq!(not_of(&state(FORMAT_VMX, 128, 128), Some(FORMAT_VMX)), None);
         assert_eq!(
-            not_of(&state(FORMAT_SVM, 4232, 4232), Some(FORMAT_SVM)),
+            not_of(&state(FORMAT_SVM, 4224, 4224), Some(FORMAT_SVM)),
             None
         );
         let refused = |bytes: &[u8], format| not_of(bytes, format).expect("refused");
         assert_eq!(
-            refused(&state(FORMAT_VMX, 136, 136), Some(FORMAT_SVM)),
+            refused(&state(FORMAT_VMX, 128, 128), Some(FORMAT_SVM)),
             "it was saved by Intel's VMX, and this host gives AMD's SVM"
         );
         assert_eq!(
-            refused(&state(FORMAT_SVM, 4232, 4232), None),
+            refused(&state(FORMAT_SVM, 4224, 4224), None),
             "it was saved by AMD's SVM, and this host gives neither VMX nor SVM"
         );
         assert_eq!(
-            refused(&state(FORMAT_SVM, 4232, 136), Some(FORMAT_SVM)),
-            "its header says 4232 bytes, and 136 were kept"
+            refused(&state(FORMAT_SVM, 4224, 128), Some(FORMAT_SVM)),
+            "its header says 4224 bytes, and 128 were kept"
         );
         assert_eq!(
             refused(&[0; 8], Some(FORMAT_VMX)),
-            "8 bytes were kept, less than the 136 of its header"
+            "8 bytes were kept, less than the 128 of its header"
         );
     }
 
@@ -1436,7 +1471,6 @@ mod tests {
     #[test]
     #[ignore = "needs /dev/kvm"]
     fn on_kvm_a_processor_in_smm_holding_a_hypervisor_is_not_saved() {
-        const EFER_SVME: u64 = 1 << 12;
         let kvm = Kvm::new().expect("KVM");
         let host = Host::new(&kvm).expect("the host");
         if host_format(&host.cpuid) != Some(FORMAT_SVM) || !host.nested {
@@ -1558,7 +1592,6 @@ mod tests {
     #[ignore = "needs /dev/kvm"]
     fn on_kvm_a_processor_caught_inside_its_own_guest_is_restored_inside_it() {
         use vm_memory::{Bytes, GuestAddress};
-        const EFER_SVME: u64 = 1 << 12;
         const VM_HSAVE_PA: u32 = 0xc001_0117;
         const L1: u64 = 0x1_0000;
         const VMCB: u64 = 0x2_0000;
