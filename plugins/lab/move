@@ -201,7 +201,7 @@ ends(
     and len(at) == 1
     and until("a node leads", leader),
     f"a cluster of virtax's own {OFFICIAL} went over to {VERSION}, back and over again. Its {MACHINES} machines ran on, "
-    f"with a pause of {paused} s at most, a control node always answered within {max(float(row[2].split()[0]) for row in rows):.0f} s, "
+    f"with a pause of {paused} s at most, a control node always answered within {max(float(row[2].split()[0]) for row in rows):.1f} s, "
     f"and at the end the {len(NODES)} nodes keep the same state",
     page,
 )
