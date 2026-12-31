@@ -23,7 +23,7 @@ use crate::Error;
 
 #[cfg(test)]
 thread_local! {
-    /// The errno this thread's puts of noqueue at a device's root are refused
+    /// The errno this thread's takings away of a device's root are refused
     /// with, standing in for a kernel that refuses them; none for the kernel's
     /// own answer.
     pub(crate) static REFUSES_ROOT: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
@@ -409,25 +409,47 @@ impl Netlink {
         )
     }
 
-    /// Puts noqueue at the root of device `index`, in place of whatever
-    /// the kernel gave it: a frame for the device goes straight to its
-    /// driver, and no queue discipline of the kernel's holds memory for it.
-    pub(crate) fn no_queue(&mut self, index: u32) -> Result<(), Error> {
+    /// The kind of the queue discipline at the root of device `index`, as
+    /// the kernel names it (`mq`, `noqueue`, `noop` before a device's first
+    /// up), or none.
+    pub(crate) fn root_kind(&mut self, index: u32) -> Result<Option<String>, Error> {
+        let wanted = i32::try_from(index).unwrap_or(i32::MAX);
+        let answers = self.dump(
+            "reading the queue disciplines",
+            RouteNetlinkMessage::GetQueueDiscipline(TcMessage::with_index(wanted)),
+        )?;
+        Ok(answers.into_iter().find_map(|answer| match answer {
+            RouteNetlinkMessage::NewQueueDiscipline(qdisc)
+                if qdisc.header.index == wanted && qdisc.header.parent == TcHandle::ROOT =>
+            {
+                qdisc
+                    .attributes
+                    .into_iter()
+                    .find_map(|attribute| match attribute {
+                        TcAttribute::Kind(kind) => Some(kind),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        }))
+    }
+
+    /// Takes away what was put at the root of device `index`: the kernel
+    /// gives a device that is up its default root again, as at its first up.
+    pub(crate) fn default_root(&mut self, index: u32) -> Result<(), Error> {
         #[cfg(test)]
         if let Some(code) = REFUSES_ROOT.get() {
             return Err(Error::Netlink {
-                action: format!("putting noqueue at the root of device {index}"),
+                action: format!("taking away the root of device {index}"),
                 source: io::Error::from_raw_os_error(code),
             });
         }
         let mut root = TcMessage::with_index(i32::try_from(index).unwrap_or(i32::MAX));
         root.header.parent = TcHandle::ROOT;
-        root.attributes
-            .push(TcAttribute::Kind("noqueue".to_owned()));
         self.ack(
-            || format!("putting noqueue at the root of device {index}"),
-            RouteNetlinkMessage::NewQueueDiscipline(root),
-            NLM_F_CREATE | NLM_F_REPLACE,
+            || format!("taking away the root of device {index}"),
+            RouteNetlinkMessage::DelQueueDiscipline(root),
+            0,
         )
     }
 
