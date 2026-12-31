@@ -314,7 +314,8 @@ export function waitForLeaderUpTo(ms: number | undefined): void {
 // 1.3.7 loses one in a hundred on a connection that is kept. An upload has the 60 s from the last piece it sent, not
 // counting the time its caller takes to hand on the next; a read from the last piece it was given; and a call both ways
 // for its headers from its first message. A call that waits by design, a wait, a follow, an exec or a tunnel, has no
-// such bound of its own. The bound is the client's own and is never sent to the node.
+// such bound of its own, and a guest service's own operation none at all. The bound is the client's own and is never
+// sent to the node.
 export const answerWithin = 60_000;
 let answerWithinNow = answerWithin;
 
@@ -324,6 +325,10 @@ export function answerWithinUpTo(ms: number | undefined): void {
 
 /** The calls of one answer that answer when something is done, however long that takes. */
 export const waitsByDesign: ReadonlySet<string> = new Set(["Certificate.Ready", "Disk.Ready", "Host.Ready", "Point.Ready", "Access.Paired"]);
+
+/** A call of a guest service's own operation, which answers when the service is done, its headers with its answer:
+ * it has no bound at all, not even to begin. */
+export const guestCall = "Inside.Call";
 
 /** The bound of a call's answer: armed, it gives the call up as its connection lost once the bound has passed. */
 class Silence {
@@ -896,7 +901,7 @@ export class Wire {
             if (!written) call?.cancel();
             throw refused;
           }
-          if (!written && !over) silence.arm(opened());
+          if (!written && !over && `${service}.${name}` !== guestCall) silence.arm(opened());
           written = true;
           if (over) return resolve();
           void sendQuietly(opened(), request).then(resolve);

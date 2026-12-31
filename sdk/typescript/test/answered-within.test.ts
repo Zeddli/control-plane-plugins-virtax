@@ -171,6 +171,25 @@ test("a command whose call never answers its headers fails as its connection los
   expect(await ending(connected.machine.spawn("mch_m1", ["true"]))).toEqual(lost);
 });
 
+test("a guest service's own operation has no bound at all: one that answers, headers and all, after the bound is answered", async () => {
+  const connected = await client({
+    "Inside.Call": (call: grpc.ServerDuplexStream<any, any>) =>
+      new Promise<void>((resolve) => {
+        call.on("data", () => {});
+        call.on("end", () =>
+          setTimeout(() => {
+            call.write({ bytes: Buffer.from("done") });
+            call.end();
+            resolve();
+          }, bound * 3),
+        );
+      }),
+  });
+  const answer = connected.machine.service("mch_m1", "backup").unary("/backup.Backup/Run", new Uint8Array([1]));
+  expect(await ending(answer)).toBe("answered");
+  expect(new TextDecoder().decode(await answer)).toBe("done");
+});
+
 test("a command that has started has no bound of its own, however long it says nothing", async () => {
   const connected = await client({
     "Inside.Exec": (call: grpc.ServerDuplexStream<unknown, unknown>) => {
