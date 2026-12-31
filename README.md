@@ -8,13 +8,13 @@ A plugin is one small WebAssembly file that takes part in virtax's control plane
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
-Three come with it. This is what they did on 37 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
+Three come with it. This is what they did on 54 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
 | [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 479 MiB held. With `near` all are on one worker, which loads it once: **255 to 262 MiB** |
 | [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 75 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
-| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | Up to 109 starts and stops, while the leader is killed twice | On 35 of the 37: **the same sums** on every node, and the same as a second count from each node's log. On two a machine [hung before it began](plugins/README.md#on-real-machines) |
+| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | Up to 116 starts and stops, while the leader is killed twice | On 52 of the 54: **the same sums** on every node, and the same as a second count from each node's log. On two a machine [hung before it began](plugins/README.md#on-real-machines) |
 
 - **A node of virtax's own 0.1.28 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
 - **What it costs:** on GitHub's computers a node needs 252 to 307 µs to make a machine. Each of the three plugins adds 13 to 29 % to that with an AMD processor, and 52 to 64 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
