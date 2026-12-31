@@ -183,6 +183,7 @@ impl Changed {
         let devices = Devices::open()?;
         if !self.dropped {
             disks::drop_into_image(&devices)?;
+            crate::nets::open_to_its_users();
             self.dropped = true;
         }
         crate::hostname::write(Path::new("/"), host, before)?;
