@@ -40,11 +40,13 @@ SPDX-License-Identifier = "Apache-2.0"
 
 # Edge too: control-plane plugins, all but the patch to the core that calls them. What
 # runs a plugin, the messages it is handed, the crate its author builds against, the
-# examples, and the lab that shows them on a cluster. plugins/try is no part of this: it
-# shows guest services, and is of the core.
+# examples, the lab that tries them on a cluster, and what makes a release of it all.
+# plugins/try is no part of this: it shows guest services, and is of the core.
 [[annotations]]
 path = [
   "plugins/README.md",
+  "plugins/OPERATING.md",
+  "plugins/release/**",
   "plugins/types/**",
   "plugins/host/**",
   "plugins/sdk/**",

@@ -1,0 +1,161 @@
+#!/bin/bash
+# Makes a release of virtax with plugins, laid out as virtax lays out its own,
+# so that virtax-install takes it from wherever its files are served.
+#
+# It is virtax's own release of the version that `version` begins with, of
+# which each file is held against `virtax.sums`. This repository's
+# virtax-control, virtax-worker, virtax-ingress, vx and virtax-install take the
+# place of theirs, and the example plugins come with it. The guest, the module
+# of a worker's kernel and all the rest stay, byte for byte, as virtax released
+# them.
+#
+# usage: plugins/release/make BUILT OUT [ARCHITECTURE...]
+#   BUILT          what plugins/release/build made, and maybe `clients`, with
+#                  vx and virtax-install for macOS and Windows as
+#                  release/build-cli packs them
+#   OUT            gets releases/VERSION
+#   ARCHITECTURE   x86_64, aarch64, or both, as when none is named
+#
+# The sources of the guest's kernel and libraries, 274 MB, are listed in the
+# release's SHA256SUMS and not fetched here: plugins/release/publish adds them,
+# as nobody may pass the guest on without them.
+set -euo pipefail
+shopt -s inherit_errexit
+
+usage="usage: plugins/release/make BUILT OUT [x86_64|aarch64...]"
+built=$(realpath "${1:?$usage}")
+mkdir -p "${2:?$usage}"
+out=$(realpath "$2")
+shift 2
+[ $# -gt 0 ] || set -- x86_64 aarch64
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+version=$(cat "$here/version")
+official=${version%%-*}
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+release=$out/releases/$version
+rm -rf "$release"
+mkdir -p "$release"
+
+die() { echo "make: $*" >&2; exit 1; }
+
+# The same files give the same archive.
+packed() {
+    tar -C "$1" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n
+}
+
+"$here/theirs" "$scratch" manifest.json
+"$here/theirs" "$release" "$(sed -n 's/.*"host_module_deb": *"\([^"]*\)".*/\1/p' "$scratch/manifest.json")" \
+    "virtax-host-dkms-$official.noarch.rpm"
+
+for machine; do
+    case $machine in
+    x86_64) made_for="Advanced Micro Devices X86-64" ;;
+    aarch64) made_for=AArch64 ;;
+    *) echo "$usage" >&2 && exit 2 ;;
+    esac
+    programs=$built/$machine
+    for program in virtax-control virtax-worker virtax-ingress vx virtax-install; do
+        [ -f "$programs/$program" ] || die "$programs has no $program"
+        readelf -h "$programs/$program" | grep -q "Machine: *$made_for\$" || die "$program in $programs is not for $machine"
+    done
+
+    "$here/theirs" "$release" "virtax-guest-$machine.tar.gz"
+    server=virtax-server-linux-$machine.tar.gz
+    "$here/theirs" "$scratch" "$server"
+    mkdir "$scratch/server-$machine" "$scratch/vx-$machine"
+    tar -C "$scratch/server-$machine" -xzf "$scratch/$server"
+    for program in virtax-control virtax-worker virtax-ingress; do
+        [ -f "$scratch/server-$machine/bin/$program" ] || die "virtax's $server has no $program"
+        install -m 0755 "$programs/$program" "$scratch/server-$machine/bin/$program"
+    done
+    install -m 0755 "$programs/vx" "$scratch/vx-$machine/vx"
+    # What a node or a person gets says under which terms, and that it is
+    # changed.
+    for each in server vx; do
+        rm -rf "$scratch/$each-$machine/LICENSES"
+        "$repo/release/license-files" "$scratch/$each-$machine"
+    done
+    packed "$scratch/server-$machine" >"$release/$server"
+    packed "$scratch/vx-$machine" >"$release/vx-linux-$machine.tar.gz"
+    install -m 0755 "$programs/virtax-install" "$release/virtax-install-linux-$machine"
+
+    # The C library the programs need: all of them, as the installer asks a
+    # host for it before anything is put there.
+    "$repo/release/glibc-needed" "$scratch/server-$machine"/bin/* >"$scratch/glibc-$machine"
+done
+
+for client in vx-darwin-arm64.tar.gz virtax-install-darwin-arm64 vx-windows-x86_64.zip virtax-install-windows-x86_64.exe; do
+    [ ! -f "$built/clients/$client" ] || cp "$built/clients/$client" "$release/"
+done
+[ ! -d "$built/sdk" ] || cp "$built"/sdk/*.tgz "$release/"
+for plugin in near quota meter spread guard; do
+    install -m 0644 "$built/plugins/$plugin.wasm" "$release/$plugin.wasm"
+done
+"$repo/release/license-files" --bare "$release"
+sed "s/@VERSION@/$version/" "$here/install.sh" >"$release/install.sh"
+chmod 0755 "$release/install.sh"
+
+python3 -I - "$scratch" "$built" "$version" "$release/manifest.json" "$@" <<'PYTHON'
+import json, pathlib, re, sys
+
+scratch, built, version, out, *machines = sys.argv[1:]
+scratch, built = pathlib.Path(scratch), pathlib.Path(built)
+manifest = json.loads((scratch / "manifest.json").read_text())
+official = manifest["version"]
+
+
+def one(name):
+    """What each architecture's build says of itself, which is the same."""
+    said = {machine: (built / machine / name).read_text().strip() for machine in machines}
+    if len(set(said.values())) != 1 or not all(said.values()):
+        sys.exit(f"make: the builds are not one: {name} is {said}")
+    return said[machines[0]]
+
+
+commits = {path.read_text().strip() for machine in machines for path in (built / machine).glob("*.commit")}
+if len(commits) != 1:
+    sys.exit(f"make: the programs were built from {len(commits)} commits: {sorted(commits)}")
+applies = json.loads(one("applies"))
+if set(applies) != {"from", "to"} or applies["to"] <= manifest["applies"]["to"] or applies["from"] > manifest["applies"]["from"]:
+    sys.exit(f"make: a cluster on virtax's {official}, which applies {manifest['applies']}, could not go over to {applies}")
+
+words = {"x86_64": "x86-64", "aarch64": "arm64"}
+carried = {}
+for machine in machines:
+    glibc = (scratch / f"glibc-{machine}").read_text().strip()
+    # The newest that virtax promises its hosts to need (release/assemble).
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", glibc) or tuple(map(int, glibc.split("."))) > (2, 34):
+        sys.exit(f"make: the programs for {machine} need the C library {glibc or '?'}, and no host is asked for a newer one than 2.34")
+    same = f"none: the guest is the one of virtax's own {official}"
+    carried[words[machine]] = manifest["architectures"][words[machine]] | {"glibc": glibc, "guest_change": same}
+
+[commit] = commits
+manifest |= {
+    "version": version,
+    "commit": commit,
+    "source_ref": "lockstep",
+    "cluster": one("cluster"),
+    "guest_change": carried.get("x86-64", {}).get("guest_change", manifest["guest_change"]),
+    "knows": [*manifest["knows"], "common.plugins_changed_by"],
+    "applies": applies,
+    "glibc": max((each["glibc"] for each in carried.values()), key=lambda said: tuple(map(int, said.split(".")))),
+    "architectures": {word: carried[word] for word in sorted(carried)},
+    # What none of virtax's own releases has: which of them this one is made of.
+    "made_of": {"virtax": official, "commit": manifest["commit"]},
+}
+pathlib.Path(out).write_text(json.dumps(manifest, indent=2) + "\n")
+PYTHON
+
+(
+    cd "$release"
+    sha256sum -- *
+    grep -E ' [*]?virtax-guest-(libraries|linux)-source[.]tar$' "${VIRTAX_SUMS:-$here/virtax.sums}"
+) | LC_ALL=C sort -k2 >"$scratch/sums"
+install -m 0644 "$scratch/sums" "$release/SHA256SUMS"
+
+echo "make: $version, of virtax's own $official, applies the rules $(python3 -I -c 'import json, sys; a = json.load(open(sys.argv[1]))["applies"]; print(a["from"], "to", a["to"])' "$release/manifest.json"):"
+(cd "$release" && du -h -- *)

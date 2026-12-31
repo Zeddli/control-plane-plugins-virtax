@@ -10,9 +10,10 @@ own LICENSE file. The full text of the core license follows this summary.
    .proto files (cluster/protocol/, cluster/proto/, machine/), the names a
    fabric gives what it carries (fabric/names/), the shared
    program helpers (program/, guest/program/), the dashboards (monitoring/),
-   what runs control-plane plugins and what they are written with
-   (plugins/host/, plugins/types/, plugins/sdk/, plugins/examples/,
-   plugins/built/) and README.md and CONTRIBUTING.md.
+   what runs control-plane plugins, what they are written with, tried on and
+   released by (plugins/host/, plugins/types/, plugins/sdk/,
+   plugins/examples/, plugins/built/, plugins/lab/, plugins/release/) and
+   README.md and CONTRIBUTING.md.
 
    License: LICENSES/Apache-2.0.txt
 

@@ -1,0 +1,97 @@
+#!/bin/bash
+# Builds what a release of virtax with plugins has of this repository, for the
+# architecture of the computer it runs on.
+#
+# usage: plugins/release/build BUILT [PART...]
+#   BUILT   gets a folder named by the architecture, as uname -m says it, or
+#           `plugins`, or `sdk`. What it has already stays there
+#   PART    worker    virtax-worker
+#           nodes     virtax-control and virtax-ingress, and what the rules and
+#                     the build are that nodes tell each other
+#           tools     vx and virtax-install
+#           plugins   the five example plugins: the same file everywhere
+#           sdk       the TypeScript SDK's package
+#           All of them, when none is named. virtax's release profile makes
+#           each program whole, and linking the worker alone takes 10 GiB of
+#           memory: so each part can be built on a computer of its own.
+#
+# `./setup --release` installs what it needs. VIRTAX_RELEASES_FROM is where the
+# release is to be served from, which virtax-install then takes it from when a
+# cluster file does not say.
+set -euo pipefail
+shopt -s inherit_errexit
+
+usage="usage: plugins/release/build BUILT [worker|nodes|tools|plugins|sdk...]"
+mkdir -p "${1:?$usage}"
+built=$(realpath "$1")
+shift
+[ $# -gt 0 ] || set -- worker nodes tools plugins sdk
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+version=$(cat "$here/version")
+machine=$(uname -m)
+export PATH="$HOME/.cargo/bin:$PATH"
+cd "$repo"
+
+# What vx, the control program and the installer say they are.
+export VIRTAX_RELEASE=$version VIRTAX_COMMIT
+VIRTAX_COMMIT=$(git rev-parse HEAD)
+export VIRTAX_RELEASES_FROM=${VIRTAX_RELEASES_FROM:-https://github.com/Zeddli/control-plane-plugins-virtax/releases/download}
+
+# The linker that virtax builds its own release with on arm64, so that the
+# programs need no newer C library than theirs (release/build).
+if [ "$machine" = aarch64 ]; then
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-fuse-ld=lld -Clink-arg=-B$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld"
+fi
+made=${CARGO_TARGET_DIR:-$repo/target}/release
+
+# Builds the packages, and keeps their programs.
+programs() {
+    local packages=()
+    while [ "$1" != : ]; do packages+=(--package "$1") && shift; done
+    shift
+    cargo build --release --locked "${packages[@]}"
+    # Neither a key for tests nor a newer C library than virtax's own programs
+    # need: what release/build and release/assemble hold a release to.
+    release/takes-no-development-license "${@/#/$made/}"
+    mkdir -p "$built/$machine"
+    install -m 0755 "${@/#/$made/}" "$built/$machine/"
+    echo "$VIRTAX_COMMIT" >"$built/$machine/$part.commit"
+}
+
+for part; do
+    echo "build: $part, for $machine"
+    case $part in
+    worker) programs virtax-worker : virtax-worker ;;
+    nodes)
+        programs virtax-control virtax-ingress : virtax-control virtax-ingress
+        # The rules its nodes apply, as the program says them, and the name of
+        # the build that nodes tell each other (cluster/build_id.rs).
+        "$made/virtax-control" applies >"$built/$machine/applies"
+        cargo build --release --locked --package virtax-cluster --message-format=json |
+            python3 -c '
+import json, sys
+said = [value for line in sys.stdin for key, value in json.loads(line).get("env", []) if key == "VIRTAX_CLUSTER_BUILD"]
+print(*said, sep="\n")' >"$built/$machine/cluster"
+        [ "$(wc -w <"$built/$machine/cluster")" = 1 ] || { echo "build: the cluster crate gave no one name of the build" >&2; exit 1; }
+        ;;
+    tools) programs virtax-cli virtax-install : vx virtax-install ;;
+    plugins)
+        (cd plugins/examples && cargo build --release --locked --target wasm32v1-none)
+        mkdir -p "$built/plugins"
+        for plugin in near quota meter spread guard; do
+            install -m 0644 "${CARGO_TARGET_DIR:-plugins/examples/target}/wasm32v1-none/release/$plugin.wasm" "$built/plugins/"
+        done
+        ;;
+    sdk)
+        release/build-sdk "$version"
+        mkdir -p "$built/sdk"
+        cp dist/"$version"/*.tgz "$built/sdk/"
+        ;;
+    *) echo "$usage" >&2 && exit 2 ;;
+    esac
+done
+echo "build: what there is of $version:"
+(cd "$built" && find . -type f -exec du -h {} +)

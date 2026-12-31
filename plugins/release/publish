@@ -1,0 +1,36 @@
+#!/bin/bash
+# Puts a release on the repository's page on GitHub, under its tag, which has
+# to be there: whoever may push a tag decides that there is a release. The
+# workflow release-with-plugins.yml calls it once the release was tried.
+#
+# usage: GH_TOKEN=... GITHUB_REPOSITORY=... plugins/release/publish RELEASE
+#   RELEASE   the folder releases/VERSION that plugins/release/make made
+set -euo pipefail
+shopt -s inherit_errexit
+
+release=$(realpath "${1:?usage: plugins/release/publish RELEASE}")
+here=$(cd "$(dirname "$0")" && pwd)
+version=$(cat "$here/version")
+official=${version%%-*}
+tag=releases/$version
+[ "$(basename "$release")" = "$version" ] || { echo "publish: $release is not a release of $version" >&2; exit 1; }
+
+# The guest is passed on as virtax built it, and nobody may without the source
+# of what is GPL and LGPL in it: the very files that virtax has beside its own.
+for source in virtax-guest-libraries-source.tar virtax-guest-linux-source.tar; do
+    [ -f "$release/$source" ] || "$here/theirs" "$release" "$source"
+done
+(
+    cd "$release"
+    sha256sum --check --quiet --strict SHA256SUMS
+    # And nothing that SHA256SUMS does not have.
+    diff <(awk '{ print $2 }' SHA256SUMS | LC_ALL=C sort) <(find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort)
+)
+
+notes=$(mktemp)
+trap 'rm -f "$notes"' EXIT
+sed "s/@VERSION@/$version/g; s/@OFFICIAL@/$official/g; s#@REPOSITORY@#$GITHUB_REPOSITORY#g" "$here/notes.md" >"$notes"
+# It stays a draft, which nobody else sees, until all files are there.
+gh release create "$tag" "$release"/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+    --title "virtax $official with plugins ($version)" --notes-file "$notes"
+echo "publish: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"

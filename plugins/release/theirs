@@ -1,0 +1,19 @@
+#!/bin/bash
+# Fetches files of virtax's own release, of the version that `version` begins
+# with. Each has to be the one that `virtax.sums` names, which is that
+# release's SHA256SUMS as it was when this repository took it up.
+#
+# usage: plugins/release/theirs FOLDER FILE...
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+version=$(cat "$here/version")
+from=${VIRTAX_RELEASES:-https://storage.googleapis.com/virtax-releases}/releases/${version%%-*}
+into=${1:?usage: plugins/release/theirs FOLDER FILE...}
+shift
+for file; do
+    sum=$(awk -v file="$file" '$2 == file || $2 == "*" file { print $1 }' "${VIRTAX_SUMS:-$here/virtax.sums}")
+    [ -n "$sum" ] || { echo "theirs: virtax.sums has no $file" >&2; exit 1; }
+    curl -fsSL --retry 5 -o "$into/$file" "$from/$file"
+    echo "$sum  $into/$file" | sha256sum --check --quiet --strict
+done

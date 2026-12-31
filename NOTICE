@@ -5,6 +5,14 @@ Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
 
 The license of each part of this repository is set out in LICENSE.
 
+This is a changed copy of Virtax: it has control-plane plugins, which virtax's
+own releases do not. It is not made by Azin Tech Operating Company B.V., who
+neither checked it nor answers for it. What is changed is every difference to
+the tag of virtax's own release that it is a copy of, such as v0.1.29. The
+guest, its kernel and its libraries, the host's kernel module and what the
+notices below say of them are unchanged, and in a release of this copy they are
+the files of virtax's own release.
+
 Third-party software in Virtax releases
 =======================================
 

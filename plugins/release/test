@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Tries `make` and `install.sh` in a few seconds, on a release of virtax's own
+that is made up here: small programs that do nothing, for both architectures.
+What it cannot tell is whether the real programs work, which is what the lab
+and the workflow release-with-plugins.yml are for.
+
+usage: plugins/release/test
+"""
+
+import functools
+import hashlib
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+
+HERE = pathlib.Path(__file__).resolve().parent
+VERSION = (HERE / "version").read_text().strip()
+OFFICIAL = VERSION.split("-")[0]
+MACHINES = {"x86_64": "x86-64", "aarch64": "arm64"}
+OURS = ("virtax-control", "virtax-worker", "virtax-ingress")
+PLUGINS = ("near", "quota", "meter", "spread", "guard")
+SOURCES = ("virtax-guest-libraries-source.tar", "virtax-guest-linux-source.tar")
+
+
+def program(says, machine="x86_64"):
+    """A program for this architecture, with these words at its end. `true` is
+    for the computer's own, and says that it is for another when asked to."""
+    is_for = {"x86_64": 0x3E, "aarch64": 0xB7}[machine].to_bytes(2, "little")
+    true = pathlib.Path("/bin/true").read_bytes()
+    return true[:18] + is_for + true[20:] + says.encode()
+
+
+def packed(path, files):
+    with tempfile.TemporaryDirectory() as folder, tarfile.open(path, "w:gz") as archive:
+        for name, holds in files.items():
+            at = pathlib.Path(folder, name)
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_bytes(holds)
+            at.chmod(0o755)
+        archive.add(folder, ".")
+
+
+def sums(folder):
+    return "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in sorted(folder.iterdir()))
+
+
+def official(folder):
+    """What virtax's own release is, as far as `make` looks at it."""
+    folder.mkdir(parents=True)
+    carried = {}
+    for machine, word in MACHINES.items():
+        programs = {f"bin/{name}": program(f"theirs {name}", machine) for name in (*OURS, "virtax-vmm", "virtax-console")}
+        packed(folder / f"virtax-server-linux-{machine}.tar.gz", {**programs, "install-node.sh": b"#!/bin/sh\n", "LICENSE": b"old"})
+        packed(folder / f"virtax-guest-{machine}.tar.gz", {"kernel": machine.encode()})
+        carried[word] = {"server": f"virtax-server-linux-{machine}.tar.gz", "glibc": "2.34", "guest_change": "?"}
+    for name in (f"virtax-host-dkms_{OFFICIAL}_all.deb", f"virtax-host-dkms-{OFFICIAL}.noarch.rpm", *SOURCES):
+        (folder / name).write_bytes(name.encode())
+    manifest = {
+        "version": OFFICIAL,
+        "commit": "c" * 40,
+        "source_ref": "main",
+        "cluster": "theirs",
+        "host_module_deb": f"virtax-host-dkms_{OFFICIAL}_all.deb",
+        "guest_library": "g",
+        "guest_change": "?",
+        "knows": ["ranges.answers"],
+        "applies": {"from": 5, "to": 16},
+        "glibc": "2.34",
+        "architectures": carried,
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+
+def built(folder):
+    """What plugins/release/build leaves."""
+    for machine in MACHINES:
+        (folder / machine).mkdir(parents=True)
+        for name in (*OURS, "vx", "virtax-install"):
+            (folder / machine / name).write_bytes(program(f"ours {name}", machine))
+        for name, says in {"applies": '{"from": 5, "to": 1016}', "cluster": "ours", "worker.commit": "d" * 40, "nodes.commit": "d" * 40}.items():
+            (folder / machine / name).write_text(says + "\n")
+    (folder / "plugins").mkdir()
+    for plugin in PLUGINS:
+        (folder / "plugins" / f"{plugin}.wasm").write_bytes(b"\0asm" + plugin.encode())
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+def served(folder):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=folder))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+def main(scratch):
+    theirs = scratch / "theirs/releases" / OFFICIAL
+    official(theirs)
+    built(scratch / "built")
+    (scratch / "sums").write_text(sums(theirs))
+    at = served(scratch / "theirs")
+
+    def make(out, *machines, of=scratch / "built"):
+        env = {**os.environ, "VIRTAX_RELEASES": at, "VIRTAX_SUMS": str(scratch / "sums")}
+        return subprocess.run([HERE / "make", of, out, *machines], env=env, capture_output=True, text=True)
+
+    done = make(scratch / "out")
+    assert done.returncode == 0, done.stdout + done.stderr
+    release = scratch / "out/releases" / VERSION
+
+    # The release is whole: every file is in SHA256SUMS, and is what that says.
+    listed = dict(reversed(line.split("  ")) for line in (release / "SHA256SUMS").read_text().splitlines())
+    there = {path.name for path in release.iterdir()} - {"SHA256SUMS"}
+    assert set(listed) == there | set(SOURCES), set(listed) ^ there
+    for name in there:
+        assert hashlib.sha256((release / name).read_bytes()).hexdigest() == listed[name], name
+    for name in SOURCES:
+        assert hashlib.sha256((theirs / name).read_bytes()).hexdigest() == listed[name], name
+    for name in ("virtax-guest-x86_64.tar.gz", "virtax-guest-aarch64.tar.gz", f"virtax-host-dkms_{OFFICIAL}_all.deb"):
+        assert (release / name).read_bytes() == (theirs / name).read_bytes(), f"{name} is not virtax's own"
+
+    # A node gets our three programs, virtax's others, and our terms.
+    for machine in MACHINES:
+        with tarfile.open(release / f"virtax-server-linux-{machine}.tar.gz") as archive:
+            has = {member.name: archive.extractfile(member).read() for member in archive if member.isfile()}
+        for name in (*OURS, "virtax-vmm", "virtax-console"):
+            whose = "ours" if name in OURS else "theirs"
+            assert has[f"./bin/{name}"] == program(f"{whose} {name}", machine), (machine, name)
+        assert b"plugins" in has["./LICENSE"] and "./LICENSES/Apache-2.0.txt" in has and "./NOTICE" in has
+        assert has["./install-node.sh"] == b"#!/bin/sh\n"
+
+    manifest = json.loads((release / "manifest.json").read_text())
+    assert manifest["version"] == VERSION and manifest["commit"] == "d" * 40 and manifest["cluster"] == "ours"
+    assert manifest["applies"] == {"from": 5, "to": 1016}
+    assert manifest["knows"] == ["ranges.answers", "common.plugins_changed_by"]
+    assert set(manifest["architectures"]) == {"x86-64", "arm64"} and manifest["made_of"]["virtax"] == OFFICIAL
+
+    # Made again it is the same, and for one architecture it has that alone.
+    before = (release / "SHA256SUMS").read_text()
+    assert make(scratch / "out").returncode == 0
+    assert (release / "SHA256SUMS").read_text() == before, "two releases of the same files differ"
+    assert make(scratch / "one", "x86_64").returncode == 0
+    one = scratch / "one/releases" / VERSION
+    assert list(json.loads((one / "manifest.json").read_text())["architectures"]) == ["x86-64"]
+    assert not list(one.glob("*aarch64*"))
+
+    # What must not become a release.
+    def refused(why, spoil):
+        of = scratch / "spoilt"
+        shutil.rmtree(of, ignore_errors=True)
+        shutil.copytree(scratch / "built", of)
+        spoil(of)
+        done = make(scratch / "no", of=of)
+        assert done.returncode != 0 and why in done.stderr, (why, done.returncode, done.stderr)
+
+    refused("has no virtax-worker", lambda of: (of / "x86_64/virtax-worker").unlink())
+    refused("is not for aarch64", lambda of: shutil.copy(of / "x86_64/vx", of / "aarch64/vx"))
+    refused("built from 2 commits", lambda of: (of / "aarch64/nodes.commit").write_text("e" * 40))
+    refused("the builds are not one", lambda of: (of / "aarch64/cluster").write_text("another"))
+    for machine in MACHINES:
+        (scratch / "built" / machine / "applies").write_text('{"from": 5, "to": 16}')
+    refused("could not go over", lambda of: None)
+    for machine in MACHINES:
+        (scratch / "built" / machine / "applies").write_text('{"from": 5, "to": 1016}')
+    guest = theirs / "virtax-guest-x86_64.tar.gz"
+    kept = guest.read_bytes()
+    guest.write_bytes(kept + b"!")
+    done = make(scratch / "no")
+    assert done.returncode != 0 and "did NOT match" in done.stderr, done.stderr
+    guest.write_bytes(kept)
+
+    # An operator's computer gets all of it, or nothing.
+    def installs(home):
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "VIRTAX_BASE_URL": served(scratch / "out")}
+        home.mkdir()
+        return subprocess.run(["sh", release / "install.sh"], cwd=home, env=env, capture_output=True, text=True)
+
+    machine = os.uname().machine
+    done = installs(scratch / "home")
+    assert done.returncode == 0, done.stdout + done.stderr
+    for name in ("vx", "virtax-install"):
+        assert (scratch / "home/.local/bin" / name).read_bytes() == program(f"ours {name}", machine), name
+        assert os.access(scratch / "home/.local/bin" / name, os.X_OK)
+    assert {path.stem for path in (scratch / "home/virtax-plugins").iterdir()} == set(PLUGINS)
+    assert VERSION in done.stdout and "/releases/" not in done.stdout.split("url = ")[1].splitlines()[0]
+    (release / "guard.wasm").write_bytes(b"another")
+    done = installs(scratch / "home-2")
+    assert done.returncode != 0 and "guard.wasm is not the file" in done.stderr, done.stderr
+    assert not list((scratch / "home-2").iterdir()), "it left something behind"
+    print(f"plugins/release/test: {VERSION} is made of virtax's {OFFICIAL}, and installs")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        sys.exit(__doc__)
+    with tempfile.TemporaryDirectory() as folder:
+        main(pathlib.Path(folder))
