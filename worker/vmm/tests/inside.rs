@@ -1450,3 +1450,64 @@ async fn what_waits_on_a_hold_ends_when_the_machine_is_stopped() {
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
     running.stop().await;
 }
+
+/// A /tmp the boot disk at `boot` has as a link to `to` is left as it is:
+/// no place in memory is made where it leads (`led`, or nothing made there
+/// when it leads nowhere), and init says so once. The boot disks are the one
+/// `guest/try/inside` makes, each with its /tmp as one such link.
+async fn tmp_linked(boot: &str, to: &str, led: Option<&str>) {
+    let (running, mut vmm) = booted(&wanted("VIRTAX_TRY_WORK"), &wanted(boot)).await;
+    assert_eq!(said(&mut vmm, "readlink /tmp").await, to, "the link");
+    match led {
+        Some(led) => assert_ne!(
+            said(&mut vmm, &format!("stat -f -c %T {led}")).await,
+            "tmpfs",
+            "no place in memory is made where the link leads"
+        ),
+        None => assert_eq!(
+            said(&mut vmm, &format!("test -e {to}; echo $?")).await,
+            "1",
+            "nothing is made where the link leads"
+        ),
+    }
+    let told = said(
+        &mut vmm,
+        "dmesg | grep 'left as it is' | grep -c -E 'at=/tmp( |$)'",
+    )
+    .await;
+    assert_eq!(told, "1", "said once");
+    stopped(running, vmm).await;
+}
+
+/// A /tmp that is a link to a directory on the boot disk is left as it is.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn a_tmp_linked_to_a_directory_on_the_boot_disk_is_left_as_it_is() {
+    tmp_linked(
+        "VIRTAX_TRY_BOOT_TMP_ON_THE_DISK",
+        "/var/tmp",
+        Some("/var/tmp"),
+    )
+    .await;
+}
+
+/// A /tmp that is a link climbing out of the root is left as it is: the
+/// machine's root holds where it leads, /srv/kept.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn a_tmp_linked_out_of_the_root_is_left_as_it_is() {
+    tmp_linked(
+        "VIRTAX_TRY_BOOT_TMP_OUT_OF_THE_ROOT",
+        "../../../../srv/kept",
+        Some("/srv/kept"),
+    )
+    .await;
+}
+
+/// A /tmp that is a link to nothing is left as it is, and nothing is made
+/// where it leads.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn a_tmp_linked_to_nothing_is_left_as_it_is() {
+    tmp_linked("VIRTAX_TRY_BOOT_TMP_NOWHERE", "/nowhere", None).await;
+}

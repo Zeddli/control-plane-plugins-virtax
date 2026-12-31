@@ -463,11 +463,6 @@ fn system(source: &CStr, at: &str, kind: &CStr, flags: libc::c_ulong, data: &CSt
     attempt.is_ok()
 }
 
-/// Mounts a tmpfs at `at`, as [`system`] does, with what the boot disk has
-/// there copied into it, each with its owner and mode, as a container runtime
-/// gives an image's own files: the place is in memory alone, and what the
-/// machine writes there never reaches the disk. The disk's own directory is
-/// opened before the tmpfs covers it, and read through that descriptor.
 /// What [`memory_over`] copied: how much could not be, and whether the place
 /// was off the boot disk, so nothing of it was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,7 +471,36 @@ struct Copied {
     off_the_disk: bool,
 }
 
-fn memory_over(root: &Path, at: &Path) -> Copied {
+/// What [`memory_over`] did at a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Memory {
+    /// The boot disk has a link there: it is left as it is, as a container
+    /// runtime leaves it, and nothing is mounted or copied.
+    Linked,
+    /// A place in memory was made there, with what of the disk's it copied.
+    Made(Copied),
+}
+
+/// Mounts a tmpfs at `at`, as [`system`] does, with what the boot disk has
+/// there copied into it, each with its owner and mode, as a container runtime
+/// gives an image's own files: the place is in memory alone, and what the
+/// machine writes there never reaches the disk. The disk's own directory is
+/// opened before the tmpfs covers it, and read through that descriptor. A
+/// place the disk has as a link is left as it is, and said once: a mount
+/// there would land wherever the link leads.
+fn memory_over(root: &Path, at: &Path) -> Memory {
+    if let Ok(link) = std::fs::read_link(at) {
+        tracing::warn!(
+            at = %at.display(),
+            to = ?link,
+            "the image has a link here, and it is left as it is: no place in memory is made there and nothing is copied"
+        );
+        return Memory::Linked;
+    }
+    Memory::Made(made_over(root, at))
+}
+
+fn made_over(root: &Path, at: &Path) -> Copied {
     let below = File::open(at).ok();
     let mut copied = Copied {
         left: 0,
@@ -1331,7 +1355,7 @@ mod memory {
         }
         let _ = child.wait();
         assert!(
-            said.contains("test result: ok. 5 passed") && !said.contains("FAILED"),
+            said.contains("test result: ok. 6 passed") && !said.contains("FAILED"),
             "{said}"
         );
     }
@@ -1393,36 +1417,75 @@ mod memory {
         );
     }
 
-    /// A place that is a link, in the image, to a directory on another file
-    /// system is not read: nothing of it is copied, the start goes on, and it
-    /// is said. An image whose /run pointed at /proc would have init read
-    /// every file there, /proc/kmsg for ever.
+    /// A place that is another file system than the boot disk is not read:
+    /// nothing of it is copied, the start goes on, and it is said.
     #[test]
     #[ignore = "run inside a mount namespace of its own by what_an_image_has_under_a_place_in_memory_is_in_it_in_a_namespace_of_its_own"]
-    fn inside_what_a_place_links_to_off_the_boot_disk_is_not_read() {
+    fn inside_a_place_off_the_boot_disk_is_not_read() {
         crate::off_the_host::refuse_on_this_host(&[crate::off_the_host::Namespace::Mount]);
         let disk = tempfile::tempdir().unwrap();
-        let other = disk.path().join("other");
-        std::fs::create_dir(&other).unwrap();
+        let run = disk.path().join("run");
+        std::fs::create_dir(&run).unwrap();
         nix::mount::mount(
             Some("tmpfs"),
-            &other,
+            &run,
             Some("tmpfs"),
             nix::mount::MsFlags::empty(),
             None::<&str>,
         )
         .unwrap();
-        std::fs::write(other.join("read"), b"never").unwrap();
+        std::fs::write(run.join("read"), b"never").unwrap();
         nix::unistd::mkfifo(
-            &other.join("waits"),
+            &run.join("waits"),
             nix::sys::stat::Mode::from_bits_truncate(0o600),
         )
         .unwrap();
-        let run = disk.path().join("run");
-        std::os::unix::fs::symlink(&other, &run).unwrap();
-        let copied = memory_over(disk.path(), &run);
+        let Memory::Made(copied) = memory_over(disk.path(), &run) else {
+            panic!("a directory, not a link");
+        };
         assert!(copied.off_the_disk, "{copied:?}");
         assert!(!run.join("read").exists(), "nothing of it is copied");
+    }
+
+    /// A place the image has as a link is left as it is, wherever the link
+    /// leads: to a directory on the disk, out of it, or nowhere. Nothing is
+    /// mounted where it leads, nothing is copied, and nothing is made. An
+    /// image whose /run pointed at /proc would have had init read every file
+    /// there, /proc/kmsg for ever.
+    #[test]
+    #[ignore = "run inside a mount namespace of its own by what_an_image_has_under_a_place_in_memory_is_in_it_in_a_namespace_of_its_own"]
+    fn inside_a_place_the_image_has_as_a_link_is_left_as_it_is() {
+        use std::os::unix::fs::MetadataExt;
+        crate::off_the_host::refuse_on_this_host(&[crate::off_the_host::Namespace::Mount]);
+        let (disk, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let on_the_disk = disk.path().join("var/tmp");
+        std::fs::create_dir_all(&on_the_disk).unwrap();
+        std::fs::write(on_the_disk.join("kept"), b"kept").unwrap();
+        std::fs::write(outside.path().join("kept"), b"kept").unwrap();
+        let nowhere = disk.path().join("nowhere");
+        let tmp = disk.path().join("tmp");
+        for (kind, to) in [
+            ("on the disk", PathBuf::from("var/tmp")),
+            ("out of the disk", outside.path().to_path_buf()),
+            ("nowhere", nowhere.clone()),
+        ] {
+            let _ = std::fs::remove_file(&tmp);
+            std::os::unix::fs::symlink(&to, &tmp).unwrap();
+            let led = std::fs::metadata(&tmp).ok().map(|found| found.dev());
+            assert_eq!(memory_over(disk.path(), &tmp), Memory::Linked, "{kind}");
+            assert_eq!(std::fs::read_link(&tmp).unwrap(), to, "{kind}: the link");
+            assert_eq!(
+                std::fs::metadata(&tmp).ok().map(|found| found.dev()),
+                led,
+                "{kind}: nothing is mounted where it leads"
+            );
+        }
+        assert!(
+            !nowhere.exists(),
+            "nothing is made where a link leads nowhere"
+        );
+        assert_eq!(std::fs::read(on_the_disk.join("kept")).unwrap(), b"kept");
+        assert_eq!(std::fs::read(outside.path().join("kept")).unwrap(), b"kept");
     }
 
     /// A tree deeper than the walk goes is copied to its depth, and the rest
@@ -1439,7 +1502,10 @@ mod memory {
         }
         std::fs::create_dir_all(&deep).unwrap();
         let copied = memory_over(disk.path(), &run);
-        assert_eq!(copied.left, 1, "{copied:?}");
+        assert!(
+            matches!(copied, Memory::Made(Copied { left: 1, .. })),
+            "{copied:?}"
+        );
         let mut kept = run.clone();
         for _ in 0..MOST_DEPTH {
             kept.push("d");
