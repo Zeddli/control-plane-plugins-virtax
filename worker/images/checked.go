@@ -4,12 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"sync"
 	"sync/atomic"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/partial"
 )
 
 // checks keeps the first thing found wrong with an image's layers while
@@ -79,7 +81,11 @@ type checkedLayer struct {
 }
 
 func (l *checkedLayer) Uncompressed() (io.ReadCloser, error) {
-	from, err := l.Layer.Uncompressed()
+	unpacked, err := partial.CompressedToLayer(&onTheWire{Layer: l.Layer})
+	if err != nil {
+		return nil, oursf("layer %d is not the tar it claims to be: %w", l.at, err)
+	}
+	from, err := unpacked.Uncompressed()
 	if err != nil {
 		return nil, oursf("layer %d is not the tar it claims to be: %w", l.at, err)
 	}
@@ -180,3 +186,55 @@ func (c *checks) ended(from io.Reader) error {
 	}
 	return c.wrong()
 }
+
+// onTheWire is a layer as it comes from the registry, its bytes read
+// through [wire] before they are decompressed.
+type onTheWire struct{ v1.Layer }
+
+func (l *onTheWire) Compressed() (io.ReadCloser, error) {
+	size, err := l.Layer.Size()
+	if err != nil {
+		return nil, err
+	}
+	from, err := l.Layer.Compressed()
+	if err != nil {
+		return nil, err
+	}
+	return &wire{from: from, size: size}, nil
+}
+
+// wire is a layer's bytes as they come, before any decoder reads them. A
+// read that fails before the size its manifest gives has come is the
+// download cut short (the body ended before its length or its last chunk,
+// a connection closed or reset, a body with neither that ended early), which
+// asking again may mend. One that came whole and whose gzip or tar stops
+// short fails in the decoder above, past this, and cannot get better.
+type wire struct {
+	from       io.ReadCloser
+	size, read int64
+}
+
+func (w *wire) Read(b []byte) (int, error) {
+	n, err := w.from.Read(b)
+	w.read += int64(n)
+	if err != nil && err != io.EOF && w.read < w.size {
+		return n, &cutLayer{read: w.read, size: w.size, err: err}
+	}
+	return n, err
+}
+
+func (w *wire) Close() error {
+	return w.from.Close()
+}
+
+// cutLayer is a layer's download that stopped before all its bytes came.
+type cutLayer struct {
+	read, size int64
+	err        error
+}
+
+func (c *cutLayer) Error() string {
+	return fmt.Sprintf("the layer's bytes stopped after %d of the %d its manifest gives: %s", c.read, c.size, c.err.Error())
+}
+
+func (c *cutLayer) Unwrap() error { return c.err }

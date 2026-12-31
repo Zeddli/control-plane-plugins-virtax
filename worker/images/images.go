@@ -120,9 +120,9 @@ func (s *stalled) Error() string { return s.what }
 
 // passing says whether err may go another way when asked again: a
 // registry's or a server's too many requests, request timeout or error of
-// its own (a 5xx), a timeout, a stall, or a connection cut or refused. No
-// such repository or tag, not allowed, and an image for another
-// architecture cannot get better.
+// its own (a 5xx), a timeout, a stall, a connection cut or refused, or a
+// layer's download cut short (see [wire]). No such repository or tag, not
+// allowed, and an image for another architecture cannot get better.
 func passing(err error) bool {
 	var registry *transport.Error
 	if errors.As(err, &registry) {
@@ -134,6 +134,10 @@ func passing(err error) bool {
 	}
 	var cut *cutShort
 	if errors.As(err, &cut) {
+		return true
+	}
+	var cutDownload *cutLayer
+	if errors.As(err, &cutDownload) {
 		return true
 	}
 	var stall *stalled
