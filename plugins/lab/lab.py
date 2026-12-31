@@ -8,8 +8,11 @@ when they are not where cargo puts them.
 import json
 import os
 import pathlib
+import re
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +29,8 @@ WORKERS = [name for name in NODES if name.startswith("worker-")]
 # What a machine runs and has, when a demo asks for nothing else.
 SMALL = ("--cpus", 1, "--memory", "256M")
 IDLE = ("--", "sleep", "infinity")
+# The machines that did not come to run, for `slow`.
+NAMED, STUCK = LAB / "stuck.json", threading.RLock()
 
 
 class Refused(Exception):
@@ -160,6 +165,37 @@ def remove(machine):
     until(f"{machine} is removed", gone, seconds=300, but=lambda: vx("machine", "get", machine))
 
 
+def booted(*words):
+    """A machine with these words of `vx machine create` that boots from the
+    image, once it runs. Two virtual machines deep one hangs now and then
+    before it has started, though most are up in ten seconds. That is no word
+    on what a demo is about: it says so, and what the machine wrote to its
+    serial port last, and goes on with another."""
+    for more in (2, 1, 0):
+        machine = vx("machine", "create", disks(1)[0], *words)["id"]
+        with tempfile.TemporaryFile() as wrote:
+            # The port is there once the worker has started the machine.
+            listen = 'until "$0" machine console "$1" </dev/null 2>/dev/null; do sleep 0.1; done'
+            port = subprocess.Popen(
+                ["sh", "-c", listen, LAB / "bin/vx", machine], env=surroundings(CONTROLS[0]), stdout=wrote, start_new_session=True
+            )
+            try:
+                vx("machine", "wait", machine, "running", seconds=90)
+                return machine
+            except Refused as refused:
+                if refused.kind != "late" or not more:
+                    raise
+            finally:
+                os.killpg(port.pid, signal.SIGKILL)
+                port.wait()
+            wrote.seek(0)
+            last = re.sub(r"\x1b\[[0-9;]*m|[^\n -~]", "", wrote.read().decode(errors="replace")).splitlines()[-12:]
+        with STUCK:
+            stuck(machine)
+            say("It hung, and another takes its place. What it wrote last to its serial port:", *(f"  {line}" for line in last))
+        remove(machine)
+
+
 def point_of(machine):
     """A point of a machine, and the disk to copy for one that starts from it.
     The machine itself is gone then."""
@@ -181,15 +217,17 @@ def events_of(machine):
     return [json.loads(line) for line in said.splitlines() if line.startswith(b"{")]
 
 
-def stuck():
-    """Says what the cluster knows of each machine that is to run and does not.
-    A demo that ends before its time says so: the machines are gone soon after,
-    and `slow` finds what the nodes wrote of them."""
-    late = [one["id"] for one in machines() if one["wanted"] == "running" and one["phase"] != "running"]
-    (LAB / "stuck.json").write_text(json.dumps(late) + "\n")
-    for machine in late:
-        say("", f"{machine} is to run and does not:", json.dumps(vx("machine", "get", machine)))
-        say(*(json.dumps(event) for event in events_of(machine)))
+def stuck(*late):
+    """Says what the cluster knows of these machines, or of each that is to run
+    and does not. A demo that ends before its time says so: the machines are
+    gone soon after, and `slow` finds what the nodes wrote of them."""
+    late = late or [one["id"] for one in machines() if one["wanted"] == "running" and one["phase"] != "running"]
+    with STUCK:
+        before = json.loads(NAMED.read_text()) if NAMED.exists() else []
+        NAMED.write_text(json.dumps(list(dict.fromkeys([*before, *late]))) + "\n")
+        for machine in late:
+            say("", f"{machine} is to run and does not:", json.dumps(vx("machine", "get", machine)))
+            say(*(json.dumps(event) for event in events_of(machine)))
 
 
 def before_its_time(kind, error, trace):

@@ -16,8 +16,8 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from lab import (CONTROLS, IDLE, LAB, Refused, clear, disks, ends, install, leader, machines, plugins, point_of, say, ssh,
-                 table, until, vx)
+from lab import (CONTROLS, IDLE, LAB, Refused, booted, clear, disks, ends, install, leader, machines, plugins, point_of, say,
+                 ssh, table, until, vx)
 
 SECONDS = 60
 KILLED_AFTER = (12, 36)
@@ -43,11 +43,10 @@ def asked(first, do):
             time.sleep(0.2)
 
 
-def ready(team, disk):
+def ready(team):
     """A point of a machine of the team's size, and disks for machines that
     start from it."""
-    source = vx("machine", "create", disk, *TEAMS[team], "--wait", *IDLE)["id"]
-    point, boot = point_of(source)
+    point, boot = point_of(booted(*TEAMS[team], *IDLE))
     return point, disks(40, of=boot)
 
 
@@ -115,7 +114,7 @@ clear()
 if "meter" not in plugins():
     install("meter")
 with ThreadPoolExecutor(len(TEAMS)) as pool:
-    points = list(pool.map(ready, TEAMS, disks(len(TEAMS))))
+    points = list(pool.map(ready, TEAMS))
 say(f"Three teams start and stop machines for {SECONDS} s, each through a control node of its own.")
 began = time.monotonic()
 with ThreadPoolExecutor(len(TEAMS)) as pool:

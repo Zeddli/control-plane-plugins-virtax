@@ -21,7 +21,7 @@ import sys
 import time
 
 from lab import LAB, SMALL, WORKERS
-from lab import clear, disks, ends, events_of, inside, install, plugins, point_of, say, ssh, table, until, vx
+from lab import booted, clear, disks, ends, events_of, inside, install, plugins, point_of, say, ssh, table, until, vx
 
 OWN = sys.argv[1:] == ["--own"]
 MACHINES = 10
@@ -63,7 +63,7 @@ def loaded(worker, since):
 
 def point():
     """A point of a machine that is gone again, with the memory on no worker."""
-    source = vx("machine", "create", disks(1)[0], *SMALL, "--wait", "--", "sh", "-c", WRITE)["id"]
+    source = booted(*SMALL, "--", "sh", "-c", WRITE)
     until("the machine has written to its memory", lambda: inside(source, "cat", "/written/all"))
     taken, boot = point_of(source)
     until(
