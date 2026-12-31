@@ -183,6 +183,10 @@ pub struct Real {
     /// every answer to its proposals was lost.
     #[cfg(test)]
     unsure_once: std::sync::atomic::AtomicBool,
+    /// For tests: the next grant is answered with no outcome and applied by
+    /// no node, as a node held by a build behind answers.
+    #[cfg(test)]
+    answered_none_once: std::sync::atomic::AtomicBool,
     /// For tests: where the loop of this worker's reports stands.
     #[cfg(test)]
     reports_seen: ReportsSeen,
@@ -366,8 +370,10 @@ struct Granted {
 
 /// What became of a grant proposed to the cluster.
 enum Fate {
-    /// Agreed, at this position of the log.
-    Agreed(virtax_cluster::Position),
+    /// Agreed: done, at this position of the log; or answered with no
+    /// outcome, as a node held by a build behind answers while it applies
+    /// nothing, and the nodes that do apply it may have refused it.
+    Agreed(Option<virtax_cluster::Position>),
     Refused(String),
     /// An answer was lost on some try: the cluster may or may not have made it.
     Unsure(String),
@@ -682,6 +688,8 @@ impl Real {
             #[cfg(test)]
             unsure_once: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
+            answered_none_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
             reports_seen,
             proof: proof.clone(),
             triggers,
@@ -769,6 +777,14 @@ impl Real {
     #[cfg(test)]
     pub fn hold_answers(&self, held: Option<Arc<tokio::sync::Notify>>) {
         *self.answers_held.lock().expect("a test's hold") = held;
+    }
+
+    /// For tests: the next grant is answered with no outcome and applied by
+    /// no node, as a node held by a build behind answers a proposal.
+    #[cfg(test)]
+    pub fn answer_the_next_grant_with_no_outcome(&self) {
+        self.answered_none_once
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// For tests: the next grant the cluster agrees is left unsure and not
@@ -2000,9 +2016,29 @@ impl Real {
             let _ = proposer.propose(change.clone()).await;
             unknown = true;
         }
+        #[cfg(test)]
+        let change = match self
+            .answered_none_once
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            true => cluster::Change {
+                change: Some(cluster::change::Change::Reported(nothing_kept_anew())),
+            },
+            false => change,
+        };
+        #[cfg(test)]
+        let answered_none = !matches!(
+            change.change,
+            Some(cluster::change::Change::Reported(cluster::Reported {
+                reported: Some(cluster::reported::Reported::Granted(_)),
+                ..
+            }))
+        );
         loop {
             match proposer.propose(change.clone()).await {
                 Ok((at, outcome)) => {
+                    #[cfg(test)]
+                    let outcome = outcome.filter(|_| !answered_none);
                     let _ = self.cluster.repository().reached(at).await;
                     self.changed.send_modify(|generation| *generation += 1);
                     return match outcome {
@@ -2012,7 +2048,8 @@ impl Real {
                         Some(virtax_cluster::apply::Outcome::Refused(refusal)) => {
                             Fate::Refused(refusal.reason)
                         }
-                        Some(virtax_cluster::apply::Outcome::Done(_)) | None => Fate::Agreed(at),
+                        Some(virtax_cluster::apply::Outcome::Done(_)) => Fate::Agreed(Some(at)),
+                        None => Fate::Agreed(None),
                     };
                 }
                 Err(error) => {
@@ -2353,7 +2390,7 @@ impl Real {
                 #[cfg(not(test))]
                 let left_unsure = false;
                 let unsure = matches!(fate, Fate::Unsure(_));
-                if let Fate::Agreed(at) = fate
+                if let Fate::Agreed(Some(at)) = fate
                     && !left_unsure
                 {
                     self.granted
