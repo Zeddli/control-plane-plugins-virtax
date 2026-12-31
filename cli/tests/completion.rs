@@ -548,12 +548,20 @@ fn each_powershell_completes_through_the_script() {
         ("vx disk get d-9", "d-91bc{logs, 512 MiB}"),
         ("vx disk list --label env=p", "env=prod{env=prod}"),
         (
+            "vx disk list --label=env=p",
+            "--label=env=prod{--label=env=prod}",
+        ),
+        (
             "vx machine create --block data=d-7",
             "data=d-7f3a{data, 20 GiB}",
         ),
         (
             "vx port route p-1 --to m-5e21:eth1",
             "m-5e21:eth1:{m-5e21:eth1:}",
+        ),
+        (
+            "vx port route p-1 --to m-5e21:",
+            "m-5e21:eth0:{m-5e21:eth0:} m-5e21:eth1:{m-5e21:eth1:}",
         ),
         (
             "vx disk from-image nginx --password s-12ab/t",
@@ -614,4 +622,236 @@ fn path_with_vx() -> std::ffi::OsString {
         &std::env::var_os("PATH").unwrap_or_default(),
     ));
     std::env::join_paths(paths).expect("a path")
+}
+
+/// What a real bash at a terminal of its own puts on the line when each line is typed and then a Tab: the script `vx
+/// completion bash` prints, read as a person's shell reads it. bash breaks a word at `=` and `:`; what it puts in is
+/// the whole value all the same. `VX_TEST_BASH` names another bash to run (an old one, as macOS's 3.2).
+#[cfg(unix)]
+#[test]
+fn bash_at_a_terminal_completes_the_parts_of_a_word_whole() {
+    let api = fake(10);
+    let Some(at) = api.at else { unreachable!() };
+    let lines = [
+        ("vx mach", "vx machine"),
+        ("vx completion f", "vx completion fish"),
+        ("vx disk get d-9", "vx disk get d-91bc"),
+        (
+            "vx disk list --label env=p",
+            "vx disk list --label env=prod",
+        ),
+        (
+            "vx disk list --label env=p --json\x02\x02\x02\x02\x02\x02\x02",
+            "vx disk list --label env=prod --json",
+        ),
+        (
+            "vx disk list --label=env=p",
+            "vx disk list --label=env=prod",
+        ),
+        (
+            "vx machine create --block data=d-7",
+            "vx machine create --block data=d-7f3a",
+        ),
+        (
+            "vx port route p-1 --to m-5e21:eth1",
+            "vx port route p-1 --to m-5e21:eth1:",
+        ),
+        (
+            "vx port route p-1 --to m-5e21:",
+            "vx port route p-1 --to m-5e21:eth",
+        ),
+    ];
+    let shell = std::env::var_os("VX_TEST_BASH").unwrap_or_else(|| "bash".into());
+    let typed = typed::Typing::start(
+        &shell,
+        &["--norc", "--noprofile", "-i"],
+        &[],
+        // `source <(…)` reads nothing in bash 3.2; `eval` reads the script in every bash.
+        "bind 'set bell-style none' 2>/dev/null; eval \"$(vx completion bash)\"",
+        "\"$(fc -ln -1)\"",
+        at,
+    );
+    let mut wrong = Vec::new();
+    for (line, wanted) in lines {
+        let got = typed.tab(line);
+        if got.trim_end() != wanted {
+            wrong.push(format!("{line:?} + Tab gave {got:?}, not {wanted:?}"));
+        }
+        // An answer that ends in `=` or `:` goes on, so no space after it.
+        if wanted.ends_with([':', '=']) && got.ends_with(' ') {
+            wrong.push(format!("{line:?} + Tab put a space after {wanted:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[cfg(unix)]
+mod typed {
+    use std::ffi::OsStr;
+    use std::io::{Read, Write};
+    use std::net::Ipv4Addr;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use nix::libc;
+    use nix::pty::{Winsize, openpty};
+
+    const WITHIN: Duration = Duration::from_secs(20);
+
+    /// A shell at a terminal of its own, started with ARGUMENTS so that no file of the person's own is read, and taught
+    /// by TEACH, the line that reads the script vx prints; LAST is what gives the line entered last.
+    pub struct Typing {
+        master: Mutex<std::fs::File>,
+        shown: Arc<Mutex<Vec<u8>>>,
+        child: Mutex<Child>,
+        asked: Mutex<usize>,
+        /// The words that give the line entered last, as the shell reads them.
+        last: &'static str,
+    }
+
+    impl Typing {
+        pub fn start(
+            shell: &OsStr,
+            arguments: &[&str],
+            environment: &[(&str, &str)],
+            teach: &str,
+            last: &'static str,
+            api: Ipv4Addr,
+        ) -> Self {
+            let size = Winsize {
+                ws_row: 40,
+                ws_col: 400,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let pty = openpty(Some(&size), None).expect("a pseudo-terminal");
+            let home = std::env::temp_dir().join("vx-completion-typed");
+            std::fs::create_dir_all(&home).expect("a home");
+            let slave = pty.slave;
+            let (stdin, stdout, stderr) = (
+                slave.try_clone().expect("the terminal"),
+                slave.try_clone().expect("the terminal"),
+                slave.try_clone().expect("the terminal"),
+            );
+            let mut command = Command::new(shell);
+            command
+                .args(arguments)
+                .env_clear()
+                .env("PATH", super::path_with_vx())
+                .env("HOME", &home)
+                .env("LOCALAPPDATA", &home)
+                .env("TERM", "dumb")
+                .env("PS1", "")
+                .env("INPUTRC", "/dev/null")
+                .env("VIRTAX_API", api.to_string())
+                .env("VIRTAX_API_KEY", "key")
+                .envs(environment.iter().copied())
+                .stdin(Stdio::from(stdin))
+                .stdout(Stdio::from(stdout))
+                .stderr(Stdio::from(stderr));
+            let raw = slave.as_raw_fd();
+            // SAFETY: setsid and TIOCSCTTY are async-signal-safe; the terminal is the shell's own.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::setsid() < 0 || libc::ioctl(raw, libc::TIOCSCTTY, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = command.spawn().expect("bash runs");
+            drop(slave);
+            let master = std::fs::File::from(pty.master);
+            let shown = Arc::new(Mutex::new(Vec::new()));
+            let mut reading = master.try_clone().expect("the terminal");
+            let filling = Arc::clone(&shown);
+            std::thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                while let Ok(read) = reading.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    filling
+                        .lock()
+                        .expect("what is shown")
+                        .extend_from_slice(&buffer[..read]);
+                }
+            });
+            let typing = Self {
+                master: Mutex::new(master),
+                shown,
+                child: Mutex::new(child),
+                asked: Mutex::new(0),
+                last,
+            };
+            typing.run(teach);
+            typing
+        }
+
+        fn send(&self, bytes: &[u8]) {
+            let mut master = self.master.lock().expect("the terminal");
+            master.write_all(bytes).expect("the terminal takes it");
+            master.flush().expect("the terminal takes it");
+        }
+
+        /// Runs `line` and waits until it is done.
+        fn run(&self, line: &str) {
+            let marker = self.next_marker();
+            self.send(format!("{line}\r").as_bytes());
+            self.send(format!("printf '%s\\n' '{marker}'\r").as_bytes());
+            self.wait_for(&format!("\n{marker}"));
+        }
+
+        fn next_marker(&self) -> String {
+            let mut asked = self.asked.lock().expect("a count");
+            *asked += 1;
+            format!("MARK{}", *asked)
+        }
+
+        fn wait_for(&self, wanted: &str) -> String {
+            let started = Instant::now();
+            loop {
+                let shown = String::from_utf8_lossy(&self.shown.lock().expect("what is shown"))
+                    .into_owned();
+                if shown.contains(wanted) {
+                    return shown;
+                }
+                assert!(
+                    started.elapsed() < WITHIN,
+                    "{wanted:?} never shown: {shown:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Types `line` and a Tab, and gives the line as it then stands: it is made a comment (Ctrl-A, `#`), entered,
+        /// and read back from the history.
+        pub fn tab(&self, line: &str) -> String {
+            self.send(line.as_bytes());
+            // The shell asks vx and puts the answer in before it reads the next key: what follows the Tab waits for it.
+            self.send(b"\t\x01#\r");
+            let marker = self.next_marker();
+            self.send(format!("printf '%s<%s>\\n' '{marker}' {}\r", self.last).as_bytes());
+            let shown = self.wait_for(&format!("\n{marker}<"));
+            let from = shown.rfind(&format!("\n{marker}<")).expect("the marker") + marker.len() + 2;
+            let rest = &shown[from..];
+            let to = rest
+                .find(">\r\n")
+                .or_else(|| rest.find(">\n"))
+                .expect("the end");
+            let got = rest[..to].trim_start();
+            got.strip_prefix('#').unwrap_or(got).to_owned()
+        }
+    }
+
+    impl Drop for Typing {
+        fn drop(&mut self) {
+            let mut child = self.child.lock().expect("bash");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
