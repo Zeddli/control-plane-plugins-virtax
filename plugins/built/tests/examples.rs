@@ -651,6 +651,27 @@ fn meter_adds_up_what_a_team_uses_and_tells_it_to_the_hour() {
         usage(&[("team", one), ("exact", "yes")]),
         [format!("{one} {} {}", 25 * 4_096 * HOUR, 25 * 2 * HOUR)]
     );
+    let days = [("team", one), ("by", "day")];
+    assert_eq!(
+        usage(&days),
+        [
+            "2026-01-01 team-00000 92.000 46.000",
+            "2026-01-02 team-00000 8.000 4.000"
+        ]
+    );
+    let prices = settings(&[("price.gib_hour", "0.005"), ("price.cpu_hour", "0.04")]);
+    let of = Settings {
+        of: prices.of,
+        ..of
+    };
+    let ran = calls(&meter, CallKind::Query, &called("usage", at, &days), &of);
+    assert_eq!(
+        rows(ran),
+        [
+            "2026-01-01 team-00000 92.000 46.000 2.3000",
+            "2026-01-02 team-00000 8.000 4.000 0.2000"
+        ]
+    );
 }
 
 /// Its hooks are far from what they may use at the sizes the limits are made
@@ -710,6 +731,21 @@ fn meter_has_fuel_to_spare_in_a_large_cluster() {
     println!("usage: {} fuel", ran.fuel);
     assert!(ran.fuel < limits::fuel::QUERY * 9 / 10, "{} fuel", ran.fuel);
     assert_eq!(rows(ran).len(), 750, "one answer holds them");
+    // With what it costs that is more than one holds, and so is each day by
+    // itself: it has the fuel to say so.
+    of.of = settings(&[("price.gib_hour", "0.005"), ("price.cpu_hour", "0.04")]).of;
+    for (args, says) in [
+        (&[][..], "the answer has 750 rows and "),
+        (&[("by", "day")], "these are more days than an answer has "),
+    ] {
+        let usage = called("usage", NOON + 4 * DAY, args);
+        let ran = calls(&meter, CallKind::Query, &usage, &of);
+        println!("usage {args:?}: {} fuel", ran.fuel);
+        assert!(ran.fuel < limits::fuel::QUERY * 9 / 10, "{} fuel", ran.fuel);
+        let refused = ran.answer.expect("it does not fail").refused;
+        let refused = refused.expect("it is too much");
+        assert!(refused.starts_with(says), "{refused}");
+    }
     let args = [("team", "team-00001"), ("to", "2025-12-31")];
     let usage = called("usage", NOON + 4 * DAY, &args);
     let ran = calls(&meter, CallKind::Query, &usage, &of);

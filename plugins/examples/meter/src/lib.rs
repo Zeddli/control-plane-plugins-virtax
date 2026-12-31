@@ -19,6 +19,11 @@
 //!
 //! All of it is whole numbers: mebibytes times milliseconds, and processors
 //! times milliseconds. A row holds five hundred years of a tebibyte.
+//!
+//! An operator may give a price for a gibibyte of memory and for a processor,
+//! each for an hour, and is told then what each team's use comes to. The rows
+//! have what was used and no money, so it is always reckoned at the prices
+//! that are set when somebody asks.
 
 #![no_std]
 
@@ -36,9 +41,11 @@ plugin! {
     hooks: { init, event },
     settings: {
         "label": "The label whose value names the team a machine belongs to: team when it is not set",
+        "price.gib_hour": "What a GiB of memory costs for an hour, such as 0.005, in any currency",
+        "price.cpu_hour": "What a processor costs for an hour, such as 0.04",
     },
     calls: {
-        query usage: "What each team used: from and to are days such as 2026-12-30, team is one team, exact=yes gives whole numbers",
+        query usage: "What each team used, and what that costs: from and to are days such as 2026-12-30, team is one team, by=day tells each day by itself, exact=yes gives whole numbers",
         command forget: "Deletes the days before the one that before names, such as 2026-12-30",
     },
 }
@@ -77,12 +84,17 @@ fn now_of(team: &str) -> String {
     [NOW, team].concat()
 }
 
-/// The milliseconds of a day.
-const DAY: u64 = 24 * 60 * 60 * 1_000;
+/// The milliseconds of an hour, and of a day.
+const HOUR: u64 = 60 * 60 * 1_000;
+const DAY: u64 = 24 * HOUR;
 
 /// The days one `forget` deletes at most, times the teams: as many as its
 /// fuel is sure to suffice for.
 const FORGETS: usize = 2_500;
+
+/// The days one `usage` tells of by themselves at most, times the teams: more
+/// than an answer has room for.
+const TELLS: usize = 2_000;
 
 fn label(cluster: &Cluster) -> String {
     let label = cluster.setting("label");
@@ -95,11 +107,19 @@ fn label(cluster: &Cluster) -> String {
 /// ran, and begins anew.
 fn init(init: &Init, cluster: &Cluster) -> Verdict {
     for Label { key, value } in &init.settings {
-        if key != "label" {
-            return refuse!("there is no setting {key}: the only one is label");
-        }
-        if value.is_empty() {
-            return refuse!("label names no label");
+        match key.as_str() {
+            "label" if value.is_empty() => return refuse!("label names no label"),
+            Prices::MEMORY | Prices::CPUS if price_of(value).is_none() => {
+                return refuse!("{key} must be a price such as 0.005, not {value:?}");
+            }
+            "label" | Prices::MEMORY | Prices::CPUS => {}
+            _ => {
+                return refuse!(
+                    "there is no setting {key}: there are label, {} and {}",
+                    Prices::MEMORY,
+                    Prices::CPUS
+                );
+            }
         }
     }
     let label = label(cluster);
@@ -155,54 +175,50 @@ fn event(events: &Events, cluster: &Cluster) {
 }
 
 fn usage(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
-    let mut asked = Asked::default();
-    for argument in &call.args {
-        let value = argument.value.as_str();
-        match argument.name.as_str() {
-            "from" => asked.from = Some(day_of(value)?),
-            "to" => asked.to = Some(day_of(value)?),
-            "team" => asked.team = Some(kept_as(String::from(value))),
-            "exact" => asked.exact = value == "yes",
-            other => {
-                return Err(format!(
-                    "there is no argument {other}: it takes from, to, team and exact"
-                ));
-            }
-        }
-    }
-    let mut teams: BTreeMap<String, Used> = BTreeMap::new();
-    let mut add = |team: &str, days: &Days| {
-        let many = asked.of(days);
-        if many > 0 && asked.team.as_deref().is_none_or(|asked| asked == team) {
-            let used = teams.entry(String::from(team)).or_default();
-            used.add(&days.used.times(many));
-        }
+    let mut told = Told {
+        asked: Asked::of(call)?,
+        used: BTreeMap::new(),
     };
     let mut read = Reader::default();
     for row in cluster.rows(USED) {
         if let Some((days, team)) = read.row(&row) {
-            add(team, &days);
+            told.add(team, &days)?;
         }
     }
     // What runs since the last change is on no day's row yet.
     for (team, runs) in running(cluster) {
-        runs.by_day(call.at).for_each(|days| add(&team, &days));
+        runs.by_day(call.at)
+            .try_for_each(|days| told.add(&team, &days))?;
     }
+    let Told { asked, used } = told;
+    let [of_memory, of_cpus] = match asked.exact {
+        true => ["mib_ms", "cpu_ms"],
+        false => ["gib_hours", "cpu_hours"],
+    };
+    let prices = Prices::set(cluster).filter(|_| !asked.exact);
     let mut answer = Answer::new();
-    for (team, used) in &teams {
-        let Used { memory, cpus } = used;
-        match asked.exact {
-            true => answer.row(&[
-                ("team", team),
-                ("mib_ms", &memory.to_string()),
-                ("cpu_ms", &cpus.to_string()),
-            ]),
-            false => answer.row(&[
-                ("team", team),
-                ("gib_hours", &Hours::of(*memory, 1_024).to_string()),
-                ("cpu_hours", &Hours::of(*cpus, 1).to_string()),
-            ]),
+    for (of, used) in &used {
+        let (day, team) = match asked.by_day {
+            true => of.split_once('/').unwrap_or_default(),
+            false => ("", of.as_str()),
+        };
+        let (memory, cpus) = match asked.exact {
+            true => (used.memory.to_string(), used.cpus.to_string()),
+            false => (
+                Hours::of(used.memory, 1_024).to_string(),
+                Hours::of(used.cpus, 1).to_string(),
+            ),
+        };
+        let cost = prices.as_ref().map(|prices| prices.of(used));
+        let mut row = Vec::with_capacity(5);
+        if asked.by_day {
+            row.push(("day", day));
         }
+        row.extend([("team", team), (of_memory, &memory), (of_cpus, &cpus)]);
+        if let Some(cost) = &cost {
+            row.push(("cost", cost));
+        }
+        answer.row(&row);
     }
     Ok(answer)
 }
@@ -213,17 +229,123 @@ struct Asked {
     from: Option<u64>,
     to: Option<u64>,
     team: Option<String>,
+    by_day: bool,
     exact: bool,
 }
 
 impl Asked {
-    /// How many of these days it is about.
-    fn of(&self, days: &Days) -> u64 {
+    fn of(call: &Call) -> Result<Self, String> {
+        let mut asked = Self::default();
+        for argument in &call.args {
+            let value = argument.value.as_str();
+            match argument.name.as_str() {
+                "from" => asked.from = Some(day_of(value)?),
+                "to" => asked.to = Some(day_of(value)?),
+                "team" => asked.team = Some(kept_as(String::from(value))),
+                "by" if value == "day" => asked.by_day = true,
+                "by" => return Err(format!("it tells by day, and not by {value:?}")),
+                "exact" => asked.exact = value == "yes",
+                other => {
+                    return Err(format!(
+                        "there is no argument {other}: it takes from, to, team, by and exact"
+                    ));
+                }
+            }
+        }
+        Ok(asked)
+    }
+
+    /// Those of these days that it is about: the first, and the one after the
+    /// last. When it is about none, that is not after the first.
+    fn days(&self, days: &Days) -> (u64, u64) {
         let from = self.from.map_or(days.first, |from| from.max(days.first));
         let end = days.first + days.many;
-        let end = self.to.map_or(end, |to| end.min(to + 1));
-        end.saturating_sub(from)
+        (from, self.to.map_or(end, |to| end.min(to + 1)))
     }
+}
+
+/// What was found of what somebody wants to know.
+struct Told {
+    asked: Asked,
+    /// What was used by each team, or on each day by each team: `<day>/<team>`.
+    used: BTreeMap<String, Used>,
+}
+
+impl Told {
+    /// Adds what `team` used on `days`, as far as somebody asked for it.
+    fn add(&mut self, team: &str, days: &Days) -> Result<(), String> {
+        let asked = &self.asked;
+        if asked.team.as_deref().is_some_and(|asked| asked != team) {
+            return Ok(());
+        }
+        let (from, end) = asked.days(days);
+        if from < end && !asked.by_day {
+            let used = self.used.entry(String::from(team)).or_default();
+            used.add(&days.used.times(end - from));
+            return Ok(());
+        }
+        for day in from..end {
+            if self.used.len() > TELLS {
+                return Err(String::from(
+                    "these are more days than an answer has room for: ask for fewer, or for one team",
+                ));
+            }
+            let of = [&Date(day).text(), "/", team].concat();
+            self.used.entry(of).or_default().add(&days.used);
+        }
+        Ok(())
+    }
+}
+
+/// What a gibibyte of memory and a processor cost for an hour, in billionths
+/// of whatever the operator reckons in.
+struct Prices {
+    memory: u64,
+    cpus: u64,
+}
+
+impl Prices {
+    /// The settings that have them.
+    const MEMORY: &str = "price.gib_hour";
+    const CPUS: &str = "price.cpu_hour";
+
+    /// Those that are set, and nought for the one that is not: none when
+    /// neither is.
+    fn set(cluster: &Cluster) -> Option<Self> {
+        let price = |of: &str| cluster.setting(of).text().and_then(price_of);
+        match (price(Self::MEMORY), price(Self::CPUS)) {
+            (None, None) => None,
+            (memory, cpus) => Some(Self {
+                memory: memory.unwrap_or(0),
+                cpus: cpus.unwrap_or(0),
+            }),
+        }
+    }
+
+    /// What `used` comes to, to four decimals.
+    fn of(&self, used: &Used) -> String {
+        let cost = |used: u64, price: u64| u128::from(used).saturating_mul(u128::from(price));
+        // The memory is in mebibytes, and all of it in milliseconds.
+        let memory = cost(used.memory, self.memory);
+        let cpus = cost(used.cpus, self.cpus).saturating_mul(1_024);
+        let unit = 1_024 * u128::from(HOUR) * 100_000;
+        let sum = memory.saturating_add(cpus).saturating_add(unit / 2) / unit;
+        let sum = u64::try_from(sum).unwrap_or(u64::MAX);
+        format!("{}.{:04}", sum / 10_000, sum % 10_000)
+    }
+}
+
+/// The price that `text` says, in billionths: it has nine decimals at most,
+/// and no more letters than its digits and its point.
+fn price_of(text: &str) -> Option<u64> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, "0"));
+    let digits = |text: &str| text.bytes().all(|letter| letter.is_ascii_digit());
+    if !digits(whole) || !digits(part) || part.len() > 9 {
+        return None;
+    }
+    let billionths = part.parse::<u64>().ok()? * 10_u64.pow(9 - part.len() as u32);
+    let whole = whole.parse::<u64>().ok()?;
+    whole.checked_mul(1_000_000_000)?.checked_add(billionths)
 }
 
 fn forget(call: &Call, cluster: &Cluster) -> Result<Answer, String> {
@@ -466,7 +588,7 @@ impl Hours {
     /// The hours in so many milliseconds times a unit that `units` make one
     /// of.
     fn of(milliseconds: u64, units: u64) -> Self {
-        let thousandth = 3_600 * units;
+        let thousandth = HOUR / 1_000 * units;
         Self(milliseconds.saturating_add(thousandth / 2) / thousandth)
     }
 }
@@ -548,10 +670,9 @@ mod tests {
     use lockstep_plugin::prelude::*;
     use lockstep_plugin::trial::{Trial, running};
 
-    use super::{DAY, Date, day_of};
+    use super::{DAY, Date, HOUR, Prices, Used, day_of, price_of};
 
     const GIB: u64 = 1 << 30;
-    const HOUR: u64 = 60 * 60 * 1_000;
 
     fn machine(id: &str, team: &str, cpus: u32, gib: u64) -> Machine {
         Machine {
@@ -639,6 +760,144 @@ mod tests {
         trial.event(super::event, running("d", &[]));
         trial.passes(HOUR);
         assert_eq!(usage(&mut trial, &[]), ["blue 2.000 2.000"]);
+    }
+
+    #[test]
+    fn a_price_says_what_each_team_comes_to() {
+        let mut trial = Trial::new().at(midnight());
+        let _ = trial.init(super::init);
+        trial.event(super::event, machine("a", "blue", 2, 4));
+        trial.event(super::event, machine("b", "red", 1, 1));
+        trial.passes(10 * HOUR);
+        let cost = |trial: &mut Trial<'_>, args: &[(&str, &str)]| -> Vec<String> {
+            let answer = trial.query(super::usage, args).expect("an answer");
+            answer.values("cost").map(String::from).collect()
+        };
+        assert_eq!(cost(&mut trial, &[]), ["", ""], "nobody set a price");
+        let mut trial = trial.setting("price.gib_hour", "0.005");
+        assert_eq!(cost(&mut trial, &[]), ["0.2000", "0.0500"], "memory alone");
+        // 40 GiB hours and 20 processor hours, and 10 of each.
+        let mut trial = trial.setting("price.cpu_hour", "0.04");
+        assert_eq!(cost(&mut trial, &[]), ["1.0000", "0.4500"]);
+        assert_eq!(cost(&mut trial, &[("team", "red")]), ["0.4500"]);
+        let exact = [("team", "red"), ("exact", "yes")];
+        assert_eq!(cost(&mut trial, &exact), [""], "whole numbers are not sums");
+        // A year of it, at a price with as many decimals as one may have.
+        trial.passes(365 * DAY - 10 * HOUR);
+        let mut trial = trial
+            .setting("price.gib_hour", "0.123456789")
+            .setting("price.cpu_hour", "1000000");
+        let red = [("team", "red")];
+        assert_eq!(cost(&mut trial, &red), ["8760001081.4815"]);
+    }
+
+    #[test]
+    fn a_cost_is_rounded_to_its_fourth_decimal() {
+        let prices = |memory: &str, cpus: &str| Prices {
+            memory: price_of(memory).expect("a price"),
+            cpus: price_of(cpus).expect("a price"),
+        };
+        let hour = |mebibytes: u64, cpus: u64| Used {
+            memory: mebibytes * HOUR,
+            cpus: cpus * HOUR,
+        };
+        assert_eq!(prices("0", "0").of(&hour(1_024, 1)), "0.0000");
+        assert_eq!(prices("0.00005", "0").of(&hour(1_024, 1)), "0.0001");
+        assert_eq!(prices("0.000049999", "0").of(&hour(1_024, 1)), "0.0000");
+        assert_eq!(prices("0.5", "0").of(&hour(1, 0)), "0.0005");
+        assert_eq!(prices("1", "2.5").of(&hour(512, 3)), "8.0000");
+        // Whatever a price is and whatever was used, it is a number.
+        let most = Used {
+            memory: u64::MAX,
+            cpus: u64::MAX,
+        };
+        let price = "18446744073.709551615";
+        assert_eq!(price_of(price), Some(u64::MAX));
+        assert_eq!(prices(price, price).of(&most), "1844674407370955.1615");
+    }
+
+    #[test]
+    fn a_price_has_nine_decimals_at_most() {
+        for (text, billionths) in [
+            ("0", 0),
+            ("5", 5_000_000_000),
+            ("0.005", 5_000_000),
+            ("0.04", 40_000_000),
+            ("12.000000001", 12_000_000_001),
+            ("007.10", 7_100_000_000),
+        ] {
+            assert_eq!(price_of(text), Some(billionths), "{text}");
+        }
+        for wrong in [
+            "",
+            ".",
+            ".5",
+            "5.",
+            "-1",
+            "+1",
+            "1,5",
+            "1e3",
+            "$5",
+            " 5",
+            "0.0000000001",
+            "18446744073.709551616",
+            "99999999999",
+            "1.2.3",
+        ] {
+            assert_eq!(price_of(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn each_day_is_told_by_itself_when_somebody_asks_for_that() {
+        let mut trial = Trial::new()
+            .at(midnight() + 6 * HOUR)
+            .setting("price.cpu_hour", "0.5");
+        let _ = trial.init(super::init);
+        trial.event(super::event, machine("a", "blue", 1, 2));
+        trial.passes(12 * HOUR);
+        trial.event(super::event, machine("b", "red", 2, 1));
+        trial.passes(3 * DAY);
+        trial.event_removal(super::event, "b");
+        trial.passes(HOUR);
+        let days = |trial: &mut Trial<'_>, args: &[(&str, &str)]| -> Vec<String> {
+            let args = [&[("by", "day")], args].concat();
+            let answer = trial.query(super::usage, &args).expect("an answer");
+            let columns = ["day", "team", "gib_hours", "cpu_hours", "cost"];
+            let columns = columns.map(|of| answer.values(of).collect::<Vec<_>>());
+            (0..columns[0].len())
+                .map(|row| columns.each_ref().map(|column| column[row]).join(" "))
+                .collect()
+        };
+        let all = [
+            "2026-12-30 blue 36.000 18.000 9.0000",
+            "2026-12-30 red 6.000 12.000 6.0000",
+            "2026-12-31 blue 48.000 24.000 12.0000",
+            "2026-12-31 red 24.000 48.000 24.0000",
+            "2027-01-01 blue 48.000 24.000 12.0000",
+            "2027-01-01 red 24.000 48.000 24.0000",
+            "2027-01-02 blue 38.000 19.000 9.5000",
+            "2027-01-02 red 18.000 36.000 18.0000",
+        ];
+        assert_eq!(days(&mut trial, &[]), all);
+        let some = [("from", "2026-12-31"), ("to", "2027-01-01")];
+        assert_eq!(days(&mut trial, &some), all[2..6]);
+        let red = [("team", "red"), ("to", "2026-12-30")];
+        assert_eq!(days(&mut trial, &red), all[1..2]);
+        // Six years of days are more than an answer holds, a month is not.
+        trial.passes(6 * 365 * DAY);
+        let blue = [("by", "day"), ("team", "blue")];
+        let refused = trial.query(super::usage, &blue).expect_err("too many");
+        assert_eq!(
+            refused,
+            "these are more days than an answer has room for: ask for fewer, or for one team"
+        );
+        let march = [
+            ("team", "blue"),
+            ("from", "2028-03-01"),
+            ("to", "2028-03-31"),
+        ];
+        assert_eq!(days(&mut trial, &march).len(), 31);
     }
 
     #[test]
@@ -841,15 +1100,24 @@ mod tests {
         assert_eq!(init("label", ""), refuse!("label names no label"));
         assert_eq!(
             init("lable", "owner"),
-            refuse!("there is no setting lable: the only one is label")
+            refuse!(
+                "there is no setting lable: there are label, price.gib_hour and price.cpu_hour"
+            )
+        );
+        assert_eq!(init("price.gib_hour", "0.005"), Verdict::Allow);
+        assert_eq!(init("price.cpu_hour", "4"), Verdict::Allow);
+        assert_eq!(
+            init("price.cpu_hour", "four cents"),
+            refuse!("price.cpu_hour must be a price such as 0.005, not \"four cents\"")
         );
         let mut trial = Trial::new();
         for (name, value, why) in [
             (
                 "since",
                 "2026-12-30",
-                "there is no argument since: it takes from, to, team and exact",
+                "there is no argument since: it takes from, to, team, by and exact",
             ),
+            ("by", "hour", "it tells by day, and not by \"hour\""),
             (
                 "from",
                 "yesterday",

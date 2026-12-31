@@ -82,9 +82,22 @@ green  0.003      0.003
 ```
 
 - `meter` counts a machine from when it is to run until it is to stop, a paused one included. A machine without the label is on nobody's sum.
-- `from` and `to` are days, in UTC, and both count. `team=blue` asks for one team. `exact=yes` gives whole numbers, of mebibytes and of processors, each times milliseconds. They are the same on every node.
+- `from` and `to` are days, in UTC, and both count. `team=blue` asks for one team, and `by=day` for each day by itself. `exact=yes` gives whole numbers, of mebibytes and of processors, each times milliseconds. They are the same on every node.
 - An answer holds 64 KiB, some hundreds of teams. With more, ask for one team at a time.
 - `vx plugin call meter forget before=2026-12-01` deletes the days before that one, 2,500 rows at a time. Its answer says whether there is more.
+
+Give `meter` prices, and it says what each team comes to:
+
+```
+$ vx plugin set meter price.gib_hour=0.005 price.cpu_hour=0.04
+$ vx plugin call meter usage
+TEAM   GIB HOURS  CPU HOURS  COST
+blue   40.000     20.000     1.0000
+green  10.000     10.000     0.4500
+```
+
+- `price.gib_hour` is for a GiB of memory and `price.cpu_hour` for a processor, each for an hour, in whatever currency you reckon in.
+- `meter` keeps what was used and no money. So a new price holds for the days that are past, too.
 
 `vx plugin get` lists what a plugin can be called for. A query is answered by the node that is asked, from what it has agreed. A command is a change in the log, like any other.
 

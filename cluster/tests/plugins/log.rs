@@ -666,9 +666,11 @@ impl Log {
         }
     }
 
-    /// A meter is off for a while, counts by another label, and forgets.
+    /// A meter is off for a while, counts by another label and at other
+    /// prices, and forgets.
     fn a_meter_comes_and_goes(&mut self) {
-        let plugin = self.install(Module::Meter, &[]);
+        let price = ("price.gib_hour", String::from("0.005"));
+        let plugin = self.install(Module::Meter, &[price]);
         self.machine();
         self.mode(plugin.clone(), PluginMode::Off);
         self.some_machine_goes_on();
@@ -680,7 +682,7 @@ impl Log {
         };
         self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
             plugin: plugin.clone(),
-            set: set(&[("label", label)]),
+            set: set(&[("label", label), ("price.cpu_hour", String::from("0.04"))]),
             unset: Vec::new(),
         }));
         self.machine();
