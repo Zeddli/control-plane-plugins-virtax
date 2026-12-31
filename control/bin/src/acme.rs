@@ -82,14 +82,16 @@ fn said(problem: &Problem) -> String {
 const KEPT_AT_MOST: Duration = Duration::from_secs(7 * 86_400);
 
 /// Whether `problem`, answered to an ask of an order kept since `at`, makes
-/// the cluster forget the order. A busy or failing authority (any 5xx, a 429
-/// such as rateLimited, a 408), or one whose answer names no status but a
-/// passing trouble (rateLimited, serverInternal, badNonce), may still answer
-/// for it later: the order is kept, so that no second one is made while the
-/// first may still be. Any other refusal forgets it (404 and 410 that it is
-/// gone; 403 unauthorized that it is not this account's; any other 4xx,
-/// malformed or accountDoesNotExist among them), and so does any problem
-/// once the order is seven days old.
+/// the cluster forget the order. instant-acme hands up the body's own
+/// problem and not the answer's HTTP status, so a busy authority or a proxy
+/// before it (a 503 or a 429 whose body names no status, or is `{}`) comes
+/// as a problem with no status: such a one is kept unless its type says the
+/// order is gone (malformed, unauthorized, accountDoesNotExist). With a
+/// status, any 4xx but 408 and 429 forgets it (404 and 410 that it is gone,
+/// 403 that it is not this account's, any other refusal), and a 5xx, 429 or
+/// 408 keeps it. A passing trouble keeps it at any status, by its type
+/// (badNonce, which instant-acme hands up with a 400 once its own tries are
+/// spent; rateLimited). And any problem forgets an order seven days old.
 fn gone(problem: &Problem, at: i64) -> bool {
     if since(at) >= KEPT_AT_MOST {
         return true;
@@ -98,11 +100,17 @@ fn gone(problem: &Problem, at: i64) -> bool {
         .r#type
         .as_deref()
         .and_then(|kind| kind.strip_prefix("urn:ietf:params:acme:error:"));
+    if matches!(kind, Some("badNonce" | "rateLimited")) {
+        return false;
+    }
     match problem.status {
         Some(408 | 429) => false,
         Some(400..=499) => true,
         Some(_) => false,
-        None => !matches!(kind, Some("rateLimited" | "serverInternal" | "badNonce")),
+        None => matches!(
+            kind,
+            Some("malformed" | "unauthorized" | "accountDoesNotExist")
+        ),
     }
 }
 
