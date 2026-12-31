@@ -714,14 +714,15 @@ impl Engine {
             tracing::info!(%volume, "a volume not open here is taken back: nothing of it was let go here");
             return Ok(());
         };
-        if let Some(live) = disk.chain().live.clone() {
+        let live = disk.chain().live.clone();
+        if let Some(live) = &live {
             // Taken back by the worker it came from, with no one having
             // written it since: what lies past its end is no one's.
             live.unwritten_past_end();
             live.resume();
             tracing::info!(%volume, live = %live.name, "a released volume is taken back and goes on here");
         }
-        self.give_back_held_strays(volume);
+        self.give_back_held_strays(volume, live);
         Ok(())
     }
 

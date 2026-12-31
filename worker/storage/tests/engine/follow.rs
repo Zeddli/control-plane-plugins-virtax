@@ -1605,7 +1605,50 @@ fn strays_of_a_held_layer_are_given_back_only_once_it_is_resumed() {
     thread::sleep(Duration::from_millis(300));
     assert!(!given_back(since), "not given back while held");
     engine.resume(&volume).expect("resumed");
+    let until = Instant::now() + Duration::from_secs(5);
+    while !given_back(since) && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
+    }
     assert!(given_back(since), "given back once resumed");
+    model.check(&disk);
+}
+
+/// A stray of a held layer judged at its open is judged again at its
+/// resume: one the record no longer holds here for the layer by then (given
+/// back, and granted to another worker or to this one again) is not given
+/// back, as its give-back could free it under a segment written there.
+#[test]
+fn a_stray_of_a_held_layer_that_is_no_longer_held_here_at_its_resume_is_not_given_back() {
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    let mut model = Model::new(SIZE);
+    switched_to_worker_1(&place, &mut model);
+    let stray = held_stray(&place, "worker-1", "v-0");
+    let engine = place.worker("worker-1");
+    let since = place.record.told().len();
+    let disk = engine.warm_until_resumed(&volume).expect("a held open");
+    assert!(disk.held());
+    {
+        let mut state = place.record.state.lock().expect("record");
+        for segment in &mut state.segments {
+            if (segment.on.clone(), segment.at) == stray {
+                segment.usage = Use::Held {
+                    by: NodeName::from("worker-0"),
+                    layer: AnyLayer::Disk(LayerName::from("v-1")),
+                };
+            }
+        }
+    }
+    engine.resume(&volume).expect("resumed");
+    thread::sleep(Duration::from_millis(500));
+    let given: Vec<Told> = place.record.told()[since..]
+        .iter()
+        .filter(
+            |told| matches!(told, Told::GivenBack { segments, .. } if segments.contains(&stray)),
+        )
+        .cloned()
+        .collect();
+    assert!(given.is_empty(), "not given back: {given:?}");
     model.check(&disk);
 }
 
