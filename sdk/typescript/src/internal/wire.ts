@@ -309,6 +309,40 @@ export function waitForLeaderUpTo(ms: number | undefined): void {
   leaderWaitNow = ms ?? leaderWait;
 }
 
+// A call whose answer is due at once is answered within 60 s, or fails as its connection lost and is given up: a stream
+// lost while its connection lives (pings answered, the socket open) is otherwise waited on for ever, as some bun before
+// 1.3.7 loses one in a hundred on a connection that is kept. An upload has the 60 s from the last piece it sent, a read
+// from the last piece it was given, and a call both ways for its headers from its first message. A call that waits by
+// design, a wait, a follow, an exec or a tunnel, has no such bound of its own.
+export const answerWithin = 60_000;
+let answerWithinNow = answerWithin;
+
+export function answerWithinUpTo(ms: number | undefined): void {
+  answerWithinNow = ms ?? answerWithin;
+}
+
+/** The calls of one answer that answer when something is done, however long that takes. */
+export const waitsByDesign: ReadonlySet<string> = new Set(["Certificate.Ready", "Disk.Ready", "Host.Ready", "Point.Ready", "Access.Paired"]);
+
+/** The bound of a call's answer: armed, it gives the call up as its connection lost once the bound has passed. */
+class Silence {
+  lost = false;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  arm(call: grpc.Call): void {
+    this.clear();
+    this.#timer = setTimeout(() => {
+      this.lost = true;
+      call.cancel();
+    }, answerWithinNow);
+  }
+
+  clear(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+}
+
 const firstPause = 200;
 const longestPause = 1_000;
 
@@ -404,6 +438,25 @@ const outsideOptions: grpc.ChannelOptions = { "grpc-node.flow_control_window": f
 
 function hostPort(address: string, port: number): string {
   return address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`;
+}
+
+/** What the SDK says of a bun before 1.3.7, which loses one call in a hundred on a connection that is kept, or nothing. */
+export function bunSays(version: string | undefined): string | undefined {
+  const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
+  if (parts === null) return undefined;
+  const [major, minor, patch] = parts.slice(1).map(Number) as [number, number, number];
+  const older = major !== 1 ? major < 1 : minor !== 3 ? minor < 3 : patch < 7;
+  return older ? `virtax: bun ${version} loses one call in a hundred on a connection that is kept; bun 1.3.7 or later mends it` : undefined;
+}
+
+let bunTold = false;
+
+/** Said once, on stderr, as the first client connects under such a bun; it still connects. */
+export function tellOfBun(): void {
+  if (bunTold) return;
+  bunTold = true;
+  const said = bunSays((process.versions as { bun?: string }).bun);
+  if (said !== undefined) console.warn(said);
 }
 
 export interface Cancel {
@@ -526,15 +579,16 @@ export class Wire {
     }
   }
 
-  #plain(what: "does-not-answer" | "broke" | "untrusted" | "misnamed"): VirtaxError {
+  #plain(what: "does-not-answer" | "broke" | "silent" | "untrusted" | "misnamed"): VirtaxError {
     const at = this.#outside === undefined ? undefined : `the API at ${this.#outside}`;
     const messages = {
       "does-not-answer": at === undefined ? "no control node of the API answers" : `${at} does not answer`,
       broke: at === undefined ? "the connection to a control node broke before it answered" : `the connection to ${at} broke before it answered`,
+      silent: `${at ?? "the control node"} did not answer within ${answerWithinNow / 1000} s, so the call is taken as its connection lost and given up`,
       untrusted: `${at} shows a certificate that is not trusted here`,
       misnamed: `${at} shows a certificate for another name`,
     };
-    const codes = { "does-not-answer": "api-unreachable", broke: "connection-lost", untrusted: "certificate-refused", misnamed: "certificate-refused" } as const;
+    const codes = { "does-not-answer": "api-unreachable", broke: "connection-lost", silent: "connection-lost", untrusted: "certificate-refused", misnamed: "certificate-refused" } as const;
     return new VirtaxError({ class: "unavailable", code: codes[what], message: messages[what] });
   }
 
@@ -585,8 +639,15 @@ export class Wire {
         }
         // Given up between the connection and the call: nothing is sent.
         if (signal?.aborted) return reject(signal.reason);
-        const call = client.makeUnaryRequest(found.path, found.requestSerialize, found.responseDeserialize, request, this.#metadata, options, (error, answer) => {
+        const bounded = !waitsByDesign.has(operation) && options.deadline === undefined;
+        const timed = bounded ? { ...options, deadline: Date.now() + answerWithinNow } : options;
+        const call = client.makeUnaryRequest(found.path, found.requestSerialize, found.responseDeserialize, request, this.#metadata, timed, (error, answer) => {
           signal?.removeEventListener("abort", abort);
+          if (error && bounded && error.code === grpc.status.DEADLINE_EXCEEDED && !signal?.aborted) {
+            const failure = this.#plain("silent");
+            watching?.failed(operation, failure);
+            return reject(failure);
+          }
           const pause = error ? waiting.again(error) : undefined;
           if (error && pause !== undefined && !this.#closed) {
             void pausing(pause, signal).then((going) => (going && !this.#closed ? void attempt() : give(error)));
@@ -651,10 +712,12 @@ export class Wire {
     reject: (error: unknown) => void,
   ): void {
     {
+      const silence = new Silence();
       const call = this.#held(client.makeClientStreamRequest(found.path, found.requestSerialize, found.responseDeserialize, this.#metadata, options, (error, answer) => {
         signal?.removeEventListener("abort", abort);
+        silence.clear();
         if (error) {
-          const failure = this.#failed(error);
+          const failure = silence.lost && !signal?.aborted ? this.#plain("silent") : this.#failed(error);
           watching?.failed(operation, failure);
           reject(failure);
         } else {
@@ -668,7 +731,10 @@ export class Wire {
       let answered = false;
       call.once("status", () => {
         answered = true;
+        silence.clear();
       });
+      // The answer is due within the bound from the last piece sent, the end included.
+      silence.arm(call);
       void (async () => {
         try {
           for await (const request of requests) {
@@ -680,6 +746,7 @@ export class Wire {
             } catch {
               return;
             }
+            silence.arm(call);
             if (full) await new Promise((drained) => {
               call.once("drain", drained);
               call.once("close", drained);
@@ -694,7 +761,8 @@ export class Wire {
     }
   }
 
-  stream(service: string, name: string, request: object, cancel?: Cancel): AsyncIterable<any> {
+  /** A server stream; `dueAtOnce` gives each of its answers, and its end, the bound from the one before. */
+  stream(service: string, name: string, request: object, cancel?: Cancel, dueAtOnce = false): AsyncIterable<any> {
     const found = method(service, name);
     try {
       asGiven(protos().root, found.path, request);
@@ -719,7 +787,7 @@ export class Wire {
       call.on("error", () => {});
       return call;
     };
-    return this.#answers(`${service}.${name}`, open, signal, waiting, true, true);
+    return this.#answers(`${service}.${name}`, open, signal, waiting, true, true, undefined, dueAtOnce ? new Silence() : undefined, true);
   }
 
   /** Opens a server stream and answers once the server has started it, so that what happens from then on is in it. */
@@ -776,6 +844,8 @@ export class Wire {
     // Once the API has ended the call (a command is over, a tunnel's other end has closed), what is still sent is let
     // fall: what the call answered up to then is read whole, and nothing said after it fails.
     let over = false;
+    // Its headers are due within the bound from its first message, as a server can answer them only once it has that.
+    const silence = new Silence();
     let headers: () => void = () => {};
     const answered = new Promise<void>((resolve) => {
       headers = resolve;
@@ -784,8 +854,12 @@ export class Wire {
       if (call === undefined) {
         call = this.#held(this.#client().makeBidiStreamRequest(found.path, found.requestSerialize, found.responseDeserialize, this.#metadata, options));
         call.on("error", () => {});
-        call.once("metadata", () => headers());
+        call.once("metadata", () => {
+          silence.clear();
+          headers();
+        });
         call.once("status", (status: grpc.StatusObject) => {
+          silence.clear();
           over = true;
           if (status.code === grpc.status.OK) headers();
         });
@@ -798,7 +872,7 @@ export class Wire {
     return {
       // Given up, a call to a command or a guest's service fails as given up: its end is never taken for the end of
       // the command or of the answer.
-      answers: this.#answers(`${service}.${name}`, async () => opened(), signal, new Waiting(), false, quiet, quiet ? () => closed : undefined),
+      answers: this.#answers(`${service}.${name}`, async () => opened(), signal, new Waiting(), false, quiet, quiet ? () => closed : undefined, silence, false),
       send: (request) =>
         new Promise<void>((resolve, reject) => {
           try {
@@ -807,6 +881,7 @@ export class Wire {
             if (!written) call?.cancel();
             throw refused;
           }
+          if (!written && !over) silence.arm(opened());
           written = true;
           if (over) return resolve();
           void sendQuietly(opened(), request).then(resolve);
@@ -816,6 +891,7 @@ export class Wire {
       },
       cancel: () => {
         closed = true;
+        silence.clear();
         call?.cancel();
       },
       answered,
@@ -832,6 +908,10 @@ export class Wire {
     endsWhenGivenUp: boolean,
     /** Whether the caller has closed it, which ends it as it is. */
     closedHere?: () => boolean,
+    /** The call's bound, which fails it as its connection lost once it has passed. */
+    silence?: Silence,
+    /** Whether the bound runs from the call's start and from each answer, while the caller does not hold one. */
+    each = false,
   ): AsyncGenerator<any> {
     let call: grpc.ClientReadableStream<unknown> | grpc.ClientDuplexStream<unknown, unknown> | undefined;
     const abort = () => call?.cancel();
@@ -843,12 +923,15 @@ export class Wire {
       call = await open();
       // Given up while the call was being opened: the listener had no call to cancel then.
       if (signal?.aborted) call.cancel();
+      if (each) silence?.arm(call);
       for (;;) {
         let answered = false;
         try {
           for await (const answer of call) {
             answered = true;
+            if (each) silence?.clear();
             yield answer;
+            if (each) silence?.arm(call);
           }
           break;
         } catch (error) {
@@ -856,9 +939,16 @@ export class Wire {
           if (pause === undefined || !(await pausing(pause, signal)) || this.#closed) throw error;
           call = await open();
           if (signal?.aborted) call.cancel();
+          if (each) silence?.arm(call);
         }
       }
     } catch (error) {
+      if (silence?.lost && !signal?.aborted && !closedHere?.()) {
+        const failure = this.#plain("silent");
+        failed = true;
+        watching?.failed(operation, failure);
+        throw failure;
+      }
       // Given up while the client still connected: as given up, a stream that ends when given up quietly.
       if (signal?.aborted && error === signal.reason) {
         if (endsWhenGivenUp) return;
@@ -880,6 +970,7 @@ export class Wire {
       throw failure;
     } finally {
       if (!failed) watching?.answered(operation, undefined);
+      silence?.clear();
       signal?.removeEventListener("abort", abort);
       call?.cancel();
     }
