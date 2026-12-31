@@ -116,7 +116,7 @@ async fn more_hibernations_than_the_pool_has_places_all_end() {
     let staged = Staged::up(16).await;
     let machine = "mch-leak-all";
     staged.machine(machine, SMALL).await;
-    let places = POOL.div_ceil(128 << 20);
+    let places = POOL / (64 << 20);
     for round in 1..=places + 44 {
         staged.hibernate(machine).await;
         staged.until_phase(machine, model::Phase::Hibernated).await;
