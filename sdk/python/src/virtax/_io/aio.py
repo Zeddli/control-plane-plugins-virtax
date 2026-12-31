@@ -426,6 +426,10 @@ async def certificate(host: str, port: int, roots: bytes | None) -> str | None:
 
 def _certificate(host: str, port: int, roots: bytes | None) -> str | None:
     context = ssl.create_default_context(cadata=roots.decode() if roots is not None else None)
+    # Judged as the channel judges it: Python 3.13 turned on X.509 strict checks by default, which gRPC's own TLS does
+    # not apply, so that a certificate the connection takes (one with no authority key identifier, as a cluster's own CA
+    # issued before it gave them) is never said not to be trusted here.
+    context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     try:
         with (
             socket.create_connection((host, port), timeout=2) as raw,
