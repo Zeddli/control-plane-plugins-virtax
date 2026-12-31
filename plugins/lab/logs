@@ -40,5 +40,6 @@ for step in up meter near quota shadow typescript stock; do
     [ ! -f "$out/$step" ] || plain "$out/$step" | annotate "the end of $step"
 done
 for journal in "$out"/worker-*.journal "$out"/ctl-*.journal; do
-    [ ! -s "$journal" ] || plain "$journal" | grep -E ' (WARN|ERROR) ' | cut -c1-400 | annotate "$(basename "$journal" .journal) warns"
+    warned=$(plain "$journal" 2>/dev/null | grep -E ' (WARN|ERROR) ' | cut -c1-400)
+    [ -z "$warned" ] || annotate "$(basename "$journal" .journal) warns" <<<"$warned"
 done
