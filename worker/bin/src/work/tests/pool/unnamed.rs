@@ -232,6 +232,15 @@ async fn a_place_left_unsure_that_the_cluster_made_and_freed_unseen_is_granted_a
         !held_for(&pool.agreed(), &unsure)
     })
     .await;
+    // A place this worker's own give-back on its way names is not granted:
+    // its report leaves the reports on their way a moment after it is agreed.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while writer.gives_back_on_its_way() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the give-back's report is no more on its way");
     assert_eq!(
         granted(&writer).await,
         unsure,

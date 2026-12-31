@@ -818,6 +818,17 @@ impl Real {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    /// For tests: whether a give-back of this worker's is still on its way.
+    #[cfg(test)]
+    pub fn gives_back_on_its_way(&self) -> bool {
+        !self
+            .cluster
+            .repository()
+            .with_own(|own| given_back_on_the_way(own, &self.node))
+            .0
+            .is_empty()
+    }
+
     /// For tests: the next grant is left unsure and never proposed, as when
     /// its proposal was lost before any control node had it.
     #[cfg(test)]
@@ -2415,8 +2426,10 @@ impl Real {
             // A place this worker's own give-back on its way names is not
             // granted: applied after a grant of it, the give-back would free
             // it under what its layer writes there.
-            let returning =
-                given_back_on_the_way(&self.cluster.repository().agreed_and_own().1, &self.node);
+            let returning = self
+                .cluster
+                .repository()
+                .with_own(|own| given_back_on_the_way(own, &self.node));
             let returning_free = returning
                 .0
                 .iter()
