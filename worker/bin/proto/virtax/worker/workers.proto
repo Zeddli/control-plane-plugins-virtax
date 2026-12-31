@@ -290,6 +290,9 @@ message RunRequest {
   // sent of it is no longer here. Only to such a worker is that told (as
   // NOT_FOUND); any other is refused as not run yet, as before.
   bool sends_again = 3;
+  // Once said that the machine was moved without the hypervisor it runs
+  // itself, by builds that were never released: its saved state says so.
+  reserved 4;
 }
 
 message RunAnswer {

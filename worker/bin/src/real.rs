@@ -183,6 +183,14 @@ pub struct Real {
     /// every answer to its proposals was lost.
     #[cfg(test)]
     unsure_once: std::sync::atomic::AtomicBool,
+    /// For tests: the next grant is answered with no outcome and applied by
+    /// no node, as a node held by a build behind answers.
+    #[cfg(test)]
+    answered_none_once: std::sync::atomic::AtomicBool,
+    /// For tests: the next grant is left unsure without being proposed, as
+    /// when its proposal was lost before any control node had it.
+    #[cfg(test)]
+    unmade_once: std::sync::atomic::AtomicBool,
     /// For tests: where the loop of this worker's reports stands.
     #[cfg(test)]
     reports_seen: ReportsSeen,
@@ -325,6 +333,8 @@ type Views = Mutex<Option<view::Follower>>;
 /// together with every place the view has something in.
 struct Free {
     agreed: Arc<Agreed>,
+    /// How far the log had come in `agreed`.
+    position: virtax_cluster::Position,
     view: Arc<State>,
     taken: Places,
     free: u64,
@@ -349,6 +359,11 @@ struct Granted {
     /// pick until the grant is answered, refused or left unsure.
     making: BTreeMap<AnyLayer, BTreeSet<(PoolVolumeName, u64)>>,
     checked: Option<Arc<Agreed>>,
+    /// Where in the log the cluster agreed the grant of each of `places`
+    /// whose grant it agreed: once the agreed state checked against has come
+    /// that far, it holds the place or has freed it since, and the place is
+    /// no longer this worker's to keep out of the free places.
+    agreed_at: BTreeMap<(PoolVolumeName, u64), virtax_cluster::Position>,
     /// Only to be fast: how many of `places` are free in the agreed state
     /// checked against, and the position every place below which is taken
     /// in it or granted. Both are asserted against what they are made from
@@ -359,7 +374,10 @@ struct Granted {
 
 /// What became of a grant proposed to the cluster.
 enum Fate {
-    Agreed,
+    /// Agreed: done, at this position of the log; or answered with no
+    /// outcome, as a node held by a build behind answers while it applies
+    /// nothing, and the nodes that do apply it may have refused it.
+    Agreed(Option<virtax_cluster::Position>),
     Refused(String),
     /// An answer was lost on some try: the cluster may or may not have made it.
     Unsure(String),
@@ -674,6 +692,10 @@ impl Real {
             #[cfg(test)]
             unsure_once: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
+            answered_none_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            unmade_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
             reports_seen,
             proof: proof.clone(),
             triggers,
@@ -763,6 +785,22 @@ impl Real {
         *self.answers_held.lock().expect("a test's hold") = held;
     }
 
+    /// For tests: the next grant is answered with no outcome and applied by
+    /// no node, as a node held by a build behind answers a proposal.
+    #[cfg(test)]
+    pub fn answer_the_next_grant_with_no_outcome(&self) {
+        self.answered_none_once
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// For tests: the next grant is left unsure and never proposed, as when
+    /// its proposal was lost before any control node had it.
+    #[cfg(test)]
+    pub fn leave_the_next_grant_unsure_and_unmade(&self) {
+        self.unmade_once
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// For tests: the next grant the cluster agrees is left unsure and not
     /// given, as when every answer to its proposals was lost.
     #[cfg(test)]
@@ -830,7 +868,7 @@ impl Real {
     /// The free places as [`Self::free`] has them, and whether they were
     /// counted again from the agreed state for this call.
     fn free_counted(&self) -> (Arc<Free>, bool) {
-        let (_, agreed, lineage) = self.cluster.repository().agreed_followed();
+        let (position, agreed, lineage) = self.cluster.repository().agreed_followed();
         let mut free = self
             .free
             .lock()
@@ -860,6 +898,7 @@ impl Real {
         let free_count = view.free_places(&self.node, &|on, at| taken.holds(on, at));
         let made = Arc::new(Free {
             agreed,
+            position,
             view,
             taken,
             free: free_count,
@@ -1763,6 +1802,28 @@ fn checked_against(granted: &mut Granted, free: &Free) {
         return;
     }
     keep_until_agreed(&mut granted.places, &free.agreed);
+    // A place whose grant the agreed state has come past is held there or
+    // was freed since: a place granted, agreed and freed again before this
+    // worker granted again was never seen held, and was kept out of the
+    // free places for good.
+    let agreed_at = &granted.agreed_at;
+    granted.places.retain(|on, at| {
+        agreed_at
+            .get(&(on.clone(), at))
+            .is_none_or(|agreed| *agreed > free.position)
+    });
+    // A place left unsure that the agreed state has come past and does not
+    // hold is no layer's to be given: left among the unsure, it would be
+    // given to its layer at that layer's next ask once a later grant of
+    // the same place to the same layer was agreed, a second time.
+    let (places, segments) = (&granted.places, free.agreed.segments());
+    granted.unsure.retain(|_, unsure| {
+        unsure.retain(|(on, at)| places.holds(on, *at) || segments.is_taken(&on.0, *at));
+        !unsure.is_empty()
+    });
+    granted
+        .agreed_at
+        .retain(|(on, at), _| places.holds(on, *at));
     let places = &granted.places;
     granted.to.retain(|_, layer| {
         layer.retain(|(on, at)| places.holds(on, *at));
@@ -1899,6 +1960,20 @@ fn after_refusal(
 }
 
 impl Real {
+    /// How many places this worker keeps out of the free places as its own
+    /// grants not yet held by the agreed state.
+    #[cfg(test)]
+    pub(crate) fn granted_kept(&self) -> usize {
+        self.granted
+            .lock()
+            .expect("the grants are not poisoned")
+            .places
+            .0
+            .values()
+            .map(BTreeSet::len)
+            .sum()
+    }
+
     /// Proposes `reported` at once, outside this worker's reports in order, and
     /// waits until the cluster has taken or refused it: an ask for room must not
     /// wait behind the grants it is asked for.
@@ -1957,15 +2032,42 @@ impl Real {
         }
         #[cfg(test)]
         if self
+            .unmade_once
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Fate::Unsure(String::from("its proposal was lost, for a test"));
+        }
+        #[cfg(test)]
+        if self
             .unknown_once
             .swap(false, std::sync::atomic::Ordering::AcqRel)
         {
             let _ = proposer.propose(change.clone()).await;
             unknown = true;
         }
+        #[cfg(test)]
+        let change = match self
+            .answered_none_once
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            true => cluster::Change {
+                change: Some(cluster::change::Change::Reported(nothing_kept_anew())),
+            },
+            false => change,
+        };
+        #[cfg(test)]
+        let answered_none = !matches!(
+            change.change,
+            Some(cluster::change::Change::Reported(cluster::Reported {
+                reported: Some(cluster::reported::Reported::Granted(_)),
+                ..
+            }))
+        );
         loop {
             match proposer.propose(change.clone()).await {
                 Ok((at, outcome)) => {
+                    #[cfg(test)]
+                    let outcome = outcome.filter(|_| !answered_none);
                     let _ = self.cluster.repository().reached(at).await;
                     self.changed.send_modify(|generation| *generation += 1);
                     return match outcome {
@@ -1975,7 +2077,8 @@ impl Real {
                         Some(virtax_cluster::apply::Outcome::Refused(refusal)) => {
                             Fate::Refused(refusal.reason)
                         }
-                        Some(virtax_cluster::apply::Outcome::Done(_)) | None => Fate::Agreed,
+                        Some(virtax_cluster::apply::Outcome::Done(_)) => Fate::Agreed(Some(at)),
+                        None => Fate::Agreed(None),
                     };
                 }
                 Err(error) => {
@@ -2021,6 +2124,34 @@ impl Real {
             .entry(layer.clone())
             .or_default()
             .push((placed.on.clone(), placed.at));
+    }
+
+    /// Bounds how long a place left unsure is kept out of the free places:
+    /// once the agreed state checked against has come to `at`, where a
+    /// change proposed after the grant was agreed, the place is let go
+    /// unless that state holds it. Mostly the grant is before `at` in the
+    /// log or never in it; not always: a try given up on a control node
+    /// that does not lead may still be passed on to the leader by it, and be
+    /// appended after `at`. What holds even so is that no place is granted
+    /// twice: a grant is applied only to a place that is free, so this
+    /// worker granting the place again is refused while the late grant holds
+    /// it. Such a late grant holds its place for a layer that was told it
+    /// has none, until that layer goes. Left unbounded, as before, when even
+    /// that change goes unanswered.
+    async fn settle_unsure(&self, placed: &Placed) {
+        let (decided, _, at) = self.report_and_wait_answered(nothing_kept_anew()).await;
+        match (decided, at) {
+            (Ok(()), Some(at)) => {
+                self.granted
+                    .lock()
+                    .expect("the grants are not poisoned")
+                    .agreed_at
+                    .insert((placed.on.clone(), placed.at), at);
+            }
+            (decided, _) => {
+                tracing::warn!(on = %placed.on, at = placed.at, ?decided, "the cluster did not answer after a grant left unsure: its place stays out of the free places until the agreed state holds it");
+            }
+        }
     }
 
     /// Keeps `placed` out of the free places while its grant to `layer` may
@@ -2316,8 +2447,17 @@ impl Real {
                 #[cfg(not(test))]
                 let left_unsure = false;
                 let unsure = matches!(fate, Fate::Unsure(_));
+                if let Fate::Agreed(Some(at)) = fate
+                    && !left_unsure
+                {
+                    self.granted
+                        .lock()
+                        .expect("the grants are not poisoned")
+                        .agreed_at
+                        .insert((placed.on.clone(), placed.at), at);
+                }
                 let why = match fate {
-                    Fate::Agreed => None,
+                    Fate::Agreed(_) => None,
                     Fate::Refused(why) | Fate::Unsure(why) => Some(why),
                 };
                 if let Some(why) = why
@@ -2327,6 +2467,7 @@ impl Real {
                         true => {
                             self.unsure(&placed, layer);
                             tracing::warn!(%layer, on = %placed.on, at = placed.at, %why, "the cluster may or may not have agreed a grant: the place is kept out of the free places, and given if the cluster turns out to hold it for the layer");
+                            self.settle_unsure(&placed).await;
                         }
                         false => {
                             self.not_granted(&placed, layer);
