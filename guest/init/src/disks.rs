@@ -492,7 +492,7 @@ fn memory_over(root: &Path, at: &Path) -> Memory {
     if let Ok(link) = std::fs::read_link(at) {
         tracing::warn!(
             at = %at.display(),
-            to = %link.display(),
+            to = ?link,
             "the image has a link here, and it is left as it is: no place in memory is made there and nothing is copied"
         );
         return Memory::Linked;
