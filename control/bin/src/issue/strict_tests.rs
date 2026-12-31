@@ -30,6 +30,26 @@ fn the_installer_s_ca() -> Ca {
     .expect("the CA reads")
 }
 
+/// The authority key identifier extension of a PEM certificate: whether it
+/// is critical, and whether it carries the key identifier alone (no issuer
+/// name, no serial). None where it has none.
+fn authority_extension(pem: &str) -> Option<(bool, bool)> {
+    let (_, pem) = parse_x509_pem(pem.as_bytes()).expect("a PEM");
+    let certificate = pem.parse_x509().expect("a certificate");
+    certificate
+        .extensions()
+        .iter()
+        .find_map(|extension| match extension.parsed_extension() {
+            ParsedExtension::AuthorityKeyIdentifier(id) => Some((
+                extension.critical,
+                id.key_identifier.is_some()
+                    && id.authority_cert_issuer.is_none()
+                    && id.authority_cert_serial.is_none(),
+            )),
+            _ => None,
+        })
+}
+
 /// The key identifiers a PEM certificate names: its subject's, and its
 /// authority's.
 fn identifiers(pem: &str) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
@@ -195,16 +215,22 @@ fn a_leaf_of_an_operator_s_openssl_ca_names_that_ca_s_own_key_identifier() {
         "rcgen's own identifier of that key is another: a leaf naming it would not match"
     );
     assert_eq!(named, ca_subject, "the leaf names the CA's own identifier");
+    assert_eq!(
+        authority_extension(leaf),
+        Some((false, true)),
+        "not critical, the key identifier alone"
+    );
     for strict in [false, true] {
         let (ok, said) = verifies(directory.path(), &ca, leaf, strict);
         assert!(ok, "strict {strict}: {said}");
     }
 }
 
-/// An operator's CA with no subject key identifier: the leaf names a key
-/// identifier of the CA's key all the same (no CA identifier to match or to
-/// differ from), and a client that is not strict takes it as before. A
-/// strict one refuses such a CA whatever the leaf carries.
+/// An operator's CA with no subject key identifier: the leaf names no key
+/// either, byte for byte what 0.1.28 signed, as an identifier made up here
+/// would match no client's own reckoning of the CA's key; and a client that
+/// is not strict takes it as before. A strict one refuses such a CA whatever
+/// the leaf carries.
 #[test]
 fn a_leaf_of_an_operator_s_ca_with_no_key_identifier_is_taken_as_before() {
     let directory = tempfile::tempdir().expect("a directory");
@@ -216,8 +242,11 @@ fn a_leaf_of_an_operator_s_ca_with_no_key_identifier_is_taken_as_before() {
     assert_eq!(ca_subject, None, "the CA names no key identifier");
     let (chain, _, _) = issued(&ca, &[String::from("host.example")]).expect("issued");
     let leaf = leaf_of(&chain);
-    let (_, named) = identifiers(leaf);
-    eprintln!("the leaf names the key identifier {named:?}");
+    assert_eq!(
+        authority_extension(leaf),
+        None,
+        "a CA that names no key: the leaf names none either, as 0.1.28 signed it"
+    );
     let (ok, said) = verifies(directory.path(), &ca, leaf, false);
     assert!(ok, "not strict: {said}");
     let (strict, said) = verifies(directory.path(), &ca, leaf, true);
