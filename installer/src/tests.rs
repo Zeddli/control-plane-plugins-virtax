@@ -262,7 +262,17 @@ host_id = "00000000-0000-4000-8000-000000000002"
 [worker.storage.pools.pool-b]
 nguid = "000000000000400080000000000000AA"
 "#;
-    let error = ClusterSpec::parse(overlapping).expect_err("overlapping stretches should fail");
+    // Until 0.1.29 this file was judged by its stretches alone: one namespace under two names, pool-a and pool-b,
+    // is refused now whatever its stretches say.
+    let two_names = ClusterSpec::parse(overlapping)
+        .expect_err("one namespace under two names")
+        .to_string();
+    assert!(
+        two_names.starts_with("pool volumes 'pool-a' (worker 'worker-0') and 'pool-b' (worker 'worker-1') are one NVMe namespace"),
+        "{two_names}"
+    );
+    let one_name = overlapping.replace("pool-b", "pool-a");
+    let error = ClusterSpec::parse(&one_name).expect_err("overlapping stretches should fail");
     assert!(error.to_string().contains("overlapping worker stretches"));
 }
 
@@ -403,7 +413,7 @@ fn renders_cluster_timing_acme_eab_and_services_into_node_configs() {
     let input = r#"
 [cluster]
 sessions_last = 86400
-dead_after = 15
+dead_after = 45
 left_behind = 900
 raise_after = 0
 default_issuer = "zerossl"
@@ -448,7 +458,7 @@ at = "10.0.0.1"
     let cfg: Configuration =
         toml::from_str(&rendered.controls[0].control_toml).expect("valid control.toml");
     assert_eq!(cfg.common.sessions_last, Seconds(86400));
-    assert_eq!(cfg.common.dead_after, Seconds(15));
+    assert_eq!(cfg.common.dead_after, Seconds(45));
     assert_eq!(cfg.common.left_behind, Seconds(900));
     assert_eq!(cfg.common.raise_after, Seconds(0));
     assert_eq!(cfg.common.issuers.len(), 2);
@@ -1582,7 +1592,7 @@ fn a_pool_name_is_one_namespace_on_every_worker_however_its_id_is_written() {
 }
 
 #[test]
-fn two_pools_of_one_worker_are_never_one_namespace_unless_each_has_stretches_of_its_own() {
+fn two_pools_of_one_worker_are_never_one_namespace() {
     let both = format!(
         "[worker.storage.pools.fast]\nnguid = \"{AA}\"\n\n[worker.storage.pools.large]\nnguid = \"{}\"",
         AA.to_uppercase()
@@ -1592,31 +1602,10 @@ fn two_pools_of_one_worker_are_never_one_namespace_unless_each_has_stretches_of_
         .to_string();
     assert!(
         refused.starts_with(&format!(
-            "pool volumes 'fast' and 'large' of worker 'worker-0' are one NVMe namespace, nguid {AA}, so they would write over each other: give each a namespace of its own"
+            "pool volumes 'fast' (worker 'worker-0') and 'large' (worker 'worker-0') are one NVMe namespace, nguid {AA}, under two names"
         )),
         "{refused}"
     );
-    ClusterSpec::parse(&with_pools(&[(
-        "worker-0",
-        "\"fast:0..512GiB\", \"large:512GiB..1TiB\"",
-        &both,
-    )]))
-    .expect("each its own stretches of the namespace");
-    let only_one = ClusterSpec::parse(&with_pools(&[("worker-0", "\"fast:0..512GiB\"", &both)]))
-        .expect_err("one of the two has no stretch of its own")
-        .to_string();
-    assert!(
-        only_one.starts_with("pool volumes 'fast' and 'large'"),
-        "{only_one}"
-    );
-    let met = ClusterSpec::parse(&with_pools(&[(
-        "worker-0",
-        "\"fast:0..512GiB\", \"large:256GiB..1TiB\"",
-        &both,
-    )]))
-    .expect_err("stretches that meet")
-    .to_string();
-    assert!(met.contains("overlapping worker stretches"), "{met}");
     ClusterSpec::parse(&with_pools(&[(
         "worker-0",
         "",
@@ -1644,4 +1633,98 @@ fn two_file_pools_of_one_worker_are_never_one_file() {
         "{refused}"
     );
     ClusterSpec::parse(&file("/var/lib/virtax/other.img")).expect("two files");
+}
+
+#[test]
+fn a_namespace_has_one_pool_name_in_the_whole_cluster_stretches_or_not() {
+    let pool = |name: &str| format!("[worker.storage.pools.{name}]\nnguid = \"{AA}\"");
+    let words = |a: &str, a_worker: &str, b: &str, b_worker: &str| {
+        format!(
+            "pool volumes '{a}' (worker '{a_worker}') and '{b}' (worker '{b_worker}') are one NVMe namespace, nguid {AA}, under two names: the cluster hands out room by a pool's name over the whole namespace, so the two would be handed the same bytes and write over each other, stretches or not"
+        )
+    };
+    for (workers, said) in [
+        (
+            vec![
+                ("worker-0", "", pool("fast")),
+                ("worker-1", "", pool("large")),
+            ],
+            words("fast", "worker-0", "large", "worker-1"),
+        ),
+        (
+            vec![
+                ("worker-0", "\"fast:0..512GiB\"", pool("fast")),
+                ("worker-1", "\"large:512GiB..1TiB\"", pool("large")),
+            ],
+            words("fast", "worker-0", "large", "worker-1"),
+        ),
+        (
+            vec![(
+                "worker-0",
+                "\"fast:0..512GiB\", \"large:512GiB..1TiB\"",
+                format!("{}\n\n{}", pool("fast"), pool("large")),
+            )],
+            words("fast", "worker-0", "large", "worker-0"),
+        ),
+    ] {
+        let given: Vec<(&str, &str, &str)> = workers
+            .iter()
+            .map(|(name, stretches, pools)| (*name, *stretches, pools.as_str()))
+            .collect();
+        let refused = ClusterSpec::parse(&with_pools(&given))
+            .expect_err("one namespace, two names")
+            .to_string();
+        assert!(refused.starts_with(&said), "{refused}");
+        assert!(
+            refused.ends_with("in a new cluster file give every namespace one pool name; in a cluster that already holds disks, a changed nguid or name moves where they are looked for, so stop its machines and copy their disks out before changing either"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn one_file_written_two_ways_is_one_file() {
+    let file = |first: &str, second: &str| {
+        format!(
+            "[[control]]\nname = \"ctl-0\"\nssh = \"ubuntu@10.0.0.1\"\nat = \"10.0.0.1\"\n\n[[worker]]\nname = \"worker-0\"\nssh = \"ubuntu@10.0.0.2\"\nat = \"10.0.0.2\"\noutside = \"eth0\"\n\n[worker.storage.pools.fast]\nfile = \"{first}\"\nsize = \"64GiB\"\n\n[worker.storage.pools.large]\nfile = \"{second}\"\nsize = \"64GiB\"\n"
+        )
+    };
+    for second in [
+        "/var/lib/virtax//pool.img",
+        "/var/lib/virtax/./pool.img",
+        "/var/lib//./virtax/pool.img",
+    ] {
+        let refused = ClusterSpec::parse(&file("/var/lib/virtax/pool.img", second))
+            .expect_err(second)
+            .to_string();
+        assert!(
+            refused.starts_with("pool volumes 'fast' and 'large' of worker 'worker-0' are one file, /var/lib/virtax/pool.img, so they would write over each other"),
+            "{second}: {refused}"
+        );
+    }
+    ClusterSpec::parse(&file(
+        "/var/lib/virtax/pool.img",
+        "/var/lib/virtax/pool2.img",
+    ))
+    .expect("two files");
+}
+
+/// A dead_after under three of a node's reports is refused in its words; 30
+/// and more are taken.
+#[test]
+fn a_dead_after_under_three_reports_is_refused() {
+    for seconds in [0, 5, 29] {
+        let input = format!("[cluster]\ndead_after = {seconds}\n\n{}", controls(1));
+        let error = ClusterSpec::parse(&input).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cluster.dead_after = {seconds} is less than 30 seconds: a worker or an ingress node reports every ten seconds, and one under three reports would be found dead between two of them"
+            )
+        );
+    }
+    for seconds in [30, 90] {
+        let input = format!("[cluster]\ndead_after = {seconds}\n\n{}", controls(1));
+        ClusterSpec::parse(&input).expect("taken");
+    }
 }
