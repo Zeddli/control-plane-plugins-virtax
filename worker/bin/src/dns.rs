@@ -551,18 +551,34 @@ struct Held {
     most: usize,
     ceiling: usize,
     holding: Mutex<Holding>,
-    /// Told whenever a place is given back, to the questions waiting for one.
-    freed: tokio::sync::Notify,
+    /// How many questions were let in to be asked or to wait, for the tests
+    /// that count what a flood is given.
+    #[cfg(test)]
+    admitted: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Default)]
 struct Holding {
     by: HashMap<Asker, usize>,
     all: usize,
-    /// How many of each asker's questions wait for one of its places.
-    waiting: HashMap<Asker, usize>,
+    /// Each asker's questions waiting for one of its places, with what tells
+    /// them one of its own is free: no other asker's place wakes them.
+    waiting: HashMap<Asker, Waiters>,
+    /// The questions of all askers waiting: at most the ceiling, as places.
+    waiting_all: usize,
     /// When the log last said the ceiling was reached.
     said: Option<Instant>,
+    /// How many times each asker's waiting questions were woken, for the
+    /// tests that count it.
+    #[cfg(test)]
+    woken: HashMap<Asker, usize>,
+}
+
+/// One asker's waiting questions: how many, and what its freed places tell.
+#[derive(Debug)]
+struct Waiters {
+    count: usize,
+    freed: Arc<tokio::sync::Notify>,
 }
 
 /// How often at most the log says the resolver is at a ceiling.
@@ -574,6 +590,13 @@ struct Place {
     asker: Asker,
 }
 
+/// What a question is let in to: a place, a wait for one, or neither.
+enum Admitted {
+    Place(Place),
+    Wait(Waiting),
+    Refused,
+}
+
 impl Held {
     fn new(what: &'static str, most: usize, ceiling: usize) -> Arc<Self> {
         Arc::new(Self {
@@ -581,54 +604,55 @@ impl Held {
             most,
             ceiling,
             holding: Mutex::new(Holding::default()),
-            freed: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            admitted: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
-    /// A place for `asker`, as [`Self::take`] gives one; or, while it holds
-    /// its most and has fewer than `waiting` already waiting, the first of its
-    /// own places freed within `within`. None at the ceiling of all askers
-    /// together, past `waiting`, or once `within` passed: nothing of another
-    /// asker's is ever taken for it.
-    async fn wait_for(
-        self: &Arc<Self>,
-        asker: Asker,
-        waiting: usize,
-        within: Duration,
-    ) -> Option<Place> {
-        let until = tokio::time::Instant::now() + within;
-        let mut counted: Option<Waiting> = None;
-        loop {
-            let freed = self.freed.notified();
-            tokio::pin!(freed);
-            freed.as_mut().enable();
-            match self.taken(&asker) {
-                Taken::Place(place) => return Some(place),
-                Taken::AtTheCeiling => return None,
-                Taken::AtItsMost => {}
-            }
-            if counted.is_none() {
-                counted = Some(self.waits(&asker, waiting)?);
-            }
-            if tokio::time::timeout_at(until, freed).await.is_err() {
-                return None;
-            }
-        }
-    }
-
-    /// Counts one more of `asker`'s questions waiting, unless it has `most`
-    /// waiting already.
-    fn waits(self: &Arc<Self>, asker: &Asker, most: usize) -> Option<Waiting> {
+    /// What `asker`'s question is let in to, judged at once under the lock
+    /// alone: a place when it holds fewer than its most and all askers fewer
+    /// than the ceiling; else, while it holds its most, a wait counted against
+    /// it, when it has fewer than `may_wait` waiting and all askers fewer than
+    /// the ceiling waiting; else neither.
+    fn admit(self: &Arc<Self>, asker: &Asker, may_wait: usize) -> Admitted {
         let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
-        let waiting = holding.waiting.entry(asker.clone()).or_default();
-        if *waiting >= most {
-            return None;
+        match self.taken_in(&mut holding, asker) {
+            Taken::Place(place) => return self.counted(Admitted::Place(place)),
+            Taken::AtTheCeiling => return Admitted::Refused,
+            Taken::AtItsMost => {}
         }
-        *waiting += 1;
-        Some(Waiting {
+        if holding.waiting_all >= self.ceiling {
+            return Admitted::Refused;
+        }
+        let count = holding
+            .waiting
+            .get(asker)
+            .map_or(0, |waiters| waiters.count);
+        if count >= may_wait {
+            return Admitted::Refused;
+        }
+        let waiters = holding
+            .waiting
+            .entry(asker.clone())
+            .or_insert_with(|| Waiters {
+                count: 0,
+                freed: Arc::new(tokio::sync::Notify::new()),
+            });
+        waiters.count += 1;
+        let freed = Arc::clone(&waiters.freed);
+        holding.waiting_all += 1;
+        self.counted(Admitted::Wait(Waiting {
             held: Arc::clone(self),
             asker: asker.clone(),
-        })
+            freed,
+        }))
+    }
+
+    fn counted(&self, admitted: Admitted) -> Admitted {
+        #[cfg(test)]
+        self.admitted
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        admitted
     }
 
     /// A place for `asker`, or none when it holds its most or all askers
@@ -642,6 +666,10 @@ impl Held {
 
     fn taken(self: &Arc<Self>, asker: &Asker) -> Taken {
         let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
+        self.taken_in(&mut holding, asker)
+    }
+
+    fn taken_in(self: &Arc<Self>, holding: &mut Holding, asker: &Asker) -> Taken {
         if holding.by.get(asker).copied().unwrap_or_default() >= self.most {
             return Taken::AtItsMost;
         }
@@ -677,11 +705,17 @@ impl Held {
             .unwrap_or_else(PoisonError::into_inner)
             .all
     }
+
+    #[cfg(test)]
+    fn waiting(&self) -> (usize, HashMap<Asker, usize>) {
+        let holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
+        (holding.waiting_all, holding.woken.clone())
+    }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        {
+        let freed = {
             let mut holding = self
                 .held
                 .holding
@@ -694,8 +728,15 @@ impl Drop for Place {
                 }
                 holding.all -= 1;
             }
+            holding
+                .waiting
+                .get(&self.asker)
+                .map(|waiters| Arc::clone(&waiters.freed))
+        };
+        // One of the asker's own waiting questions, and no other asker's.
+        if let Some(freed) = freed {
+            freed.notify_one();
         }
-        self.held.freed.notify_waiters();
     }
 }
 
@@ -712,6 +753,37 @@ enum Taken {
 struct Waiting {
     held: Arc<Held>,
     asker: Asker,
+    freed: Arc<tokio::sync::Notify>,
+}
+
+impl Waiting {
+    /// The first of its asker's own places freed within `within`, or none:
+    /// nothing of another asker's is ever taken for it.
+    async fn place(self, within: Duration) -> Option<Place> {
+        let until = tokio::time::Instant::now() + within;
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            match self.held.taken(&self.asker) {
+                Taken::Place(place) => return Some(place),
+                Taken::AtTheCeiling => return None,
+                Taken::AtItsMost => {}
+            }
+            if tokio::time::timeout_at(until, freed).await.is_err() {
+                return None;
+            }
+            #[cfg(test)]
+            {
+                let mut holding = self
+                    .held
+                    .holding
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *holding.woken.entry(self.asker.clone()).or_default() += 1;
+            }
+        }
+    }
 }
 
 impl Drop for Waiting {
@@ -721,11 +793,12 @@ impl Drop for Waiting {
             .holding
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(waiting) = holding.waiting.get_mut(&self.asker) {
-            *waiting -= 1;
-            if *waiting == 0 {
+        if let Some(waiters) = holding.waiting.get_mut(&self.asker) {
+            waiters.count -= 1;
+            if waiters.count == 0 {
                 holding.waiting.remove(&self.asker);
             }
+            holding.waiting_all -= 1;
         }
     }
 }
@@ -1102,27 +1175,39 @@ async fn datagrams(
             Reply::Silence => {}
             Reply::Forward(upstream) => {
                 let asker = current.borrow().asker(scope, *asker.ip());
-                let (socket, question, forwarded) =
-                    (socket.clone(), question.to_vec(), Arc::clone(&forwarded));
+                // Judged here, before anything is copied or spawned: a place,
+                // or, for a question no longer than an answer by UDP, a wait
+                // for one of the machine's own; else a failure at once, never
+                // left for the machine's resolver to give up on. So a flood
+                // holds at most its places and its WAITING, each a task and
+                // at most MOST_UDP bytes.
+                let may_wait = match question.len() <= usize::from(MOST_UDP) {
+                    true => WAITING,
+                    false => 0,
+                };
+                let admitted = forwarded.admit(&asker, may_wait);
+                if matches!(admitted, Admitted::Refused) {
+                    tracing::debug!(%from, "a machine's question for a name finds no place and may not wait: answered as failed");
+                    if let Some(reply) = unanswered(question) {
+                        send(&socket, &reply, from).await;
+                    }
+                    continue;
+                }
+                let (socket, question) = (socket.clone(), question.to_vec());
                 tokio::spawn(async move {
-                    // A question over the machine's own most waits for one of
-                    // its places; one it may not wait for, or that waited in
-                    // vain, is answered as failed at once: never left for the
-                    // machine's resolver to give up on.
-                    // Only a question no longer than an answer by UDP may
-                    // wait: what a machine's flood holds stays WAITING times
-                    // that, and a task each.
-                    let may_wait = match question.len() <= usize::from(MOST_UDP) {
-                        true => WAITING,
-                        false => 0,
-                    };
-                    let Some(place) = forwarded.wait_for(asker, may_wait, WAIT_FOR_PLACE).await
-                    else {
-                        tracing::debug!(%from, "a machine's question for a name finds none of its places free: answered as failed");
-                        if let Some(reply) = unanswered(&question) {
-                            send(&socket, &reply, from).await;
-                        }
-                        return;
+                    let place = match admitted {
+                        Admitted::Place(place) => place,
+                        Admitted::Wait(waiting) => match waiting.place(WAIT_FOR_PLACE).await {
+                            Some(place) => place,
+                            None => {
+                                tracing::debug!(%from, "a machine's question for a name waited in vain for a place: answered as failed");
+                                if let Some(reply) = unanswered(&question) {
+                                    send(&socket, &reply, from).await;
+                                }
+                                return;
+                            }
+                        },
+                        Admitted::Refused => return,
                     };
                     if let Some(reply) = forward(&question, &upstream, Transport::Udp).await {
                         send(&socket, &reply, from).await;
@@ -2912,6 +2997,208 @@ mod tests {
         );
         stop.cancel();
         serving.abort();
+    }
+
+    /// A flood of 2,000 questions at once from one machine is let in to no
+    /// more than its places and what it may have waiting: the rest are
+    /// answered as failed at once, before anything of them is spawned.
+    #[tokio::test]
+    async fn a_flood_from_one_machine_is_let_in_to_its_256_and_the_rest_fail_at_once() {
+        let (upstream, serving) = slow_upstream().await;
+        let (udp, _, stop, _keep, bounds) =
+            served_with_bounds(holder_and_bystander(), vec![upstream]).await;
+        let flood: u16 = 2_000;
+        let socket = Arc::new(
+            UdpSocket::bind(SocketAddr::from((HOLDER, 0)))
+                .await
+                .unwrap(),
+        );
+        let hearing = {
+            let socket = Arc::clone(&socket);
+            tokio::spawn(async move {
+                let mut answered = BTreeMap::new();
+                let mut buffer = vec![0; LARGEST];
+                let until = tokio::time::Instant::now() + WAIT_FOR_PLACE / 2;
+                while let Ok(Ok((length, _))) =
+                    tokio::time::timeout_at(until, socket.recv_from(&mut buffer)).await
+                {
+                    let reply = Message::from_vec(&buffer[..length]).unwrap();
+                    answered.insert(reply.metadata.id, reply.metadata.response_code);
+                }
+                answered
+            })
+        };
+        // In fifties, so that no socket's buffer drops what the test counts.
+        for n in 0..flood {
+            let mut asked = question(&format!("flood{n}.example."), RecordType::A);
+            asked[..2].copy_from_slice(&n.to_be_bytes());
+            socket.send_to(&asked, udp).await.unwrap();
+            if n % 50 == 49 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+        let answered = hearing.await.unwrap();
+        assert_eq!(
+            answered.len(),
+            usize::from(flood) - FORWARDED - WAITING,
+            "at once"
+        );
+        assert!(
+            answered
+                .values()
+                .all(|code| *code == ResponseCode::ServFail)
+        );
+        assert_eq!(
+            bounds
+                .forwarded
+                .admitted
+                .load(std::sync::atomic::Ordering::SeqCst),
+            FORWARDED + WAITING,
+            "let in, each to a place or a wait"
+        );
+        stop.cancel();
+        serving.abort();
+    }
+
+    /// One machine's places freed wake its own waiting questions only:
+    /// while one machine with its places all held turns them over hundreds
+    /// of times, another's waiting question is never woken, and is given a
+    /// place as soon as one of its own is free.
+    #[tokio::test]
+    async fn a_machines_freed_places_wake_only_its_own_waiting_questions() {
+        let held = Held::new("questions", FORWARDED, usize::MAX);
+        let machine = |n: usize| Asker::Machine(Arc::from(format!("mch_{n}").as_str()));
+        let (flooder, other) = (machine(0), machine(1));
+        let mut others: Vec<Place> = (0..FORWARDED)
+            .filter_map(|_| held.take(other.clone()))
+            .collect();
+        let Admitted::Wait(waiting) = held.admit(&other, WAITING) else {
+            panic!("at its most, the other machine waits");
+        };
+        let given = tokio::spawn(waiting.place(Duration::from_secs(10)));
+        let mut flooders: std::collections::VecDeque<Place> = (0..FORWARDED)
+            .filter_map(|_| held.take(flooder.clone()))
+            .collect();
+        for _ in 0..800 {
+            let Admitted::Wait(waiting) = held.admit(&flooder, WAITING) else {
+                panic!("at its most, the flooder waits");
+            };
+            let next = tokio::spawn(waiting.place(Duration::from_secs(10)));
+            tokio::task::yield_now().await;
+            drop(flooders.pop_front());
+            flooders.push_back(next.await.unwrap().expect("its own place, freed"));
+        }
+        let (_, woken) = held.waiting();
+        assert!(
+            woken.get(&flooder).copied().unwrap_or_default() > 0,
+            "the flooder's own woken as its places turned over: {woken:?}"
+        );
+        assert_eq!(
+            woken.get(&other).copied().unwrap_or_default(),
+            0,
+            "the other machine's waiting question never woken: {woken:?}"
+        );
+        assert!(!given.is_finished());
+        let began = tokio::time::Instant::now();
+        drop(others.pop());
+        let place = tokio::time::timeout(Duration::from_millis(500), given)
+            .await
+            .expect("given a place as soon as one of its own is free")
+            .unwrap();
+        assert!(place.is_some(), "{:?}", began.elapsed());
+        assert_eq!(held.of(&other), FORWARDED);
+        assert_eq!(held.waiting().0, 0);
+    }
+
+    /// While one machine keeps its places and waits full, its questions
+    /// turning over at a name server that takes 10 ms, another machine's
+    /// questions, one after another, are each answered as with nobody
+    /// flooding: within 250 ms.
+    #[tokio::test]
+    async fn another_machine_is_answered_at_once_while_one_turns_over_its_256() {
+        let (upstream, serving) = lagging_upstream(Duration::from_millis(10)).await;
+        let (udp, _, stop, _keep) = served(holder_and_bystander(), vec![upstream]).await;
+        let flooding = tokio::spawn(async move {
+            loop {
+                asked_at_once(HOLDER, udp, FORWARDED + WAITING, Duration::from_millis(400)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let bystander = UdpSocket::bind(SocketAddr::from((BYSTANDER, 0)))
+            .await
+            .unwrap();
+        let mut buffer = vec![0; LARGEST];
+        for n in 0..20_u16 {
+            let mut asked = question(&format!("fast{n}.example."), RecordType::A);
+            asked[..2].copy_from_slice(&n.to_be_bytes());
+            let began = tokio::time::Instant::now();
+            bystander.send_to(&asked, udp).await.unwrap();
+            let (length, _) =
+                tokio::time::timeout(Duration::from_millis(250), bystander.recv_from(&mut buffer))
+                    .await
+                    .unwrap_or_else(|_| panic!("question {n} answered at once"))
+                    .unwrap();
+            let reply = Message::from_vec(&buffer[..length]).unwrap();
+            assert_eq!(
+                (reply.metadata.id, reply.metadata.response_code),
+                (n, ResponseCode::NXDomain),
+                "the name server's answer, after {:?}",
+                began.elapsed()
+            );
+        }
+        flooding.abort();
+        stop.cancel();
+        serving.abort();
+    }
+
+    /// The questions waiting of all machines together are at most the
+    /// ceiling of places: past it, a machine below what it may have waiting
+    /// is refused at once, and may wait again as soon as a wait ends.
+    #[test]
+    fn all_machines_together_have_at_most_the_ceiling_waiting() {
+        const CEILING: usize = 40;
+        let held = Held::new("questions", FORWARDED, CEILING);
+        let machine = |n: usize| Asker::Machine(Arc::from(format!("mch_{n}").as_str()));
+        let places: Vec<Place> = (0..2)
+            .flat_map(|n| {
+                (0..FORWARDED)
+                    .filter_map(|_| held.take(machine(n)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(held.all(), 2 * FORWARDED);
+        let mut waits = Vec::new();
+        for _ in 0..CEILING {
+            match held.admit(&machine(0), WAITING) {
+                Admitted::Wait(waiting) => waits.push(waiting),
+                Admitted::Place(_) | Admitted::Refused => panic!("below the ceiling, it waits"),
+            }
+        }
+        assert_eq!(held.waiting().0, CEILING);
+        assert!(matches!(
+            held.admit(&machine(0), WAITING),
+            Admitted::Refused
+        ));
+        assert!(
+            matches!(held.admit(&machine(1), WAITING), Admitted::Refused),
+            "another machine, none of its own waiting, refused at the ceiling"
+        );
+        drop(waits.pop());
+        assert!(matches!(
+            held.admit(&machine(1), WAITING),
+            Admitted::Wait(_)
+        ));
+        assert!(
+            matches!(held.admit(&machine(2), WAITING), Admitted::Place(_)),
+            "a machine below its most is given a place"
+        );
+        assert!(
+            matches!(held.admit(&machine(0), 0), Admitted::Refused),
+            "a question that may not wait is refused at its most"
+        );
+        drop(waits);
+        drop(places);
+        assert_eq!((held.all(), held.waiting().0), (0, 0));
     }
 
     #[test]
