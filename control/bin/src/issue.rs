@@ -25,6 +25,13 @@ fn issued(ca: &Ca, hostnames: &[String]) -> Result<(String, String, SystemTime),
     let authority = Issuer::from_ca_cert_pem(ca.certificate.as_str(), signer)?;
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::new(hostnames.to_vec())?;
+    // It names the key that signed it where the authority's certificate
+    // names that key (its subject key identifier): RFC 5280 wants it of
+    // every certificate a CA signs, and a client that checks strictly
+    // refuses one without it. Where the authority names none, neither does
+    // the certificate: an identifier made up here would match no client's
+    // own reckoning of the authority's key.
+    params.use_authority_key_identifier_extension = names_its_key(ca.certificate.as_str());
     let days = ca.days.unwrap_or(DAYS);
     let now = SystemTime::now();
     let until = now + Duration::from_secs(u64::from(days) * 86_400);
@@ -33,6 +40,59 @@ fn issued(ca: &Ca, hostnames: &[String]) -> Result<(String, String, SystemTime),
     let leaf = params.signed_by(&key, &authority)?;
     let chain = format!("{}{}", leaf.pem(), ca.certificate.as_str());
     Ok((chain, key.serialize_pem(), until))
+}
+
+/// Whether the certificate in `pem` names its own key: has a subject key
+/// identifier.
+fn names_its_key(pem: &str) -> bool {
+    use x509_parser::extensions::ParsedExtension;
+    parse_x509_pem(pem.as_bytes())
+        .ok()
+        .and_then(|(_, pem)| {
+            pem.parse_x509().ok().map(|certificate| {
+                certificate.extensions().iter().any(|extension| {
+                    matches!(
+                        extension.parsed_extension(),
+                        ParsedExtension::SubjectKeyIdentifier(_)
+                    )
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Whether `chain`, a leaf and the authority certificate that signed it, has
+/// a leaf that names no key of the authority while the authority's
+/// certificate names its own: a leaf a CA issuer signed before it named the
+/// key, issued anew once. One the authority signs now names it, so is never
+/// so again; and one of an authority that names no key is never so.
+fn names_not_its_authority(chain: &str) -> bool {
+    use x509_parser::extensions::ParsedExtension;
+    use x509_parser::pem::Pem;
+    let certificates: Vec<Pem> = Pem::iter_from_buffer(chain.as_bytes())
+        .take(2)
+        .filter_map(Result::ok)
+        .collect();
+    let [leaf, authority] = certificates.as_slice() else {
+        return false;
+    };
+    let names_authority = leaf.parse_x509().ok().is_some_and(|leaf| {
+        leaf.extensions().iter().any(|extension| {
+            matches!(
+                extension.parsed_extension(),
+                ParsedExtension::AuthorityKeyIdentifier(id) if id.key_identifier.is_some()
+            )
+        })
+    });
+    let authority_names_itself = authority.parse_x509().ok().is_some_and(|authority| {
+        authority.extensions().iter().any(|extension| {
+            matches!(
+                extension.parsed_extension(),
+                ParsedExtension::SubjectKeyIdentifier(_)
+            )
+        })
+    });
+    !names_authority && authority_names_itself
 }
 
 fn validity(chain: &str) -> Option<(i64, i64)> {
@@ -256,7 +316,7 @@ impl Asking {
                 .is_some_and(|then| then.as_slice() != grounds);
         due(
             wanted.asked,
-            wanted.running_out || wanted.failed,
+            wanted.running_out || wanted.failed || wanted.unnamed,
             since,
             changed,
         )
@@ -264,12 +324,33 @@ impl Asking {
 }
 
 /// Why an issuer is asked for a certificate: it is pending or renewing
-/// (`asked`), it failed, or it runs out.
+/// (`asked`), it failed, it runs out, or it is a CA issuer's leaf that names
+/// no key of its authority while the authority's certificate names its own
+/// (`unnamed`): issued anew at once, once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Wanted {
     asked: bool,
     failed: bool,
     running_out: bool,
+    unnamed: bool,
+}
+
+/// Whether a certificate wanted for `wanted` is passed over for the issuer
+/// the configuration names for it, `issuer`: one wanted only as a leaf that
+/// names no key of its authority is got anew of a CA issuer alone. An ACME
+/// authority's leaf names its authority, and a certificate whose issuer left
+/// the configuration is not got anew but runs out, with nothing said of it
+/// for this.
+fn passed_over(issuer: Option<&configuration::Issuer>, wanted: Wanted) -> bool {
+    wanted.only_unnamed() && !matches!(issuer, Some(configuration::Issuer::Ca(_)))
+}
+
+impl Wanted {
+    /// Whether it is wanted only as a leaf that names no key of its
+    /// authority: which only a CA issuer issues anew.
+    fn only_unnamed(self) -> bool {
+        self.unnamed && !self.asked && !self.failed && !self.running_out
+    }
 }
 
 /// Why an issuer is asked for the certificate `kept` at `now`, if it is: a
@@ -288,8 +369,10 @@ fn wanted(kept: &KeptCertificate, now: SystemTime) -> Option<Wanted> {
         asked: *state == certificate::State::Pending as i32 || kept.renewing,
         failed: *state == certificate::State::Failed as i32,
         running_out: running_out(kept, now),
+        unnamed: *state == certificate::State::Issued as i32
+            && names_not_its_authority(&kept.chain),
     };
-    (wanted.asked || wanted.failed || wanted.running_out).then_some(wanted)
+    (wanted.asked || wanted.failed || wanted.running_out || wanted.unnamed).then_some(wanted)
 }
 
 /// The certificates of `certificates` an issuer is asked for at `now`, by id.
@@ -308,6 +391,9 @@ mod asking_tests;
 
 #[cfg(test)]
 mod again_tests;
+
+#[cfg(test)]
+mod strict_tests;
 
 pub async fn obtain(api: Api, stop: CancellationToken) {
     let asking = Arc::new(Mutex::new(Asking::default()));
@@ -370,6 +456,9 @@ async fn pass(api: &Api, asking: &Arc<Mutex<Asking>>) {
                 .iter()
                 .find(|issuer| issuer.name().as_str() == from.issuer)
                 .cloned();
+            if passed_over(issuer.as_ref(), wanted) {
+                continue;
+            }
             let change = match issuer {
                 Some(configuration::Issuer::Ca(_)) | None
                     if !asking

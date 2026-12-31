@@ -139,13 +139,29 @@ async fn msrs_asked(asked: bool, read: impl FnOnce() -> Vec<u32> + Send + 'stati
     }
 }
 
-/// Says `msrs` with how a machine that runs is built; nothing else gains them.
-fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
+/// Says `msrs` with how a machine that runs is built, and, for one shown
+/// VMX, the VMX capabilities of this host by value; nothing else gains them.
+/// Says, with how a running machine is built, the MSRs its state carries,
+/// its VMX capabilities where it is shown VMX, and the newest version its
+/// state may be saved in: 2 once its processors were `seen` to hold a
+/// hypervisor it runs itself, 1 otherwise. That one is decided by what was
+/// seen, not by what it is shown: nearly every x86-64 machine of a host with
+/// nesting on is shown VMX or SVM, and only those that use it hold anything
+/// a vmm of a build before could not take.
+fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>, seen: bool) {
     if let Some(proto::holding_answer::Holding::Busy(busy)) = &mut answered.holding
         && let Some(built) = busy.built.as_mut()
         && !built.shown.is_empty()
     {
         built.msrs = msrs;
+        let shown = built.shown.parse::<crate::vm::arch::Shown>().ok();
+        if shown
+            .as_ref()
+            .is_some_and(crate::vm::arch::Shown::shows_vmx)
+        {
+            built.vmx = crate::vm::arch::vmx_capabilities();
+        }
+        built.saved_in = crate::saved::saved_in(seen);
     }
 }
 
@@ -197,6 +213,10 @@ fn busy(held: &Held) -> proto::Busy {
         reset: held.vm.as_ref().map_or_else(Vec::new, Vm::reset),
         why_ended: held.why_ended.clone(),
         faulted: held.faulted,
+        restored_without_hypervisor: held
+            .vm
+            .as_ref()
+            .is_some_and(Vm::restored_without_hypervisor),
     }
 }
 
@@ -225,6 +245,8 @@ fn as_built(shape: &Shape) -> proto::AsBuilt {
         assets: None,
         shown: String::new(),
         msrs: Vec::new(),
+        vmx: Vec::new(),
+        saved_in: 0,
     }
 }
 
@@ -333,6 +355,22 @@ fn blocks_lost(lost: &[String]) -> Status {
         if lost.len() == 1 { "" } else { "s" },
         lost.join(", ")
     ))
+}
+
+/// A save that failed: one refused for a processor in system management mode
+/// with a hypervisor of its machine's own on says so (HeldInSmm), so that
+/// the worker may ask again, or without that hypervisor; any other cannot
+/// save, in the error's words.
+fn not_saved(error: &anyhow::Error) -> Status {
+    match error.downcast_ref::<crate::vm::HeldInSmm>() {
+        Some(_) => failure(
+            Code::FailedPrecondition,
+            format!("{error:#}"),
+            "virtax.vmm.HeldInSmm",
+            &proto::HeldInSmm {},
+        ),
+        None => cannot_save(format!("{error:#}")),
+    }
 }
 
 /// A start or a restore that failed: one for a register this host does not
@@ -1196,10 +1234,22 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::HoldingRequest>,
     ) -> Result<Response<proto::HoldingAnswer>, Status> {
-        let msrs = msrs_asked(request.into_inner().msrs, crate::vm::arch::msrs_carried).await;
+        let msrs = msrs_asked(request.into_inner().msrs, || {
+            // Read on the same blocking thread, once: a processor of a
+            // machine of its own.
+            let _ = crate::vm::arch::vmx_capabilities();
+            crate::vm::arch::msrs_carried()
+        })
+        .await;
         self.blocking(move |shared| {
-            let mut answered = answer(&lock(&shared.holding));
-            with_msrs(&mut answered, msrs);
+            let holding = lock(&shared.holding);
+            let mut answered = answer(&holding);
+            let seen = match &*holding {
+                Holding::Busy(held) => held.vm.as_ref().is_some_and(Vm::hypervisor_seen),
+                _ => false,
+            };
+            drop(holding);
+            with_msrs(&mut answered, msrs, seen);
             Ok(Response::new(answered))
         })
         .await
@@ -1612,9 +1662,13 @@ impl vmm_server::Vmm for Orders {
 
     async fn save(
         &self,
-        _request: Request<proto::SaveRequest>,
+        request: Request<proto::SaveRequest>,
     ) -> Result<Response<proto::Saved>, Status> {
-        self.blocking(|shared| {
+        let in_smm = match request.into_inner().without_hypervisor {
+            true => crate::vm::InSmm::LetGo,
+            false => crate::vm::InSmm::Refused,
+        };
+        self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
@@ -1626,9 +1680,8 @@ impl vmm_server::Vmm for Orders {
                 return Err(wrong_phase(held.phase));
             };
             let started = std::time::Instant::now();
-            let (mut state, mut steps) = vm
-                .save_timed()
-                .map_err(|error| cannot_save(format!("{error:#}")))?;
+            let (mut state, mut steps) =
+                vm.save_timed(in_smm).map_err(|error| not_saved(&error))?;
             let mut last = std::time::Instant::now();
             if let Some(shown) = held.shown(&shared.assets).map_err(unshown)? {
                 let (name, _) = shown.seen(&shared.assets).map_err(unseen)?;

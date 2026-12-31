@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""The nightly's stage `nested`: a machine that runs a guest of its own, carried whole on staging's workers (AMD,
+bare metal, kvm_amd nested on), by worker/try/nested against the cluster. The machine is an efi one from the Debian
+12 image the operations stage boots (EFI_IMAGE there, by the same public address); its guest is a loop on the
+machine's own KVM that counts (worker/try/nested-inside.pl), typed in through its console. The counter must go on
+after each step: a capture (and a machine from its point), a hibernation and a wake, a move between two workers.
+NIGHTLY_NESTED_UNEQUAL and NIGHTLY_NESTED_OLDER name a worker whose VMX capabilities are not the machine's, and one of
+the build before, where a night has them: a move there must be refused in words before the machine is held. Staging
+has neither as it is, and neither is made here.
+
+Checked: each step's line of the script, and its verdict. Figures: boot_seconds (create to the guest counting),
+hibernate_wake_seconds, move_seconds. Budget: 1500 s (a 3 GiB disk from its address, an efi boot, three carries).
+
+    nested --out DIR --budget SECONDS --run RUN
+    nested --cleanup --run RUN
+"""
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import nightly  # noqa: E402
+
+SCRIPT = HERE.parent / "nested"
+FIGURES = (
+    (re.compile(r"booted: .* in ([0-9.]+) s$"), "boot_seconds"),
+    (re.compile(r"hibernated and woken in ([0-9.]+) s$"), "hibernate_wake_seconds"),
+    (re.compile(r"moved from .* in ([0-9.]+) s$"), "move_seconds"),
+)
+
+
+def console_program(stage, directory):
+    """DIRECTORY/vx-console: vx's console on the control host, its input passed on (vx_program reads none)."""
+    program = Path(directory) / "vx-console"
+    ssh_words = " ".join(shlex.quote(word) for word in nightly.SSH)
+    program.write_text(f"""#!/bin/bash
+exec {ssh_words} {shlex.quote(nightly.CONTROL)} "source ~/virtax-env && exec {shlex.quote(stage.vx_path)} $(printf '%q ' "$@")"
+""")
+    program.chmod(0o755)
+    return str(program)
+
+
+def body(stage):
+    directory = Path(stage.out) / "nested-vx"
+    environment = dict(os.environ, VX=stage.vx_program(directory), VX_CONSOLE=console_program(stage, directory),
+                       VIRTAX_API="through-the-control-host", VIRTAX_API_KEY="through-the-control-host",
+                       TRY_BESIDE_OTHERS="1", VIRTAX_TRY_LOCK_HELD="1", VIRTAX_TRY_PATIENCE=str(min(300, max(60, int(stage.left()) // 6))))
+    for name, given in (("UNEQUAL", "NIGHTLY_NESTED_UNEQUAL"), ("OLDER", "NIGHTLY_NESTED_OLDER")):
+        if os.environ.get(given):
+            environment[f"VIRTAX_TRY_{name}"] = os.environ[given]
+    run = subprocess.Popen([str(SCRIPT), nightly.CONTROL], env=environment, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+    verdict = None
+    try:
+        for line in run.stdout:
+            line = line.rstrip()
+            stage.say(line)
+            said = line.split(" ", 1)[1] if line[:2].isdigit() and " " in line else line
+            if said.startswith("FAILED: "):
+                stage.check(said[len("FAILED: "):], False)
+            elif said.startswith("virtax-try nested: "):
+                verdict = said
+            for pattern, figure in FIGURES:
+                found = pattern.search(said)
+                if found:
+                    stage.figure(figure, float(found.group(1)), "s", "lower")
+        run.wait(timeout=max(60, int(stage.left())))
+    except subprocess.TimeoutExpired:
+        run.kill()
+        raise nightly.Failed("worker/try/nested did not end within the stage's budget") from None
+    stage.check("a machine running a guest of its own is carried whole", bool(verdict and "PASS" in verdict),
+                verdict or f"no verdict (exit {run.returncode})")
+    stage.notes.append("worker/try/nested against staging: an efi machine from the operations stage's Debian image, "
+                       "its own guest counting through a capture, a hibernation and a move (AMD, kvm_amd nested).")
+    return None
+
+
+if __name__ == "__main__":
+    nightly.main("nested", 120, body)

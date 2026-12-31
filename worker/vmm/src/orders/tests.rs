@@ -585,7 +585,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
         paused.message()
     );
     let saved = orders
-        .save(Request::new(crate::proto::SaveRequest {}))
+        .save(Request::new(crate::proto::SaveRequest::default()))
         .await
         .expect_err("a machine that is ending is not saved");
     assert!(saved.message().contains("is ending"), "{}", saved.message());
@@ -918,14 +918,81 @@ fn the_msrs_are_said_only_with_a_running_machine_s_build() {
         _ => None,
     };
     let mut plain = busy("leaf 0x7.0 Ebx 0x1");
-    with_msrs(&mut plain, Vec::new());
+    with_msrs(&mut plain, Vec::new(), false);
     assert_eq!(msrs(&plain), Some(Vec::new()));
     let mut moving = busy("leaf 0x7.0 Ebx 0x1");
-    with_msrs(&mut moving, vec![0x1db]);
+    with_msrs(&mut moving, vec![0x1db], false);
     assert_eq!(msrs(&moving), Some(vec![0x1db]));
     let mut taken = busy("");
-    with_msrs(&mut taken, vec![0x1db]);
+    with_msrs(&mut taken, vec![0x1db], false);
     assert_eq!(msrs(&taken), Some(Vec::new()));
+}
+
+/// With how a running machine is built, the vmm says the newest version its
+/// state may be saved in: 2 once its processors were seen to hold a
+/// hypervisor it runs itself, 1 for any other, whatever it is shown (a
+/// machine shown VMX or SVM that never used it among them); nothing (0) for
+/// one built without processors yet.
+#[test]
+fn a_machine_is_said_to_be_saved_in_the_version_with_its_hypervisor_once_one_was_seen() {
+    let saved_in = |shown: &str, seen: bool| {
+        let mut answered = proto::HoldingAnswer {
+            holding: Some(proto::holding_answer::Holding::Busy(Box::new(
+                proto::Busy {
+                    built: Some(Box::new(proto::AsBuilt {
+                        shown: shown.to_owned(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            ))),
+        };
+        with_msrs(&mut answered, Vec::new(), seen);
+        match answered.holding {
+            Some(proto::holding_answer::Holding::Busy(busy)) => {
+                busy.built.map_or(u32::MAX, |built| built.saved_in)
+            }
+            _ => u32::MAX,
+        }
+    };
+    assert_eq!(saved_in("leaf 0x80000001.0 Ecx 0x4", true), 2, "seen");
+    assert_eq!(
+        saved_in("leaf 0x80000001.0 Ecx 0x4", false),
+        1,
+        "shown SVM, never seen"
+    );
+    assert_eq!(
+        saved_in("leaf 0x1.0 Ecx 0x20", false),
+        1,
+        "shown VMX, never seen"
+    );
+    assert_eq!(saved_in("", true), 0, "built without processors yet");
+}
+
+/// A save refused for a processor in system management mode with a
+/// hypervisor on says so in its detail, under the processor's own words, so
+/// that the worker can tell it from any other save that failed.
+#[test]
+fn a_save_refused_in_smm_says_so_in_its_detail() {
+    let refused =
+        not_saved(&anyhow::Error::from(crate::vm::HeldInSmm).context("cannot save processor 1"));
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        virtax_program::failure_detail::<proto::HeldInSmm>(&refused, "virtax.vmm.HeldInSmm")
+            .is_some()
+    );
+    assert!(
+        refused
+            .message()
+            .contains("stop it, which boots it from its disks"),
+        "{}",
+        refused.message()
+    );
+    let other = not_saved(&anyhow::anyhow!("cannot save processor 1"));
+    assert!(
+        virtax_program::failure_detail::<proto::HeldInSmm>(&other, "virtax.vmm.HeldInSmm")
+            .is_none()
+    );
 }
 
 /// How a stream this vmm answers (Console, Changes) ends when the vmm stops:
