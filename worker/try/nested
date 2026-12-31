@@ -21,8 +21,14 @@
 #     words before the machine is held. VIRTAX_TRY_OLDER=WORKER: a worker of the build before: the move there is
 #     refused before the machine is held, its words naming the version. Either is left out where not given.
 #
-# VIRTAX_TRY_PATIENCE (s, 300 unless given) bounds each step; VIRTAX_TRY_CACHE holds what the rig fetches. VX names
-# the vx to run, VX_CONSOLE the one the console is typed into through (VX unless given): one that reads its input.
+#     On staging it takes staging's lock on CONTROL_HOST (/var/tmp/virtax-staging.lock.d, as a roll and
+#     worker/try/behind do) and gives it back at the end, and refuses while another holds it. VIRTAX_TRY_LOCK_HELD=1
+#     says the caller holds it already (the nightly's runner): then the lock must be there, or it refuses.
+#
+# The image is checked against Debian's SHA512SUMS beside it, fetched over https, and the firmware by its sha256:
+# what does not match fails, and nothing is booted from it. VIRTAX_TRY_PATIENCE (s, 300 unless given) bounds each
+# step; VIRTAX_TRY_CACHE holds what the rig fetches. VX names the vx to run, VX_CONSOLE the one the console is typed
+# into through (VX unless given): one that reads its input.
 set -uo pipefail
 export PATH="$HOME/.cargo/bin:$PATH:/usr/sbin:/sbin"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,6 +42,10 @@ failures=()
 since() { awk -v from="$1" -v to="$(date +%s.%N)" 'BEGIN { printf "%.2f", to - from }'; }
 say() { echo "$(date -u +%T) $*"; }
 fail() { failures+=("$*"); say "FAILED: $*"; }
+# The image's SHA512 as Debian's SHA512SUMS beside it says, fetched over https; empty when it cannot be had.
+image_sha512() {
+    curl -fsSL --proto =https --retry 3 "${image%/*}/SHA512SUMS" | awk -v name="${image##*/}" '$2 == name { print $1 }'
+}
 ended() {
     if [ ${#failures[@]} -eq 0 ]; then
         echo "virtax-try nested: PASS in $(since "$began") s"
@@ -54,11 +64,17 @@ if [ "${1:-}" = rig ]; then
             echo "$firmware_sha256  $cache/CLOUDHV.fd" | sha256sum --check --quiet ||
             { echo "virtax-try nested: FAIL (the firmware is not fetched whole)"; exit 1; }
     fi
-    # The operations stage boots the image's latest build, by the same address: so does this.
-    if [ ! -s "$cache/image.raw" ]; then
+    # The operations stage boots the image's latest build, by the same address: so does this, checked against the
+    # sums Debian gives beside it. A copy kept from an earlier build of `latest` is fetched again.
+    image_sha512=$(image_sha512)
+    [ -n "$image_sha512" ] || { echo "virtax-try nested: FAIL (Debian's SHA512SUMS for ${image##*/} cannot be had)"; exit 1; }
+    if ! echo "$image_sha512  $cache/image.raw" | sha512sum --check --status 2>/dev/null; then
         say "fetching $image"
-        curl -fsSL --retry 3 -o "$cache/image.raw.part" "$image" && mv "$cache/image.raw.part" "$cache/image.raw" ||
+        curl -fsSL --proto =https --retry 3 -o "$cache/image.raw.part" "$image" ||
             { echo "virtax-try nested: FAIL (the image is not fetched)"; exit 1; }
+        echo "$image_sha512  $cache/image.raw.part" | sha512sum --check --status ||
+            { rm -f "$cache/image.raw.part"; echo "virtax-try nested: FAIL (the image does not match Debian's SHA512SUMS)"; exit 1; }
+        mv "$cache/image.raw.part" "$cache/image.raw"
     fi
     test=$(cd "$repository" && cargo test --release --package virtax-vmm --test firmware --no-run --message-format=json |
         grep -o '"executable":"[^"]*/firmware-[^"]*"' | cut -d'"' -f4)
@@ -73,19 +89,21 @@ if [ "${1:-}" = rig ]; then
         rm -f "$cache/disk.raw"
     else
         # On HOST, as worker/vmm/try/firmware-on-worker runs the vmm's firmware test there: the host fetches the
-        # image and the firmware from their own addresses itself; only the test goes from here. Its directory is
-        # removed at the end. Nothing of the cluster is touched.
+        # image and the firmware from their own addresses itself, as its user, each checked; only the test goes
+        # from here, and only it runs as root. Its directory is removed at the end. Nothing of the cluster is
+        # touched.
         work=/var/tmp/virtax-inside/nested-$$
         ssh "$host" "test ! -e $work && mkdir -p $work" && scp -q "$test" "$host:$work/firmware" ||
             { echo "virtax-try nested: FAIL ($host does not take the test)"; exit 1; }
-        ssh "$host" sudo bash -s <<REMOTE || fail "on $host the machine and its guest were not carried on whole (the test's lines above say where)"
+        ssh "$host" bash -s <<REMOTE || fail "on $host the machine and its guest were not carried on whole (the lines above say where)"
 set -euo pipefail
-trap 'rm -rf $work; rmdir /var/tmp/virtax-inside 2>/dev/null || true' EXIT
-curl -fsSL --retry 3 -o $work/CLOUDHV.fd "$firmware_url"
-echo "$firmware_sha256  $work/CLOUDHV.fd" | sha256sum --check --quiet
-curl -fsSL --retry 3 -o $work/disk.raw "$image"
+trap 'rm -rf $work 2>/dev/null || sudo -n rm -rf $work; rmdir /var/tmp/virtax-inside 2>/dev/null || true' EXIT
+curl -fsSL --proto =https --retry 3 -o $work/CLOUDHV.fd "$firmware_url"
+echo "$firmware_sha256  $work/CLOUDHV.fd" | sha256sum --check --quiet || { echo "the firmware does not match its sha256"; exit 1; }
+curl -fsSL --proto =https --retry 3 -o $work/disk.raw "$image"
+echo "$image_sha512  $work/disk.raw" | sha512sum --check --quiet || { echo "the image does not match Debian's SHA512SUMS"; exit 1; }
 cd $work
-VIRTAX_LOG=\${VIRTAX_LOG:-warn} VIRTAX_TRY_FIRMWARE=$work/CLOUDHV.fd VIRTAX_TRY_DISK=$work/disk.raw \
+sudo -n env VIRTAX_LOG=\${VIRTAX_LOG:-warn} VIRTAX_TRY_FIRMWARE=$work/CLOUDHV.fd VIRTAX_TRY_DISK=$work/disk.raw \
     ./firmware --ignored --exact $name --nocapture
 REMOTE
     fi
@@ -94,6 +112,34 @@ REMOTE
 fi
 
 control_host=${1:-ctl-0}
+staging_lock=/var/tmp/virtax-staging.lock.d
+lock_owner=""
+# shellcheck disable=SC2029 # the lock's path and owner are put into the command here, on purpose
+if [ -n "${VIRTAX_TRY_LOCK_HELD:-}" ]; then
+    held=$(ssh "$control_host" "cat $staging_lock/owner 2>/dev/null") ||
+        { echo "virtax-try nested: FAIL (not run: the caller says it holds staging's lock, and $control_host:$staging_lock is not there)"; exit 1; }
+    say "staging's lock is held by the caller: $held"
+else
+    owner="try nested by $(id -un)@$(hostname) since $(date -u +%Y-%m-%dT%H:%M:%SZ) pid $$"
+    if ! ssh "$control_host" "mkdir $staging_lock 2>/dev/null && printf '%s\n' $(printf %q "$owner") >$staging_lock/owner"; then
+        held=$(ssh "$control_host" "cat $staging_lock/owner 2>/dev/null")
+        echo "virtax-try nested: FAIL (not run: staging is in use, $control_host:$staging_lock is held by ${held:-an owner that says nothing})"
+        exit 1
+    fi
+    lock_owner=$owner
+    say "staging's lock is taken: $lock_owner"
+fi
+# shellcheck disable=SC2029
+unlock() {
+    [ -n "$lock_owner" ] || return 0
+    if ssh "$control_host" "[ \"\$(cat $staging_lock/owner 2>/dev/null)\" = $(printf %q "$lock_owner") ] && rm -rf $staging_lock"; then
+        say "staging's lock is given back"
+    else
+        say "staging's lock $control_host:$staging_lock is not ours any more"
+    fi
+    lock_owner=""
+}
+trap 'unlock' EXIT
 tag=try-nested-$(date +%s)-$$
 machines=()
 disks=()
@@ -163,6 +209,7 @@ cleanup() {
     for point in "${points[@]}"; do vx point remove "$point" >/dev/null 2>&1; done
     for disk in "${disks[@]}"; do vx disk remove "$disk" >/dev/null 2>&1; done
     [ -n "$tunnel" ] && kill "$tunnel" 2>/dev/null
+    unlock
     ended
 }
 . "$here/alone.sh"

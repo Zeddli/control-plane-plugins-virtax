@@ -49,7 +49,7 @@ def body(stage):
     directory = Path(stage.out) / "nested-vx"
     environment = dict(os.environ, VX=stage.vx_program(directory), VX_CONSOLE=console_program(stage, directory),
                        VIRTAX_API="through-the-control-host", VIRTAX_API_KEY="through-the-control-host",
-                       TRY_BESIDE_OTHERS="1", VIRTAX_TRY_PATIENCE=str(min(300, max(60, int(stage.left()) // 6))))
+                       TRY_BESIDE_OTHERS="1", VIRTAX_TRY_LOCK_HELD="1", VIRTAX_TRY_PATIENCE=str(min(300, max(60, int(stage.left()) // 6))))
     for name, given in (("UNEQUAL", "NIGHTLY_NESTED_UNEQUAL"), ("OLDER", "NIGHTLY_NESTED_OLDER")):
         if os.environ.get(given):
             environment[f"VIRTAX_TRY_{name}"] = os.environ[given]
