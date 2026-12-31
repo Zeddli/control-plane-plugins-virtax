@@ -41,6 +41,14 @@ const CONVERSATIONS: usize = 16;
 /// another machine's. Each waits on a socket of its own, on a port of the
 /// host's: 1,000 machines at this bound take 16,000 of its 28,232.
 const FORWARDED: usize = 16;
+/// The most of one machine's questions by UDP waiting for one of its own
+/// places to be free, beyond [`FORWARDED`]: 128 at one moment in all, 64
+/// names asked for both their kinds, as a browser or a build asks them. More
+/// are answered at once as failed, and take nothing from another machine's.
+const WAITING: usize = 112;
+/// How long a question waits for one of its machine's places: well under the
+/// five seconds after which a machine's resolver asks again.
+const WAIT_FOR_PLACE: Duration = Duration::from_secs(1);
 const BIND_AGAIN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -538,12 +546,16 @@ struct Held {
     most: usize,
     ceiling: usize,
     holding: Mutex<Holding>,
+    /// Told whenever a place is given back, to the questions waiting for one.
+    freed: tokio::sync::Notify,
 }
 
 #[derive(Debug, Default)]
 struct Holding {
     by: HashMap<Asker, usize>,
     all: usize,
+    /// How many of each asker's questions wait for one of its places.
+    waiting: HashMap<Asker, usize>,
     /// When the log last said the ceiling was reached.
     said: Option<Instant>,
 }
@@ -564,15 +576,69 @@ impl Held {
             most,
             ceiling,
             holding: Mutex::new(Holding::default()),
+            freed: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// A place for `asker`, as [`Self::take`] gives one; or, while it holds
+    /// its most and has fewer than `waiting` already waiting, the first of its
+    /// own places freed within `within`. None at the ceiling of all askers
+    /// together, past `waiting`, or once `within` passed: nothing of another
+    /// asker's is ever taken for it.
+    async fn wait_for(
+        self: &Arc<Self>,
+        asker: Asker,
+        waiting: usize,
+        within: Duration,
+    ) -> Option<Place> {
+        let until = tokio::time::Instant::now() + within;
+        let mut counted: Option<Waiting> = None;
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            freed.as_mut().enable();
+            match self.taken(&asker) {
+                Taken::Place(place) => return Some(place),
+                Taken::AtTheCeiling => return None,
+                Taken::AtItsMost => {}
+            }
+            if counted.is_none() {
+                counted = Some(self.waits(&asker, waiting)?);
+            }
+            if tokio::time::timeout_at(until, freed).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    /// Counts one more of `asker`'s questions waiting, unless it has `most`
+    /// waiting already.
+    fn waits(self: &Arc<Self>, asker: &Asker, most: usize) -> Option<Waiting> {
+        let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting = holding.waiting.entry(asker.clone()).or_default();
+        if *waiting >= most {
+            return None;
+        }
+        *waiting += 1;
+        Some(Waiting {
+            held: Arc::clone(self),
+            asker: asker.clone(),
         })
     }
 
     /// A place for `asker`, or none when it holds its most or all askers
     /// together hold the ceiling.
     fn take(self: &Arc<Self>, asker: Asker) -> Option<Place> {
+        match self.taken(&asker) {
+            Taken::Place(place) => Some(place),
+            Taken::AtItsMost | Taken::AtTheCeiling => None,
+        }
+    }
+
+    fn taken(self: &Arc<Self>, asker: &Asker) -> Taken {
         let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
-        if holding.by.get(&asker).copied().unwrap_or_default() >= self.most {
-            return None;
+        if holding.by.get(asker).copied().unwrap_or_default() >= self.most {
+            return Taken::AtItsMost;
         }
         if holding.all >= self.ceiling {
             if holding.said.is_none_or(|said| said.elapsed() >= SAID_AGAIN) {
@@ -583,13 +649,13 @@ impl Held {
                     "the resolver is at its ceiling for all machines together: new ones are refused until some end"
                 );
             }
-            return None;
+            return Taken::AtTheCeiling;
         }
         *holding.by.entry(asker.clone()).or_default() += 1;
         holding.all += 1;
-        Some(Place {
+        Taken::Place(Place {
             held: Arc::clone(self),
-            asker,
+            asker: asker.clone(),
         })
     }
 
@@ -610,17 +676,51 @@ impl Held {
 
 impl Drop for Place {
     fn drop(&mut self) {
+        {
+            let mut holding = self
+                .held
+                .holding
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(holds) = holding.by.get_mut(&self.asker) {
+                *holds -= 1;
+                if *holds == 0 {
+                    holding.by.remove(&self.asker);
+                }
+                holding.all -= 1;
+            }
+        }
+        self.held.freed.notify_waiters();
+    }
+}
+
+/// What a take finds.
+enum Taken {
+    Place(Place),
+    /// The asker holds its most.
+    AtItsMost,
+    /// All askers together hold the ceiling.
+    AtTheCeiling,
+}
+
+/// One of an asker's questions waiting for a place, uncounted when dropped.
+struct Waiting {
+    held: Arc<Held>,
+    asker: Asker,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
         let mut holding = self
             .held
             .holding
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(holds) = holding.by.get_mut(&self.asker) {
-            *holds -= 1;
-            if *holds == 0 {
-                holding.by.remove(&self.asker);
+        if let Some(waiting) = holding.waiting.get_mut(&self.asker) {
+            *waiting -= 1;
+            if *waiting == 0 {
+                holding.waiting.remove(&self.asker);
             }
-            holding.all -= 1;
         }
     }
 }
@@ -997,12 +1097,21 @@ async fn datagrams(
             Reply::Silence => {}
             Reply::Forward(upstream) => {
                 let asker = current.borrow().asker(scope, *asker.ip());
-                let Some(place) = forwarded.take(asker) else {
-                    tracing::debug!(%from, "a machine has its most questions for names waiting; dropping one");
-                    continue;
-                };
-                let (socket, question) = (socket.clone(), question.to_vec());
+                let (socket, question, forwarded) =
+                    (socket.clone(), question.to_vec(), Arc::clone(&forwarded));
                 tokio::spawn(async move {
+                    // A question over the machine's own most waits for one of
+                    // its places; one it may not wait for, or that waited in
+                    // vain, is answered as failed at once: never left for the
+                    // machine's resolver to give up on.
+                    let Some(place) = forwarded.wait_for(asker, WAITING, WAIT_FOR_PLACE).await
+                    else {
+                        tracing::debug!(%from, "a machine's question for a name finds none of its places free: answered as failed");
+                        if let Some(reply) = unanswered(&question) {
+                            send(&socket, &reply, from).await;
+                        }
+                        return;
+                    };
                     if let Some(reply) = forward(&question, &upstream, Transport::Udp).await {
                         send(&socket, &reply, from).await;
                     }
@@ -2577,6 +2686,125 @@ mod tests {
             FORWARDED
         );
         assert_eq!(bounds.forwarded.of(&Asker::Machine(Arc::from("mch_y"))), 0);
+        stop.cancel();
+        serving.abort();
+    }
+
+    /// A name server that answers each question after `after`, every one at
+    /// once: as a busy one does.
+    async fn lagging_upstream(after: Duration) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let at = socket.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
+            let mut buffer = vec![0; LARGEST];
+            loop {
+                let (length, from) = socket.recv_from(&mut buffer).await.unwrap();
+                let answer = upstream_answer(&buffer[..length]);
+                let socket = Arc::clone(&socket);
+                tokio::spawn(async move {
+                    tokio::time::sleep(after).await;
+                    let _ = socket.send_to(&answer, from).await;
+                });
+            }
+        });
+        (at, serving)
+    }
+
+    /// Sends `count` questions from `asker`, each for a name of its own, and
+    /// collects the answers that arrive within `within`, by their ids.
+    async fn asked_at_once(
+        asker: Ipv4Addr,
+        resolver: SocketAddr,
+        count: usize,
+        within: Duration,
+    ) -> BTreeMap<u16, ResponseCode> {
+        let socket = UdpSocket::bind(SocketAddr::from((asker, 0))).await.unwrap();
+        for n in 0..count {
+            let kind = if n % 2 == 0 {
+                RecordType::A
+            } else {
+                RecordType::AAAA
+            };
+            let mut asked = question(&format!("name{}.example.", n / 2), kind);
+            asked[..2].copy_from_slice(&u16::try_from(n).unwrap().to_be_bytes());
+            socket.send_to(&asked, resolver).await.unwrap();
+        }
+        let mut answered = BTreeMap::new();
+        let mut buffer = vec![0; LARGEST];
+        let until = tokio::time::Instant::now() + within;
+        while answered.len() < count {
+            let Ok(Ok((length, _))) =
+                tokio::time::timeout_at(until, socket.recv_from(&mut buffer)).await
+            else {
+                break;
+            };
+            let reply = Message::from_vec(&buffer[..length]).unwrap();
+            answered.insert(reply.metadata.id, reply.metadata.response_code);
+        }
+        answered
+    }
+
+    /// Forty names at once from one machine, each asked for both its kinds,
+    /// are all answered from a name server that takes 20 ms for each: a
+    /// question over the machine's most waits for one of its places.
+    #[tokio::test]
+    async fn forty_names_at_once_from_one_machine_are_all_answered() {
+        let (upstream, serving) = lagging_upstream(Duration::from_millis(20)).await;
+        let (udp, _, stop, _keep) = served(holder_and_bystander(), vec![upstream]).await;
+        let answered = asked_at_once(HOLDER, udp, 80, Duration::from_secs(3)).await;
+        assert_eq!(answered.len(), 80, "answered: {}", answered.len());
+        assert!(
+            answered
+                .values()
+                .all(|code| *code == ResponseCode::NXDomain),
+            "each the name server's own answer, passed back: {answered:?}"
+        );
+        stop.cancel();
+        serving.abort();
+    }
+
+    /// Past what one machine may have waiting, a question is answered at
+    /// once as failed, never left unanswered; one that waited in vain for a
+    /// place is answered so too; and another machine is answered as ever.
+    #[tokio::test]
+    async fn past_what_a_machine_may_have_waiting_a_question_is_answered_as_failed() {
+        let (upstream, serving) = slow_upstream().await;
+        let (udp, _, stop, _keep) = served(holder_and_bystander(), vec![upstream]).await;
+        let over = 5;
+        let began = tokio::time::Instant::now();
+        let answered =
+            asked_at_once(HOLDER, udp, FORWARDED + WAITING + over, WAIT_FOR_PLACE / 2).await;
+        assert_eq!(
+            answered.len(),
+            over,
+            "at once, those past what may wait: {answered:?}"
+        );
+        assert!(
+            answered
+                .values()
+                .all(|code| *code == ResponseCode::ServFail)
+        );
+        assert!(began.elapsed() < WAIT_FOR_PLACE);
+        let bystander = UdpSocket::bind(SocketAddr::from((BYSTANDER, 0)))
+            .await
+            .unwrap();
+        bystander
+            .send_to(&question("fast.example.", RecordType::A), udp)
+            .await
+            .unwrap();
+        let mut buffer = vec![0; LARGEST];
+        let (length, _) =
+            tokio::time::timeout(Duration::from_secs(2), bystander.recv_from(&mut buffer))
+                .await
+                .expect("another machine is answered")
+                .unwrap();
+        assert_eq!(
+            Message::from_vec(&buffer[..length])
+                .unwrap()
+                .metadata
+                .response_code,
+            ResponseCode::NXDomain
+        );
         stop.cancel();
         serving.abort();
     }
