@@ -168,12 +168,10 @@ All of them are in [`limits.rs`](host/src/limits.rs), with the reasons. They are
 
 The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again.
 
-**On 31 December 2026 this copy moved from virtax 0.1.25 to 0.1.28.** What was measured before that, here and under [What it costs](#what-it-costs), is being measured again.
-
 | What | How | Where |
 | --- | --- | --- |
 | Every way to a state leads to the same one | Four logs of thousands of changes, in which plugins are installed, changed, fail and are removed: applied once, repeated on a spare copy, and by a node that starts again every few changes. The states are compared after every change | [`plugins.rs`](../cluster/tests/plugins.rs) |
-| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 53,375 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
+| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 53,766 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
 | A plugin that is only tried changes nothing | Each of the four logs with all of its plugins in shadow, beside the same log with all of them off: what differs is what the cluster keeps of the plugins themselves | [`plugins.rs`](../cluster/tests/plugins.rs) |
 | A cluster takes up what is new in virtax, and its plugins stay as they are | In the middle of each of the four logs, with plugins on, a cluster of the build before this one goes from its rules to this one's. Every way to a state still leads to the same one, and the plugins keep their settings and rows | [`plugins.rs`](../cluster/tests/plugins.rs), [`admit_tests.rs`](../cluster/src/apply/plugin/admit_tests.rs) |
 | Nodes that agree over the network come to the same | Three control nodes, of which a follower and then the leader is stopped and started again, and a worker that joins late and is sent the whole state | [`plugins_nodes.rs`](../cluster/tests/plugins_nodes.rs) |
@@ -184,7 +182,7 @@ The claim is one sentence: the same log gives the same state on every node, what
 | A limit holds however many ask at once | 100 creates through three control nodes for a team that may have 10 machines, 20 times: 10 machines each time | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
 | An install is on every node or on none | The leader is killed in the middle of 50 installs, each time at another moment | [`plugins_crash.rs`](../control/bin/tests/plugins_crash.rs) |
 | A node that knows nothing of plugins stays out | It is refused as it joins, and told why | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
-| Nor can it be installed, or put there by hand | On real machines virtax's own installer refuses to put 0.1.25 on the cluster. A control node that is given its program by hand refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
+| Nor can it be installed, or put there by hand | On real machines virtax's own installer refuses to put 0.1.28 on the cluster. A control node that is given its program by hand refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
 
 ```bash
 cargo test -p lockstep-host
@@ -194,11 +192,11 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### virtax's own tests
 
-[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,162 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,627 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
 
-Some of virtax's tests of the worker do not pass every time. Two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they are here:
+Some of virtax's tests of the worker do not pass every time. When this copy was still one of virtax 0.1.25, two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they were here:
 
-- One cannot pass alone in 0.1.25: it failed 90 times of 90. virtax has repaired it since, and with that repair, which this copy has, it failed in none of 30.
+- One cannot pass alone in 0.1.25: it failed 90 times of 90. virtax has repaired it since, and with that repair it failed in none of 30.
 - Now and then the tests never end. After two hours 2 of 8 jobs with 0.1.25 were still at it, and 3 of 8 with this copy.
 - One more had failed once in this copy. It failed in none of these 33 rounds of all the tests.
 
@@ -206,50 +204,44 @@ So `check.yml` tries what failed or never ended once more, alone. If it passes t
 
 ### On real machines
 
-[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. Eleven such runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52751288945), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52757062854), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630006), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502166), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770152446), [6](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770847338), [7](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52774583067), [8](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52776566194), [9](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52781179157), [10](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52785492727), [11](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424850)) made 39 clusters:
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. Two such runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52888861070), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52892864246)) made 37 clusters:
 
 | Demo | What it does | What came of it |
 | --- | --- | --- |
-| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 39 of 39 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 262 MiB in place of 472 to 480 |
-| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 39 of 39 there were 10 machines, the same on every control node, and 90 creates were refused |
-| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice | On 39 of 39 every control node had the same sums, and so had a count of its log by another program |
-| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 26 of 26 all five were made, every control node noted the two it would have refused, and the sixth was refused |
-| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 23 of 23 all of it went as it should. On the six before that its machines were larger, and the workers were full before its last step |
-| [`stock`](lab/stock) | Puts virtax's own 0.1.25 on the cluster, by its installer and then by hand | On 36 of 36 it was refused both ways, and the node caught up once it had this build again. The first run gave the installer a file it could not read |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 37 of 37 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 262 MiB in place of 472 to 479 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 37 of 37 there were 10 machines, the same on every control node, and 90 creates were refused |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice | On 35 of 37 every control node had the same sums, and so had a count of its log by another program. On two a machine hung before it began |
+| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 37 of 37 all five were made, every control node noted the two it would have refused, and the sixth was refused |
+| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 37 of 37 all of it went as it should |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.28 on the cluster, by its installer and then by hand | On 37 of 37 it was refused both ways, and the node caught up once it had this build again |
 
-`near` saves memory, and no time. Of 360 starts with it and 360 without, half took up to 0.17 s, with it and without. Eighteen of the first and thirteen of the second took 3 s more, but only for `vx`. In the ten we looked into, the cluster had the machine running less than a fifth of a second after it was made. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s.
+`near` saves memory, and no time. Of 370 starts with it and 370 without, half took up to 0.86 s and 0.87 s. Six of the first and five of the second took 3 s more, but only for `vx`. In the nine we looked into, the cluster had the machine running less than one second after it was made. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s. These times are virtax's own: on fourteen of the computers its release 0.1.28 started the same ten machines on a cluster of its own, and half of those 140 starts took up to 0.88 s.
 
-This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for sixteen computers and uses those that fit.
+This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's a machine seldom hangs, but it stopped `meter` twice before it began: a machine that it starts from was not running after three minutes. The second time the nodes' journals say more. Two machines that one worker booted at the same time had not started the driver through which virtax speaks to them, and the worker was still asking.
 
 It runs on a computer of your own as well. [`lab/release`](lab/release) puts a release together, [`lab/up`](lab/up) starts the five machines and says what it needs for that, and `LAB=… plugins/lab/near` is one of the demos. [`lab/down`](lab/down) takes all of it away again.
 
 ## What it costs
 
-Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. GitHub gave the two runs measured here different processors, an [AMD EPYC 9V74](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52755557636) and an [Intel Xeon 6975P-C](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52759630129), and plugins cost more on the second. All 1,000 machines are one team's, so `quota` and `meter` have the most to count.
+Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52888861059) measured it on six computers, on each by itself: five had an Intel Xeon 6975P-C, and one an AMD EPYC 9V74. All 1,000 machines are one team's, so `quota` and `meter` have the most to count.
 
-What one node does for each of these machines, which start from one point. Every node does it:
+What one node does for each of these machines, which start from one point. Every node does it. Half of the machines take up to this long without a plugin, and so much more with one:
 
-| | AMD: half take | The slowest 1 % from | Intel: half take | The slowest 1 % from |
-| --- | --- | --- | --- | --- |
-| No plugin | 274 µs | 587 µs | 251 µs | 595 µs |
-| `near` | 307 µs | 597 µs | 380 µs | 727 µs |
-| `quota` | 343 µs | 639 µs | 390 µs | 770 µs |
-| `meter` | 349 µs | 654 µs | 405 µs | 782 µs |
-| All three | 431 µs | 723 µs | 543 µs | 938 µs |
+| Processor | Computers | No plugin | `near` | `quota` | `meter` | All three |
+| --- | --- | --- | --- | --- | --- | --- |
+| AMD EPYC 9V74 | 1 | 307 µs | +13 % | +27 % | +29 % | +59 % |
+| Intel Xeon 6975P-C | 5 | 252 to 256 µs | +52 to 56 % | +54 to 59 % | +59 to 64 % | +115 to 120 % |
 
-Six more runs on AMD processors took [184](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52768053253), [274](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52774583163), [281](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52770152470), [382](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52762502142), [390](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52779476966) and [393 µs](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52776566109) without a plugin. In all seven on AMD `near` adds 11 to 14 %, `quota` 21 to 26 %, `meter` 24 to 31 %, and all three together 48 to 61 %. A second run on the Intel processor took [248 µs](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424834) without a plugin. In the two, `near` adds 51 and 54 %, `quota` 55 and 57 %, `meter` 61 and 62 %, and all three together 116 and 118 %.
+The slowest 1 % of them take from 605 to 671 µs without a plugin, and from 851 to 976 µs with all three.
 
-What 16 clients see that make machines at once, through three control nodes on that one computer. These share no memory, so `near` looks at every worker and leaves the choice to virtax. Machines a second are the middle of 15 rounds, with the slowest and the fastest of them:
+What 16 clients see that make machines at once, through three control nodes on that one computer. These machines share no memory, so `near` looks at every worker and leaves the choice to virtax. Machines a second, each the middle of 15 rounds:
 
-| | AMD: machines a second | Half take, the slowest 1 % from | Intel: machines a second | Half take, the slowest 1 % from |
-| --- | --- | --- | --- | --- |
-| No plugin | 1,417 (429 to 1,464) | 10.7 ms, 41.3 ms | 1,375 (1,340 to 1,496) | 10.8 ms, 18.9 ms |
-| `near` | 1,217 (704 to 1,256) | 12.3 ms, 96.4 ms | 1,078 (1,017 to 1,147) | 13.7 ms, 25.1 ms |
-| `quota` | 1,195 (420 to 1,286) | 12.6 ms, 42.5 ms | 1,019 (937 to 1,112) | 13.8 ms, 32.4 ms |
-| `meter` | 1,161 (1,125 to 1,203) | 12.8 ms, 21.8 ms | 1,014 (801 to 1,084) | 14.2 ms, 30.7 ms |
-| All three | 997 (424 to 1,054) | 15.0 ms, 63.6 ms | 771 (644 to 820) | 16.7 ms, 60.1 ms |
+| Processor | Computers | No plugin | `near` | `quota` | `meter` | All three |
+| --- | --- | --- | --- | --- | --- | --- |
+| AMD EPYC 9V74 | 1 | 1,284 | 1,100 | 1,065 | 1,025 | 893 |
+| Intel Xeon 6975P-C | 5 | 1,345 to 1,424 | 982 to 1,080 | 987 to 1,055 | 932 to 1,071 | 730 to 823 |
 
-- The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use that computer as well, which is why the rounds differ.
+- The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use these computers as well, so compare the figures of one row.
 - Every call gets a new memory, which the node clears first. So a plugin should ask for no more than it needs: its `build.rs` says how much.
 - With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.28.
 
