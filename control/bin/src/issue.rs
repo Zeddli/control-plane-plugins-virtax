@@ -25,6 +25,11 @@ fn issued(ca: &Ca, hostnames: &[String]) -> Result<(String, String, SystemTime),
     let authority = Issuer::from_ca_cert_pem(ca.certificate.as_str(), signer)?;
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::new(hostnames.to_vec())?;
+    // It names the key that signed it, as the authority's certificate names
+    // that key (its subject key identifier): RFC 5280 wants it of every
+    // certificate a CA signs, and a client that checks strictly refuses one
+    // without it.
+    params.use_authority_key_identifier_extension = true;
     let days = ca.days.unwrap_or(DAYS);
     let now = SystemTime::now();
     let until = now + Duration::from_secs(u64::from(days) * 86_400);
@@ -308,6 +313,9 @@ mod asking_tests;
 
 #[cfg(test)]
 mod again_tests;
+
+#[cfg(test)]
+mod strict_tests;
 
 pub async fn obtain(api: Api, stop: CancellationToken) {
     let asking = Arc::new(Mutex::new(Asking::default()));
