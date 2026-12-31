@@ -96,8 +96,23 @@ static CANNOT_RUN_SINCE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap:
 /// Each save asked of a machine in system management mode, and whether it
 /// was asked without its hypervisor.
 pub(super) static SAVED_IN_SMM: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-/// What each run told the worker a machine moved to was said of how it moved.
-pub(super) static RUN_SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// The runs that told the worker a machine moved to it was moved without its
+/// hypervisor: the machine, whether the run was one sent again, and whether
+/// the test let worker-1 run it by then (RUNS_NOW: past the move's end, so
+/// that only the still copy's passes ask).
+pub(super) static RUN_MARKED: Mutex<Vec<(String, bool, bool)>> = Mutex::new(Vec::new());
+
+/// The runs that told the fake worker-1 `machine` was moved without its
+/// hypervisor: each sent again or not, and asked past the move's end or not.
+pub(super) fn marked(machine: &str) -> Vec<(bool, bool)> {
+    RUN_MARKED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(marked, ..)| marked == machine)
+        .map(|(_, again, late)| (*again, *late))
+        .collect()
+}
 /// The still copies the fake worker-1 was told are gone, as forgets.
 static FORGOTTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -344,11 +359,15 @@ impl crate::proto::workers_server::Workers for TakesPages {
         let crate::proto::RunRequest {
             machine,
             sends_again,
-            said,
+            moved_without_hypervisor,
             ..
         } = request.into_inner();
-        if !said.is_empty() {
-            RUN_SAID.lock().unwrap().push((machine.clone(), said));
+        if moved_without_hypervisor {
+            let late = RUNS_NOW.lock().unwrap().contains(&machine);
+            RUN_MARKED
+                .lock()
+                .unwrap()
+                .push((machine.clone(), sends_again, late));
         }
         if machine.contains("stalls-again") && STALLED_AT.lock().unwrap().contains_key(&machine) {
             // Once its last sent again stalled, it answers no call either.
@@ -6238,7 +6257,7 @@ async fn a_moving_machine_s_call_is_refused_once_the_worker_stops() {
             asked: crate::peers::Asked::Run {
                 machine: "m".into(),
                 sends_again: false,
-                said: String::new(),
+                moved_without_hypervisor: false,
                 ran,
             },
             answer,
@@ -9370,63 +9389,127 @@ fn not_taken(register: &str) -> Status {
     )
 }
 
-/// What the worker a machine moved from said of how it moved is said on it
-/// here once it has arrived, not while it arrives (the cluster takes words
-/// said then off it as the arrival ends), and once.
+/// A machine moved without its hypervisor has that said on it here once it
+/// has arrived here, not while it arrives (the cluster takes words said then
+/// off it as the arrival ends) and not where its arrival was given up (it is
+/// on the worker it came from), and once.
 #[test]
-fn what_a_machine_moved_without_its_hypervisor_was_said_of_is_said_here_once_it_has_arrived() {
-    let id = MachineId::from("arrived-without-its-hypervisor");
-    let arrived = Mutex::new(BTreeMap::from([(
-        id.clone(),
-        String::from("it was moved without that hypervisor"),
-    )]));
-    super::says_how_it_arrived(&arrived, true, &id);
-    assert_eq!(
-        crate::waiting::reason(&id, crate::waiting::Source::InSmm),
-        None,
-        "not while it arrives"
+fn a_machine_moved_without_its_hypervisor_has_it_said_here_once_it_has_arrived_here() {
+    let here: NodeName = "worker-1".into();
+    let mut machine = one_place::on_a_worker(Vec::new());
+    machine.on = Some(here.clone());
+    machine.arriving = Some("worker-0".into());
+    assert!(
+        !super::arrived_here(Some(&machine), &here),
+        "while it arrives"
     );
+    machine.arriving = None;
+    assert!(
+        super::arrived_here(Some(&machine), &here),
+        "once it has arrived"
+    );
+    machine.on = Some("worker-0".into());
+    assert!(
+        !super::arrived_here(Some(&machine), &here),
+        "its arrival given up"
+    );
+    assert!(
+        !super::arrived_here(None, &here),
+        "a machine the cluster has not"
+    );
+    let id = MachineId::from("arrived-without-its-hypervisor");
+    let arrived = Mutex::new(BTreeSet::from([id.clone()]));
     super::says_how_it_arrived(&arrived, false, &id);
     assert_eq!(
-        crate::waiting::reason(&id, crate::waiting::Source::InSmm).as_deref(),
-        Some("it was moved without that hypervisor")
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm),
+        None
+    );
+    super::says_how_it_arrived(&arrived, true, &id);
+    assert!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm)
+            .is_some_and(|said| said.contains("moved without that hypervisor"))
     );
     assert!(lock(&arrived).is_empty(), "said once");
     crate::waiting::over(&id, crate::waiting::Source::InSmm);
 }
 
-/// A run of refused saves lets a move take the machine without its
-/// hypervisor once the patience has passed since its first, while refusals
-/// keep coming within IN_SMM_FRESH; one refusal and then none for longer is
-/// over, and the next refusal begins a new run, with the patience anew.
+/// The first refusal of a save in system management mode does not age: a
+/// move asked again however long after (the rounds of a drain of a large
+/// memory, minutes) saves the machine without its hypervisor, and later
+/// refusals keep the first.
 #[test]
-fn a_run_of_refusals_in_smm_counts_within_a_minute_and_is_over_past_it() {
-    use super::{IN_SMM_FRESH, IN_SMM_PATIENCE, SmmRefusals};
+fn a_refusal_in_smm_lets_a_move_asked_again_however_late_take_the_machine() {
+    use super::{IN_SMM_PATIENCE, SmmRefusals};
     let start = Instant::now();
-    let mut run = SmmRefusals::default();
-    assert!(!run.lets_go(start), "no refusal, nothing let go");
-    assert_eq!(run.refused(start), start);
+    let mut refusals = SmmRefusals::default();
+    assert!(!refusals.lets_go(start), "no refusal, nothing let go");
+    assert_eq!(refusals.refused(start), start);
     assert!(
-        !run.lets_go(start + IN_SMM_PATIENCE / 2),
+        !refusals.lets_go(start + IN_SMM_PATIENCE / 2),
         "within the patience"
     );
-    assert!(run.lets_go(start + IN_SMM_PATIENCE), "past it");
-    let later = start + IN_SMM_FRESH / 2;
+    assert!(refusals.lets_go(start + IN_SMM_PATIENCE), "past it");
+    let rounds = Duration::from_secs(10 * 60);
     assert_eq!(
-        run.refused(later),
+        refusals.refused(start + rounds),
         start,
-        "a refusal within the minute goes on the run"
+        "a later refusal keeps the first"
     );
     assert!(
-        run.lets_go(later + IN_SMM_FRESH / 2),
-        "the run stands from its last"
+        refusals.lets_go(start + rounds + Duration::from_secs(1)),
+        "a move asked again after the rounds takes it"
     );
-    let days = later + IN_SMM_FRESH + Duration::from_secs(1);
-    assert!(run.aged(days), "none for longer than the minute: over");
     assert!(
-        !run.lets_go(days),
-        "a hold days later is no ask past the patience"
+        refusals.lets_go(start + Duration::from_secs(3 * 86_400)),
+        "days later too"
     );
-    assert_eq!(run.refused(days), days, "it begins a new run");
-    assert!(!run.lets_go(days + IN_SMM_PATIENCE / 2));
+}
+
+/// A machine whose capture was refused for its processors in system
+/// management mode has that said on it; stopped and started again, it runs
+/// in a new vmm, which no refusal of the one before stands for: the words go
+/// off with the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_in_smm_and_its_words_go_with_the_vmm_a_stop_and_a_start_replace() {
+    let name = "vmm-new-in-smm";
+    let id = MachineId::from(name);
+    let bench = Bench::new().await;
+    bench.create(name, "10.64.0.9").await;
+    want(&bench.local, phase_of(name, Phase::Running)).await;
+    want(
+        &bench.local,
+        Want::Capture {
+            machine: name.into(),
+            point: "vmm-new-in-smm-point".into(),
+        },
+    )
+    .await;
+    let said = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(said) = crate::waiting::reason(&id, crate::waiting::Source::InSmm) {
+                return said;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the refused capture is said on the machine");
+    assert!(said.contains("system management mode"), "{said}");
+    for phase in [Phase::Stopped, Phase::Running] {
+        want(
+            &bench.local,
+            Want::Want {
+                machine: name.into(),
+                phase,
+            },
+        )
+        .await;
+        want(&bench.local, phase_of(name, phase)).await;
+    }
+    assert_eq!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm),
+        None,
+        "its new vmm stands for no refusal"
+    );
+    bench.end().await;
 }

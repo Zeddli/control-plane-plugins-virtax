@@ -71,7 +71,7 @@ impl Coming {
         self.agreed(Phase::Running);
         self.client
             .run(crate::proto::RunRequest {
-                said: String::new(),
+                moved_without_hypervisor: false,
                 machine: "m".into(),
                 at: 1,
                 ..Default::default()

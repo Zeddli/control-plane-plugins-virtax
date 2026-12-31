@@ -139,19 +139,9 @@ async fn a_machine_held_in_smm_with_a_hypervisor_is_moved_without_it_once_the_pa
     }
     let machine = &handed.state.machines[&MachineId::from(name)];
     assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
-    let said: Vec<String> = super::RUN_SAID
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(machine, _)| machine == name)
-        .map(|(_, said)| said.clone())
-        .collect();
     assert!(
-        !said.is_empty()
-            && said
-                .iter()
-                .all(|said| said.contains("moved without that hypervisor")),
-        "the worker it moved to is told why its hypervisor is gone: {said:?}"
+        !super::marked(name).is_empty(),
+        "the worker it moved to is told it was moved without its hypervisor"
     );
 }
 
@@ -893,5 +883,65 @@ async fn a_move_after_a_switch_whose_disks_could_not_be_opened_is_tried_again() 
             .any(|why| why.contains("as it said before in this run of it")),
         "never called off for an earlier word: {:?}",
         handed.stayed
+    );
+}
+
+/// A machine held in system management mode that moves through a point,
+/// once the patience is past, tells the worker it moves to that it was
+/// moved without its hypervisor, with its first run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_held_in_smm_moved_through_a_point_tells_the_worker_it_moves_to() {
+    let name = "point-in-smm";
+    let handed = hand_over_ending(name, None, "worker-1").await;
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+    assert!(
+        super::marked(name).contains(&(false, false)),
+        "its first run tells it: {:?}",
+        super::marked(name)
+    );
+}
+
+/// A machine held in system management mode, moved without its hypervisor
+/// to a worker that does not run it within the move's end, is told so by the
+/// runs its still copy here asks at every pass after, until the other runs
+/// it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_still_copy_moved_without_its_hypervisor_tells_so_with_the_runs_it_asks_past_the_move_s_end()
+ {
+    let name = "prepared-in-smm-never-runs-said-not-but-runs";
+    let handed = hand_over_ending(name, Some(built()), "worker-1").await;
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+    let marked = super::marked(name);
+    assert!(
+        marked.contains(&(true, true)),
+        "a run its still copy asks past the move's end tells it: {marked:?}"
+    );
+}
+
+/// A machine saved without its hypervisor whose move is undone (the worker
+/// it moved to does not run it, and it is brought back) runs on here with
+/// that hypervisor: what is said on it no longer says it was moved without
+/// it, but that its move was called off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_saved_without_its_hypervisor_and_brought_back_says_its_move_was_called_off() {
+    let name = "prepared-in-smm-never-runs-back";
+    let handed = hand_over_ending(name, Some(built()), "worker-0").await;
+    assert!(
+        !super::marked(name).is_empty(),
+        "it was moved without its hypervisor"
+    );
+    assert_eq!(
+        handed.phases.last(),
+        Some(&i32::from(machine::Phase::Running)),
+        "it runs on here"
+    );
+    let said = crate::waiting::reason(&MachineId::from(name), crate::waiting::Source::InSmm);
+    assert!(
+        said.as_deref().is_some_and(
+            |said| said.contains("called off") && !said.contains("it was moved without")
+        ),
+        "{said:?}"
     );
 }

@@ -42,7 +42,7 @@ async fn a_worker_that_said_it_does_not_run_a_coming_machine_takes_nothing_more_
         .expect_err("no last is taken");
     let run = client
         .run(crate::proto::RunRequest {
-            said: String::new(),
+            moved_without_hypervisor: false,
             machine: "m".into(),
             at: coming.local.position(),
             sends_again: true,
