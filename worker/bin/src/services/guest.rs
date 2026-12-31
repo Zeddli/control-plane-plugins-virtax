@@ -291,13 +291,18 @@ const LATEST: &str = "latest";
 /// this name, which is on disk only once they are. The name holds the
 /// image's digest and a hash of the manifest as written (what init runs and
 /// the moments it tells of), so that a change of either is kept anew and the
-/// files a machine was given are never changed. Builds before kept them at
-/// the digest alone, made safe or not: those are used only until they can be
-/// fetched again, and never removed here, as a machine may have them in its
-/// assets.
+/// files a machine was given are never changed. The hash takes in the
+/// version of the conversion too, so that files unpacked by an older one are
+/// unpacked again once. Builds before kept them at the digest alone, made
+/// safe or not, or by an older conversion: those are used only until they can
+/// be fetched again, and never removed here, as a machine may have them in
+/// its assets.
 fn made_safe(hex: &str, manifest: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let said = Sha256::digest(manifest);
+    let said = Sha256::new()
+        .chain_update(manifest)
+        .chain_update(virtax_images::CONVERSION.to_le_bytes())
+        .finalize();
     let short: String = said[..8].iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{hex}-{short}.safe")
 }
@@ -487,6 +492,65 @@ mod tests {
             }
             earlier.push((kept, written));
         }
+        stop.cancel();
+    }
+
+    /// Files a build before unpacked by an older conversion, named by the
+    /// manifest's hash alone, are offered at once and unpacked again once,
+    /// beside them: those stay as they were, and a start after unpacks
+    /// nothing.
+    #[tokio::test]
+    async fn files_unpacked_by_an_older_conversion_are_unpacked_again_once() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let service = configured("echo");
+        let manifest = serde_json::to_vec(&Manifest {
+            command: command(&service.command),
+            hooks: service.hooks.iter().copied().map(moment).collect(),
+        })
+        .unwrap();
+        let short: String = Sha256::digest(&manifest)[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let older = format!("abc1-{short}.safe");
+        let place = root.path().join("echo");
+        fs::create_dir_all(place.join(&older).join("services/echo/bin")).unwrap();
+        fs::write(
+            place.join(&older).join("services/echo/bin/service"),
+            "older",
+        )
+        .unwrap();
+        fs::write(place.join(&older).join("services/echo.json"), &manifest).unwrap();
+        fs::write(place.join(LATEST), &older).unwrap();
+
+        let fake = Arc::new(Fake::default());
+        *fake.digest.lock().unwrap() = "sha256:abc1".to_owned();
+        let stop = CancellationToken::new();
+        let first = Guests::default();
+        first.keep(
+            root.path(),
+            std::slice::from_ref(&service),
+            fake.clone(),
+            &stop,
+        );
+        let kept = until_kept_anew(&first, "echo", &place.join(&older)).await;
+        assert_eq!(*fake.unpacked.lock().unwrap(), ["sha256:abc1"]);
+        assert_eq!(
+            fs::read_to_string(place.join(&older).join("services/echo/bin/service")).unwrap(),
+            "older",
+            "the files a machine may have been given are as they were"
+        );
+        let next = Guests::default();
+        next.keep(
+            root.path(),
+            std::slice::from_ref(&service),
+            fake.clone(),
+            &stop,
+        );
+        assert_eq!(until_kept(&next, "echo").await, kept);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*fake.unpacked.lock().unwrap(), ["sha256:abc1"]);
         stop.cancel();
     }
 
