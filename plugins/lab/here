@@ -1,0 +1,123 @@
+#!/bin/bash
+# Starts a cluster on this computer to try plugins on, without root, KVM or a
+# virtual machine: three control nodes and two workers. The control nodes are
+# real, each a program of this build with a state of its own. The workers are
+# stand-ins (control/bin/examples/stand_in.rs): each keeps the state like any
+# other node, with the plugins in it, but only says that a machine runs.
+#
+# usage: plugins/lab/here [DEMO...]
+#   DEMO   quota, spread, guard or shadow, shown one after the other. Without
+#          one a shell opens in which vx speaks to the cluster.
+#
+# It wants Linux, Rust, a C compiler and Python 3, and builds what is not
+# built yet. When the shell or the last demo ends, the cluster is taken away.
+set -euo pipefail
+
+for demo in "$@"; do
+    case $demo in
+    quota | spread | guard | shadow) ;;
+    *) echo "usage: plugins/lab/here [quota|spread|guard|shadow]..." >&2; exit 2 ;;
+    esac
+done
+cd "$(dirname "$0")/../.."
+
+cargo build --locked --target-dir target -p virtax-control -p virtax-cli \
+    --bin virtax-control --bin vx --example stand_in
+(cd plugins/examples && cargo build --locked --target-dir target --release --target wasm32v1-none)
+
+lab=$(mktemp -d)
+away() {
+    # Nothing of it is kept, so nothing has to end in order.
+    { kill -KILL $(jobs -p) && wait; } 2>/dev/null || true
+    rm -rf "$lab"
+}
+trap away EXIT
+trap 'exit 1' HUP INT TERM
+
+# Tries a command until it does what it should.
+soon() {
+    for _ in {1..150}; do
+        ! "$@" 2>/dev/null || return 0
+        sleep 0.2
+    done
+    echo "The cluster does not come up. What its programs said last:" >&2
+    tail -n 5 "$lab"/*.log >&2
+    exit 1
+}
+
+mkdir "$lab/bin" "$lab/.virtax-state"
+ln -s "$PWD"/target/debug/{vx,virtax-control,examples/stand_in} "$lab/bin/"
+export PATH="$lab/bin:$PATH" LAB="$lab" MODULES="$PWD/plugins/examples/target/wasm32v1-none/release"
+
+echo "ctl-0 127.77.0.10
+ctl-1 127.77.0.11
+ctl-2 127.77.0.12
+worker-0 127.77.0.20
+worker-1 127.77.0.21" >"$lab/nodes"
+controls=$(awk '/^ctl/ { printf "{ name = \"%s\", at = \"%s\" }, ", $1, $2 }' "$lab/nodes")
+secret() { head -c 32 /dev/urandom | base64; }
+kek=$(secret) node_key=$(secret)
+while read -r name address; do
+    cat >"$lab/$name.toml" <<NODE
+[common]
+controls = [$controls]
+kek = "$kek"
+node_key = "$node_key"
+
+[own]
+name = "$name"
+at = "$address"
+listen = "$address"
+keep = "$lab/$name"
+NODE
+done <"$lab/nodes"
+
+# Starts a node, which says what it does in a file beside its configuration.
+starts() {
+    "${@:2}" "$lab/$1.toml" >"$lab/$1.log" 2>&1 &
+    echo $! >"$lab/$1.pid"
+}
+for name in ctl-0 ctl-1 ctl-2; do starts "$name" virtax-control --config; done
+key() { virtax-control key --config "$lab/ctl-0.toml" >"$lab/.virtax-state/api-key"; }
+soon key
+VIRTAX_API=127.77.0.10 VIRTAX_API_KEY=$(cat "$lab/.virtax-state/api-key")
+export VIRTAX_API VIRTAX_API_KEY
+for name in worker-0 worker-1; do starts "$name" stand_in; done
+alive() { [ "$(vx node list | grep -c ' alive ')" -eq 2 ]; }
+soon alive
+
+if [ $# -gt 0 ]; then
+    ended=0
+    for demo in "$@"; do
+        echo "
+==== $demo"
+        "plugins/lab/$demo" || ended=1
+    done
+    exit "$ended"
+fi
+
+cat >"$lab/shell" <<'SHELL'
+PS1='here \$ '
+# A machine with these words of `vx machine create`, and a disk for it.
+machine() {
+    local disk
+    disk=$(vx disk from-image docker.io/library/busybox:1.37 | awk '$1 == "ID:" { print $2 }')
+    vx disk wait "$disk" >/dev/null 2>&1
+    echo "vx machine create $disk $* -- sleep infinity"
+    vx machine create "$disk" "$@" -- sleep infinity
+}
+SHELL
+echo "
+Three control nodes, and two stand-ins for workers. In this shell vx speaks to
+them, and \`machine\` makes a disk and a machine that starts from it. The folder
+has the plugins. For example:
+
+  vx plugin install --file quota.wasm --set team.blue.machines=2
+  machine --label team=blue                              three times
+  VIRTAX_API=127.77.0.12 vx plugin call quota usage      asks another node
+  kill -9 \$(cat \$LAB/ctl-1.pid)                          the others go on
+
+\`exit\` takes all of it away.
+"
+cd "$MODULES"
+bash --rcfile "$lab/shell" -i || true

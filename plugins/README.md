@@ -285,7 +285,20 @@ So `check.yml` tries what failed or never ended once more, alone. If it passes t
 
 This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A demo waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here one did, on one cluster.
 
-It runs on a computer of your own as well. [`lab/release`](lab/release) puts a release together, [`lab/up`](lab/up) starts the five machines and says what it needs for that, and `LAB=… plugins/lab/near` is one of the demos. [`lab/down`](lab/down) takes all of it away again.
+It runs on a computer of your own as well: an Ubuntu with such a processor, `sudo` without a password, KVM, 14 GiB of memory and 25 GB of disk. A run of `lab.yml` keeps the programs of this build for a week, as its artifacts `programs-control`, `programs-worker` and `programs-tools`. With all of them in one folder, `PROGRAMS`:
+
+```bash
+sudo apt-get install qemu-system-x86 qemu-utils cloud-image-utils
+chmod +x PROGRAMS/*
+plugins/lab/release PROGRAMS RELEASE              # virtax's own release, with these programs in it
+plugins/lab/up RELEASE LAB                        # five virtual machines, and virtax's installer
+LAB=LAB MODULES=PROGRAMS plugins/lab/near         # one of the demos
+plugins/lab/down LAB                              # takes all of it away
+```
+
+### Without KVM
+
+[`plugins/lab/here`](lab/here) starts a cluster on any Linux computer with Rust, a C compiler and Python 3, without root. Its three control nodes are real programs of this build. Its two workers are [stand-ins](../control/bin/examples/stand_in.rs): each is a member like any other, with the state and the plugins, but it only says that a machine runs. A shell opens in which `vx` speaks to the cluster, and `exit` takes it away. With names of demos, such as `plugins/lab/here quota spread guard shadow`, it shows those.
 
 ## What it costs
 
