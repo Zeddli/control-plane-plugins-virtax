@@ -318,3 +318,27 @@ fn a_leaf_of_a_ca_that_names_no_key_is_never_issued_anew_for_it() {
     let (chain, _, _) = issued(&ca, &[String::from("host.example")]).expect("issued");
     assert_eq!(wanted(&issued_with(chain), now), None);
 }
+
+/// A leaf wanted only as one that names no key of its authority is got anew
+/// of a CA issuer alone: one whose issuer left the configuration is passed
+/// over, nothing said of it (no failure written on a certificate that
+/// serves), and so is any wanted for another reason never.
+#[test]
+fn a_leaf_wanted_only_for_its_authority_s_key_is_got_anew_of_a_ca_issuer_alone() {
+    let ca = the_installer_s_ca();
+    let old = wanted(&issued_with(signed_before(&ca)), SystemTime::now()).expect("wanted");
+    let by_the_ca = configuration::Issuer::Ca(ca);
+    assert!(
+        !passed_over(Some(&by_the_ca), old),
+        "a CA issuer gets it anew"
+    );
+    assert!(passed_over(None, old), "an issuer gone: passed over");
+    let running_out = Wanted {
+        running_out: true,
+        ..old
+    };
+    assert!(
+        !passed_over(None, running_out),
+        "wanted for more than the key"
+    );
+}

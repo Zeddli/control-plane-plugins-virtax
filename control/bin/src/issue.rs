@@ -335,6 +335,16 @@ struct Wanted {
     unnamed: bool,
 }
 
+/// Whether a certificate wanted for `wanted` is passed over for the issuer
+/// the configuration names for it, `issuer`: one wanted only as a leaf that
+/// names no key of its authority is got anew of a CA issuer alone. An ACME
+/// authority's leaf names its authority, and a certificate whose issuer left
+/// the configuration is not got anew but runs out, with nothing said of it
+/// for this.
+fn passed_over(issuer: Option<&configuration::Issuer>, wanted: Wanted) -> bool {
+    wanted.only_unnamed() && !matches!(issuer, Some(configuration::Issuer::Ca(_)))
+}
+
 impl Wanted {
     /// Whether it is wanted only as a leaf that names no key of its
     /// authority: which only a CA issuer issues anew.
@@ -446,6 +456,9 @@ async fn pass(api: &Api, asking: &Arc<Mutex<Asking>>) {
                 .iter()
                 .find(|issuer| issuer.name().as_str() == from.issuer)
                 .cloned();
+            if passed_over(issuer.as_ref(), wanted) {
+                continue;
+            }
             let change = match issuer {
                 Some(configuration::Issuer::Ca(_)) | None
                     if !asking
@@ -462,9 +475,6 @@ async fn pass(api: &Api, asking: &Arc<Mutex<Asking>>) {
                         why: format!("the issuer could not sign it: {error}"),
                     }),
                 },
-                // An ACME authority's leaf is never asked for again only for
-                // the key it names: its authority names it.
-                Some(configuration::Issuer::Acme(_)) if wanted.only_unnamed() => continue,
                 Some(configuration::Issuer::Acme(acme)) => {
                     let challenge = way(&whole, &hostnames, &acme);
                     {
