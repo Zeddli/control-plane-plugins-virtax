@@ -17,6 +17,7 @@ usage: LAB=... OURS=... plugins/lab/move
 """
 
 import atexit
+import json
 import os
 import pathlib
 import re
@@ -30,7 +31,7 @@ OURS = pathlib.Path(os.environ.get("OURS") or sys.exit("OURS is not set: it is t
 os.environ["MODULES"] = str(next(OURS.glob("releases/*")))
 
 from lab import CONTROLS, LAB, NODES, OFFICIAL, SMALL, VERSION, Refused  # noqa: E402
-from lab import booted, clear, disks, ends, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
+from lab import booted, clear, disks, ends, events_of, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
 
 INSTALLER = LAB / "bin/virtax-install"
 MACHINES = 4
@@ -73,7 +74,29 @@ def release_of(node):
 
 def start_of(machine):
     """Which start of the machine this is: another after each boot."""
-    return inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=60)
+    start = inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=60)
+    if not start:
+        ends("move", False, f"{machine} does not say which start of it this is: {start!r}", str(vx("machine", "get", machine)))
+    return start
+
+
+def ran_on(way):
+    """Ends the test when a machine was started anew on this way, with all that
+    the cluster and the workers say of it. Its longest pause does not tell:
+    what its program wrote down is in its memory, and goes with a start."""
+    anew = {machine: now for machine in made if (now := start_of(machine)) != starts[machine]}
+    if not anew:
+        return
+    page = []
+    for machine, now in anew.items():
+        page += [f"{machine} was start {starts[machine]}, and is {now}. The cluster's events of it:"]
+        page += [json.dumps(event)[:300] for event in events_of(machine)[-12:]]
+        for node in (node for node in NODES if node not in CONTROLS):
+            wrote = ssh(node, f"sudo journalctl -a -u 'virtax-*' --no-pager -o cat | grep -F {machine} | tail -n 25 || true")
+            page += [f"{node} of it:", *(re.sub(r"\x1b\[[0-9;]*m", "", line)[:300] for line in wrote.decode(errors="replace").splitlines())]
+    say(*(f"  {line}" for line in page))
+    found = f"{len(anew)} of the {MACHINES} machines were started anew on the way {way}: {', '.join(anew)}"
+    ends("move", False, found, "```\n" + "\n".join(page)[-12000:] + "\n```")
 
 
 def longest_pause(machine):
@@ -117,6 +140,7 @@ def goes_to(release, *there):
     if set(has.values()) != {release}:
         ends("move", False, f"not every node was given {release}", str(has))
     moved = sum(before[machine] != on for machine, on in where().items())
+    ran_on(f"to {release}, the {len(rows) + 1}. of three")
     paused = max(map(longest_pause, made))
     say(
         f"  {took:.0f} s, one node after the other. {moved} of the {len(before)} machines are on the other worker now, and all run.",
@@ -181,9 +205,9 @@ code, said = installs(INSTALLER, named(OFFICIAL, theirs, 0), seconds=300)
 no_way_back = code != 0 and f"agreed: rules {rules()}" in " ".join(said.split())
 say(f"virtax's own {OFFICIAL} can no longer take its place. The installer says:", *(f"  {line}" for line in said.splitlines()[-6:]), "")
 
-same = {machine: start_of(machine) for machine in made} == starts
+ran_on("and after it")
 paused = max(map(longest_pause, made))
-say(f"The {MACHINES} machines {'run since the beginning' if same else 'were started anew'}.")
+say(f"The {MACHINES} machines run since the beginning.")
 clear()
 states, differ = kept()
 at = {one["applied"] for one in states.values()}
@@ -196,7 +220,6 @@ ends(
     and early.startswith("unavailable")
     and f"would have {MACHINES + 1} machines" in refused
     and no_way_back
-    and same
     and not differ
     and len(at) == 1
     and until("a node leads", leader),
