@@ -72,6 +72,63 @@ pub struct Directory {
     /// The routed networks with a net of a machine on this worker: those
     /// whose names are answered here, each at its own device.
     here: BTreeSet<Vni>,
+    /// The cluster's zones, answered as its DNS listeners answer them.
+    zones: Zones,
+}
+
+/// The cluster's zones as the agreed state holds them, with the authority
+/// that answers for them: the same the ingress nodes' DNS listeners answer
+/// from, so that a machine and the outside are told the same.
+#[derive(Clone, Default)]
+struct Zones {
+    held: Vec<virtax_zones::Zone>,
+    keyed: bool,
+    authority: Arc<Option<virtax_zones::Authority>>,
+}
+
+impl Zones {
+    fn new(state: &virtax_cluster::state::State) -> Self {
+        let held: Vec<virtax_zones::Zone> = state
+            .table::<virtax_cluster::state::Zones>()
+            .in_order()
+            .filter_map(|zone| match virtax_zones::Zone::from_proto(zone) {
+                Ok(zone) => Some(zone),
+                Err(error) => {
+                    tracing::warn!(zone = %zone.id, %error, "a zone the cluster holds is not answered here");
+                    None
+                }
+            })
+            .collect();
+        let keyed = virtax_cluster::rules::fifth(state);
+        let authority =
+            (!held.is_empty()).then(|| virtax_zones::Authority::new(&held, None, keyed));
+        Self {
+            held,
+            keyed,
+            authority: Arc::new(authority),
+        }
+    }
+
+    fn authority(&self) -> Option<&virtax_zones::Authority> {
+        self.authority.as_ref().as_ref()
+    }
+}
+
+impl PartialEq for Zones {
+    fn eq(&self, other: &Self) -> bool {
+        self.keyed == other.keyed && self.held == other.held
+    }
+}
+
+impl Eq for Zones {}
+
+impl std::fmt::Debug for Zones {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Zones")
+            .field("zones", &self.held.len())
+            .field("keyed", &self.keyed)
+            .finish()
+    }
 }
 
 /// The name servers a net may itself reach on the DNS port, over UDP and
@@ -135,7 +192,10 @@ impl Directory {
     /// scope cannot be read is no part of it. No net asks a name server of
     /// it until it is given the cluster's ([`Directory::with_name_servers`]).
     pub fn new(state: &virtax_cluster::state::State, node: &str) -> Self {
-        let mut directory = Self::default();
+        let mut directory = Self {
+            zones: Zones::new(state),
+            ..Self::default()
+        };
         for machine in state.taken_order::<virtax_cluster::state::Machines>() {
             let answering = answers(machine);
             let on_this_worker = machine.on.as_deref() == Some(node);
@@ -289,10 +349,23 @@ fn respond(
     if query.query_class() != DNSClass::IN {
         return elsewhere();
     }
-    let Some(addresses) =
-        whole(query.name().clone()).and_then(|asked| directory.named(network, &asked))
-    else {
-        return elsewhere();
+    let asked = whole(query.name().clone());
+    // A net's name on the machine's own network first; then a name under
+    // one of the cluster's zones, as its DNS listeners answer it, but for one
+    // a zone not handed to the cluster lacks, which the name servers are
+    // asked, so that such a zone hides no public name.
+    let local = match asked
+        .as_ref()
+        .and_then(|asked| directory.named(network, asked))
+    {
+        Some(addresses) => Local::Net(addresses),
+        None => match asked
+            .as_ref()
+            .and_then(|asked| in_a_zone(directory, asked, query.query_type()))
+        {
+            Some(found) => Local::Zone(found),
+            None => return elsewhere(),
+        },
     };
     let mut response = Message::response(request.metadata.id, request.metadata.op_code);
     response.metadata = Metadata::response_from_request(&request.metadata);
@@ -313,14 +386,54 @@ fn respond(
             return encoded(&response, limit);
         }
     }
-    if matches!(query.query_type(), RecordType::A | RecordType::ANY) {
-        response.add_answers(
-            addresses.iter().map(|address| {
-                Record::from_rdata(query.name().clone(), TTL, RData::A(A(*address)))
-            }),
-        );
+    match local {
+        Local::Net(addresses) => {
+            if matches!(query.query_type(), RecordType::A | RecordType::ANY) {
+                response.add_answers(addresses.iter().map(|address| {
+                    Record::from_rdata(query.name().clone(), TTL, RData::A(A(*address)))
+                }));
+            }
+        }
+        Local::Zone(found) => {
+            response.metadata.response_code = found.code;
+            response.add_answers(found.answers);
+            response.add_authorities(found.authorities);
+            response.add_additionals(found.additionals);
+        }
     }
     encoded(&response, limit)
+}
+
+/// What a worker answers itself, of a machine's question.
+enum Local<'a> {
+    /// The addresses of a net of the machine's own network.
+    Net(&'a [Ipv4Addr]),
+    /// What one of the cluster's zones says.
+    Zone(virtax_zones::Found),
+}
+
+/// What one of the cluster's zones says of `asked`, as its DNS listeners
+/// answer it; none when no zone covers it, when it asks for a zone's whole
+/// transfer, or when a zone not handed to the cluster does not have it.
+fn in_a_zone(
+    directory: &Directory,
+    asked: &LowerName,
+    kind: RecordType,
+) -> Option<virtax_zones::Found> {
+    if matches!(kind, RecordType::AXFR | RecordType::IXFR) {
+        return None;
+    }
+    let authority = directory.zones.authority()?;
+    let zone = authority.zone(asked)?;
+    match virtax_zones::answer(authority, asked, kind) {
+        virtax_zones::Answer::Authoritative(found)
+            if found.code == ResponseCode::NXDomain && !zone.delegated() =>
+        {
+            None
+        }
+        virtax_zones::Answer::Authoritative(found) => Some(found),
+        virtax_zones::Answer::Refused => None,
+    }
 }
 
 /// The answer for a name that is not of the net's own network, asked by a
@@ -2970,4 +3083,154 @@ sys.stdin.read()
             .unwrap();
         stop.cancel();
     }
+
+    /// A worker whose state has two zones: `cluster.test`, which the zone
+    /// above does not hand to the cluster (as at a cluster whose zone is not
+    /// in public DNS), and `handed.test`, which it does. The asker's network
+    /// has a net named `db.cluster.test` too.
+    fn zoned() -> Directory {
+        use model::Phase::Running;
+        let mut state = crate::machines_held::with(
+            cluster::State::default(),
+            vec![
+                machine("mch_a", Running, "net_a", "10.64.0.2", &["db.cluster.test"]),
+                machine("mch_e", Running, "net_a", "10.64.0.6", &[]),
+            ],
+        );
+        let record = |name: &str, kind: cluster::RecordKind, value: &str| cluster::DnsRecord {
+            name: name.to_owned(),
+            kind: kind.into(),
+            values: vec![value.to_owned()],
+            ttl: 60,
+            ..Default::default()
+        };
+        let zone = |id: &str, domain: &str, delegated: bool, records| cluster::Zone {
+            id: id.to_owned(),
+            domain: domain.to_owned(),
+            name_servers: vec![format!("ns1.{domain}")],
+            delegated,
+            records,
+            ..Default::default()
+        };
+        use cluster::RecordKind::{A, Cname, Txt};
+        let zones = [
+            zone(
+                "z1",
+                "cluster.test",
+                false,
+                vec![
+                    record("web.cluster.test", A, "198.51.100.10"),
+                    record("api.cluster.test", A, "198.51.100.11"),
+                    record("notes.cluster.test", Txt, "hello"),
+                    record("www.cluster.test", Cname, "web.cluster.test"),
+                    record("db.cluster.test", A, "198.51.100.12"),
+                ],
+            ),
+            zone(
+                "z2",
+                "handed.test",
+                true,
+                vec![record("web.handed.test", A, "198.51.100.20")],
+            ),
+        ];
+        for zone in zones {
+            state
+                .put::<virtax_cluster::state::Zones>(zone)
+                .expect("the zone is held");
+        }
+        Directory::new(&state, "worker-0").with_name_servers(&name_servers())
+    }
+
+    fn asked_of_zoned(asked: &str, kind: RecordType) -> Reply {
+        respond(
+            &zoned(),
+            Scope::Cluster,
+            ASKER,
+            &question(asked, kind),
+            Transport::Udp,
+        )
+    }
+
+    /// The address of a host of one of the cluster's zones, and the API's
+    /// own name in it, are answered by the worker as the cluster's DNS
+    /// listeners answer them, though the zone is in no public DNS.
+    #[test]
+    fn a_zones_host_and_the_apis_own_name_are_answered_from_the_clusters_records() {
+        for (asked, address) in [
+            ("web.cluster.test", "198.51.100.10"),
+            ("API.cluster.test.", "198.51.100.11"),
+        ] {
+            let message = answered(asked_of_zoned(asked, RecordType::A));
+            assert_eq!(
+                message.metadata.response_code,
+                ResponseCode::NoError,
+                "{asked}"
+            );
+            assert!(message.metadata.authoritative, "{asked}");
+            assert_eq!(addresses(&message), [address], "{asked}");
+        }
+    }
+
+    /// A record a caller made in a zone is answered too, of its own kind.
+    #[test]
+    fn a_callers_record_in_a_zone_is_answered() {
+        let message = answered(asked_of_zoned("notes.cluster.test", RecordType::TXT));
+        assert_eq!(message.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(addresses(&message), ["hello"]);
+    }
+
+    /// An alias is answered with what the zone has for its target, as the
+    /// cluster's DNS listeners answer it.
+    #[test]
+    fn an_alias_in_a_zone_is_answered_with_its_target() {
+        let message = answered(asked_of_zoned("www.cluster.test", RecordType::A));
+        assert_eq!(message.metadata.response_code, ResponseCode::NoError);
+        assert_eq!(addresses(&message), ["web.cluster.test.", "198.51.100.10"]);
+    }
+
+    /// A net's name on the asker's own network comes first, before a zone's
+    /// record of the same name.
+    #[test]
+    fn a_nets_own_name_comes_before_a_zones() {
+        let message = answered(asked_of_zoned("db.cluster.test", RecordType::A));
+        assert_eq!(addresses(&message), ["10.64.0.2"]);
+    }
+
+    /// A name a zone handed to the cluster does not have is no such name, as
+    /// the outside is told; one a zone not handed over does not have is
+    /// asked of the name servers, so that the zone hides no public name.
+    #[test]
+    fn a_name_a_zone_lacks_is_no_such_name_only_once_the_zone_is_handed_over() {
+        let message = answered(asked_of_zoned("missing.handed.test", RecordType::A));
+        assert_eq!(message.metadata.response_code, ResponseCode::NXDomain);
+        assert!(message.metadata.authoritative);
+        assert_eq!(
+            asked_of_zoned("missing.cluster.test", RecordType::A),
+            forwarded(&name_servers()),
+            "a zone not handed over"
+        );
+        assert_eq!(
+            addresses(&answered(asked_of_zoned("web.handed.test", RecordType::A))),
+            ["198.51.100.20"]
+        );
+    }
+
+    /// A public name, under none of the cluster's zones, is asked of the name
+    /// servers as before.
+    #[test]
+    fn a_public_name_is_asked_of_the_name_servers_as_before() {
+        assert_eq!(
+            asked_of_zoned("example.org", RecordType::A),
+            forwarded(&name_servers())
+        );
+        assert_eq!(
+            asked_of_zoned("cluster.test.example.org", RecordType::A),
+            forwarded(&name_servers()),
+            "a name ending like a zone, under none"
+        );
+    }
 }
+
+#[cfg(test)]
+#[path = "dns_bench_tests.rs"]
+mod bench;
