@@ -173,7 +173,9 @@ on() { json machine get "$1" | jq -r .on; }
 # What MACHINE's console shows over SECONDS, with INPUT typed into it first.
 console() {
     local machine=$1 seconds=$2 input=${3:-}
-    { sleep 1; printf '%s' "$input"; sleep "$seconds"; } | timeout $((seconds + 5)) "${VX_CONSOLE:-$VX}" machine console "$machine" 2>&1
+    # The console does not end when its input does: timeout ends it, with 124, which under pipefail would fail
+    # every `console | grep` however its lines read. Only what it shows is the answer.
+    { sleep 1; printf '%s' "$input"; sleep "$seconds"; } | timeout $((seconds + 5)) "${VX_CONSOLE:-$VX}" machine console "$machine" 2>&1 || true
 }
 
 # The counter MACHINE's guest last printed, once it is past PAST; empty when it is not within the patience.
