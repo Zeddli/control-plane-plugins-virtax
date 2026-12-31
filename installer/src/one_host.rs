@@ -26,6 +26,11 @@ pub(crate) const HOST_END: &str = "vx-ing";
 /// What virtax-single-node.service reads: the arguments of the single node's network, written by `up`.
 pub(crate) const SINGLE_NODE_ENV: &str = "/etc/virtax/single-node.env";
 
+/// What virtax-single-node.service reads beside [`SINGLE_NODE_ENV`] where the ingress node answers DNS on the host's
+/// address, and finds missing where it does not: a file of its own, so that a single node that answers DNS has the
+/// same [`SINGLE_NODE_ENV`] as before, and its network is never taken off under its nodes for it.
+pub(crate) const SINGLE_NODE_DNS_ENV: &str = "/etc/virtax/single-node-dns.env";
+
 /// The pair's far end, in the ingress node's namespace: the card its edge carries the public ports on.
 pub(crate) const FAR_END: &str = "vx-ing0";
 
@@ -50,6 +55,8 @@ pub(crate) struct SingleNode {
     pub(crate) one: OneHost,
     pub(crate) card: String,
     pub(crate) spans: Vec<(u16, u16)>,
+    /// Whether the file gives the ingress node the host's address to answer DNS on: 53 is then the ingress node's.
+    pub(crate) dns: bool,
 }
 
 impl SingleNode {
@@ -74,6 +81,13 @@ impl SingleNode {
             args.push(span);
         }
         format!("VIRTAX_SINGLE_NODE_ARGS=\"{}\"\n", args.join(" "))
+    }
+
+    /// /etc/virtax/single-node-dns.env, where the ingress node answers DNS on the host's address: what tells
+    /// `virtax-ingress single-node up` that 53 is the ingress node's. None where it does not answer there.
+    pub(crate) fn dns_env(&self) -> Option<String> {
+        self.dns
+            .then(|| "VIRTAX_SINGLE_NODE_DNS=\"--dns\"\n".to_owned())
     }
 }
 
@@ -184,10 +198,26 @@ pub(crate) fn listening(said: &str) -> Vec<(String, u16, &'static str, String)> 
     sockets
 }
 
-/// Whether a socket ss shows at `address` holds the host's IPv4 address `host`: one bound to it, to 0.0.0.0, or to
-/// every address of both families (`*`). One bound to `[::]` alone is IPv6's only, and holds no IPv4 port.
+/// Whether a socket ss shows at `address` holds the host's IPv4 address `host`: one bound to it, or to it mapped into
+/// IPv6 (`::ffff:` and the address), to 0.0.0.0, or to every address of both families (`*`). One bound to `[::]` alone
+/// is IPv6's only, and holds no IPv4 port.
 fn holds_the_address(address: &str, host: &str) -> bool {
-    [host, "0.0.0.0", "*"].contains(&address)
+    [host, "0.0.0.0", "*"].contains(&address) || address.strip_prefix("::ffff:") == Some(host)
+}
+
+/// Whether the single node's own program, `virtax-ingress single-node up`, counts a socket at `address` as on the
+/// host's IPv4 address `host`: as [`holds_the_address`], and one bound to `[::]` too, whether or not it is IPv6's
+/// only, which the kernel's lists of sockets the program reads do not say.
+fn the_program_counts(address: &str, host: &str) -> bool {
+    holds_the_address(address, host) || address == "::"
+}
+
+/// A socket's address and port as ss shows them: an IPv6 address in brackets.
+fn shown(address: &str, port: u16) -> String {
+    match address.contains(':') {
+        true => format!("[{address}]:{port}"),
+        false => format!("{address}:{port}"),
+    }
 }
 
 /// The host's own sockets that a span would take: listening on the host's address, or on every address, at a port
@@ -205,7 +235,7 @@ pub(crate) fn taken_ports(
                 && spans.iter().any(|(from, to)| (*from..=*to).contains(port))
         })
         .map(|(address, port, protocol, program)| {
-            format!("{program} on {address}:{port}/{protocol}")
+            format!("{program} on {}/{protocol}", shown(address, *port))
         })
         .collect()
 }
@@ -286,13 +316,13 @@ pub(crate) fn taken_own_ports(
     sockets
         .iter()
         .filter(|(address, port, protocol, _)| {
-            holds_the_address(address, &host)
+            the_program_counts(address, &host)
                 && own.iter().any(|(wanted, wanted_protocol, _)| {
                     wanted == port && wanted_protocol == protocol
                 })
         })
         .map(|(address, port, protocol, program)| {
-            format!("{program} on {address}:{port}/{protocol}")
+            format!("{program} on {}/{protocol}", shown(address, *port))
         })
         .collect()
 }
@@ -574,7 +604,15 @@ pub(crate) fn place(spec: &mut ClusterSpec, one: OneHost) -> Result<()> {
         node.set_apart = true;
     }
     crate::spec::check_carried(&card, "the single node's host card")?;
-    spec.single_node = Some(SingleNode { one, card, spans });
+    let dns = ingress_own_ports(spec, one.host)
+        .iter()
+        .any(|(port, _, _)| *port == 53);
+    spec.single_node = Some(SingleNode {
+        one,
+        card,
+        spans,
+        dns,
+    });
     Ok(())
 }
 
@@ -754,20 +792,24 @@ pub(crate) fn local_port_range(said: &str) -> Option<(u16, u16)> {
     }
 }
 
-/// What each host of the file is given of a single node's network, once per host as ssh reaches it: on a single node
-/// its host the set-up's arguments, on any other cluster every host none (the file removed).
 /// The network namespace a single node's ingress node runs in, as
 /// install-node.sh's drop-in for virtax-ingress.service names it.
 pub(crate) const INGRESS_NAMESPACE: &str = "vx-ingress";
 
-pub(crate) fn single_node_files(spec: &ClusterSpec) -> Vec<(String, Option<String>)> {
+/// What a single node's host is given of its network: the set-up's arguments ([`SINGLE_NODE_ENV`]), and where the
+/// ingress node answers DNS on the host's address, what says so ([`SINGLE_NODE_DNS_ENV`]; removed where it does not).
+pub(crate) type SingleNodeFiles = (String, Option<String>);
+
+/// What each host of the file is given of a single node's network, once per host as ssh reaches it: on a single node
+/// its host the set-up's files, on any other cluster every host none (the files removed).
+pub(crate) fn single_node_files(spec: &ClusterSpec) -> Vec<(String, Option<SingleNodeFiles>)> {
     let mut targets: Vec<&str> = nodes(spec).into_iter().map(|(_, _, ssh)| ssh).collect();
     targets.sort_unstable();
     targets.dedup();
     match &spec.single_node {
         Some(single) => targets
             .into_iter()
-            .map(|target| (target.to_owned(), Some(single.env())))
+            .map(|target| (target.to_owned(), Some((single.env(), single.dns_env()))))
             .collect(),
         None => targets
             .into_iter()

@@ -3,7 +3,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::one_host::{ingress_own_ports, listening, taken_own_ports};
+use crate::one_host::{ingress_own_ports, listening, taken_own_ports, taken_ports};
 use crate::spec::{ClusterSpec, kept_for_examples};
 use crate::stubs::executable;
 use crate::up::{outside_check, put_away_check};
@@ -163,12 +163,14 @@ fn a_name_kept_for_examples_is_refused_for_the_api_and_the_consoles_and_said_for
         .expect("a name of one's own");
 }
 
-/// What `ss -Htlnp`, `---`, `ss -Hulnp` said on a host with a web server and a resolver of its own.
+/// What `ss -Htlnp`, `---`, `ss -Hulnp` said on a host with a web server, a resolver and a program of its own, the
+/// program bound to the host's address mapped into IPv6.
 const SOCKETS: &str = r#"LISTEN 0      511          0.0.0.0:80        0.0.0.0:* users:(("nginx",pid=812,fd=6))
 LISTEN 0      4096   127.0.0.53%lo:53        0.0.0.0:* users:(("systemd-resolve",pid=520,fd=15))
 LISTEN 0      32     192.168.100.10:53       0.0.0.0:* users:(("dnsmasq",pid=901,fd=5))
 LISTEN 0      4096         0.0.0.0:22        0.0.0.0:* users:(("sshd",pid=1464,fd=3))
 LISTEN 0      511             [::]:443          [::]:* users:(("nginx",pid=812,fd=8))
+LISTEN 0      128    [::ffff:192.168.100.10]:8443 [::]:* users:(("app",pid=977,fd=3))
 ---
 UNCONN 0      0      192.168.100.10:53       0.0.0.0:* users:(("dnsmasq",pid=901,fd=4))
 UNCONN 0      0      127.0.0.53%lo:53        0.0.0.0:* users:(("systemd-resolve",pid=520,fd=14))
@@ -188,7 +190,18 @@ fn a_port_the_ingress_node_takes_for_itself_where_the_host_listens_already_is_na
     );
     assert_eq!(
         taken_own_ports(&listening(SOCKETS), &own, host),
-        ["nginx on 0.0.0.0:80/tcp"]
+        ["nginx on 0.0.0.0:80/tcp", "nginx on [::]:443/tcp"],
+        "[::] is every address to the single node's own program, which cannot tell one that is IPv6's only"
+    );
+    assert_eq!(
+        taken_own_ports(&listening(SOCKETS), &[(8443, "tcp", "hosts")], host),
+        ["app on [::ffff:192.168.100.10]:8443/tcp"],
+        "the host's address mapped into IPv6 is the host's address"
+    );
+    assert_eq!(
+        taken_ports(&listening(SOCKETS), &[(8000, 9000), (443, 443)], host),
+        ["app on [::ffff:192.168.100.10]:8443/tcp"],
+        "a span takes the host's address mapped into IPv6, and nothing of IPv6's only"
     );
     let with_dns = starter.replace(
         "# dns = { address = \"192.168.100.10\", name = \"ns1.example.com\" }",
@@ -202,6 +215,7 @@ fn a_port_the_ingress_node_takes_for_itself_where_the_host_listens_already_is_na
         [
             "nginx on 0.0.0.0:80/tcp",
             "dnsmasq on 192.168.100.10:53/tcp",
+            "nginx on [::]:443/tcp",
             "dnsmasq on 192.168.100.10:53/udp"
         ],
         "the host's resolver on its loopback is not the host address's"
