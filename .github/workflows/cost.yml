@@ -2,7 +2,7 @@
 # in a second, and what a plugin adds to a node's own work, with no plugin,
 # with each of the examples (plugins/) and with all three. All of it is
 # measured on one computer, by turns, as others use that computer too: compare
-# the figures of one run, not of two.
+# the figures of one try, not of two.
 #
 # It runs when its branch is pushed to, and by hand. It holds to the rules
 # release.yml begins with: it reads the repository, publishes nothing and has
@@ -28,12 +28,18 @@ concurrency:
 permissions: {}
 
 jobs:
+  # Nobody can ask for a runner by its processor, and plugins cost more on some
+  # than on others: so there are a few tries, each on a computer of its own.
   cost:
-    name: What plugins cost
+    name: What plugins cost, try ${{ matrix.try }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,18 +69,20 @@ jobs:
           PLUGINS_COST_ROUNDS: 15
 
       - name: Show it
+        env:
+          TRY: ${{ matrix.try }}
         run: |
           set -euo pipefail
           tells() {
             printf '### %s\n\n%s\n\n%s\n\n' "$1" "$(cat cost/processor)" "$(cat "$2")" >>"$GITHUB_STEP_SUMMARY"
-            echo "::notice title=$1::$(cat cost/processor "$2" | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            echo "::notice title=$1 (try $TRY)::$(cat cost/processor "$2" | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
           }
           tells "Machines made by three control nodes" cost/cluster.md
           tells "What one node does to make a machine" cost/node.md
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cost
+          name: cost-${{ matrix.try }}
           path: cost
           retention-days: 90
           if-no-files-found: error

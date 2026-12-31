@@ -149,8 +149,8 @@ jobs:
 
   # virtax's machines hang while they start on the AMD processors that some
   # runners have, inside a virtual machine inside another. A runner cannot be
-  # asked for by its processor, so there are several tries, and one on AMD
-  # ends at once. The job `shown` wants one that went all the way.
+  # asked for by its processor, so there are many tries, and one on AMD ends
+  # at once. The job `shown` wants one that went all the way.
   demos:
     name: Demos, try ${{ matrix.try }}
     needs: programs
@@ -161,7 +161,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+              17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+              33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]
     env:
       LAB: ${{ github.workspace }}/lab
       MODULES: ${{ github.workspace }}/programs
@@ -274,5 +276,5 @@ jobs:
             if grep -q '"holds": true' "$try/shadow.json"; then shadow=$((shadow + 1)); fi
             if grep -q '"holds": true' "$try/typescript.json"; then typescript=$((typescript + 1)); fi
           done < <(find demos -name up)
-          said="$tries of 16 runners had a processor that fits; on $held of them all three demos held, on $shadow a plugin was tried in shadow, on $typescript the TypeScript SDK had plugins, and on $stock a stock node was refused"
+          said="$tries of 48 runners had a processor that fits; on $held of them all three demos held, on $shadow a plugin was tried in shadow, on $typescript the TypeScript SDK had plugins, and on $stock a stock node was refused"
           if [ "$held" -gt 0 ] && [ "$shadow" -gt 0 ] && [ "$typescript" -gt 0 ] && [ "$stock" -gt 0 ]; then echo "::notice title=shown::$said"; else echo "::error title=shown::$said"; exit 1; fi
