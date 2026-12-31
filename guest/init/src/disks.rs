@@ -454,11 +454,13 @@ fn links(dev: &Path) {
     }
 }
 
-fn system(source: &CStr, at: &str, kind: &CStr, flags: libc::c_ulong, data: &CStr) {
+/// Mounts as `system` does, and whether it did.
+fn system(source: &CStr, at: &str, kind: &CStr, flags: libc::c_ulong, data: &CStr) -> bool {
     let attempt = place(Path::new(at)).and_then(|at| classic(source, &at, kind, flags, data));
-    if let Err(error) = attempt {
+    if let Err(error) = &attempt {
         tracing::warn!(at, %error, "cannot mount");
     }
+    attempt.is_ok()
 }
 
 /// Mounts a tmpfs at `at`, as [`system`] does, with what the boot disk has
@@ -492,16 +494,27 @@ fn memory_over(root: &Path, at: &Path) -> Copied {
         copied.off_the_disk = !on_the_disk;
         on_the_disk
     });
-    system(c"tmpfs", path, c"tmpfs", 0, c"");
+    let mounted = system(c"tmpfs", path, c"tmpfs", 0, c"");
     if copied.off_the_disk {
         tracing::warn!(
             at = path,
             "what the image has here is not copied into the machine: the place is not on its boot disk"
         );
     }
+    // The copy goes into the tmpfs alone, through a descriptor of it opened
+    // after the mount: none when the mount failed and the place is still the
+    // disk's own directory.
+    let placed = File::open(at).ok().filter(|_| mounted);
     if let (Some(below), Some(disk)) = (below, disk) {
-        let from = PathBuf::from(format!("/proc/self/fd/{}", below.as_raw_fd()));
-        copied.left = copied_up(&from, at, disk);
+        let Some(left) = placed.and_then(|placed| copy_into(&below, &placed, disk)) else {
+            tracing::warn!(
+                at = path,
+                "what the image has here is not copied into the machine: no place in memory was made there"
+            );
+            copied.left = 1;
+            return copied;
+        };
+        copied.left = left;
         if copied.left > 0 {
             tracing::warn!(
                 at = path,
@@ -515,6 +528,25 @@ fn memory_over(root: &Path, at: &Path) -> Copied {
 
 /// How deep the walk goes below a place in memory.
 const MOST_DEPTH: usize = 256;
+
+/// Copies what `below` holds into `placed`, the tmpfs just mounted over it:
+/// how many could not be copied; none when `placed` is no tmpfs of its own.
+fn copy_into(below: &File, placed: &File, disk: u64) -> Option<usize> {
+    let tmpfs = nix::sys::statfs::fstatfs(placed)
+        .is_ok_and(|found| found.filesystem_type() == nix::sys::statfs::TMPFS_MAGIC);
+    let apart = match (below.metadata(), placed.metadata()) {
+        (Ok(below), Ok(placed)) => below.dev() != placed.dev(),
+        _ => false,
+    };
+    if !(tmpfs && apart) {
+        return None;
+    }
+    let (from, to) = (
+        PathBuf::from(format!("/proc/self/fd/{}", below.as_raw_fd())),
+        PathBuf::from(format!("/proc/self/fd/{}", placed.as_raw_fd())),
+    );
+    Some(copied_up(&from, &to, disk))
+}
 
 /// Copies what is in `from` into `to`, never following a link and never
 /// entering a directory off the file system `disk`, each with its owner and
@@ -1426,5 +1458,21 @@ mod memory {
         );
         assert_eq!(one.ino(), other.ino());
         assert_eq!(one.nlink(), 2);
+    }
+
+    /// A copy asked into the very place it copies from (a tmpfs that was not
+    /// mounted, so the place is the disk's own directory) copies nothing and
+    /// says so: the disk's files are left as they are, never written over by
+    /// their own copies.
+    #[test]
+    fn a_copy_into_the_place_it_copies_from_changes_nothing() {
+        let disk = tempfile::tempdir().unwrap();
+        let place = disk.path().join("run");
+        std::fs::create_dir(&place).unwrap();
+        std::fs::write(place.join("kept"), b"kept").unwrap();
+        let (below, placed) = (File::open(&place).unwrap(), File::open(&place).unwrap());
+        let device = std::fs::metadata(disk.path()).unwrap().dev();
+        assert_eq!(copy_into(&below, &placed, device), None);
+        assert_eq!(std::fs::read(place.join("kept")).unwrap(), b"kept");
     }
 }
