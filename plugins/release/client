@@ -1,0 +1,62 @@
+#!/bin/bash
+# Does on this computer what the README has an operator type on theirs, up to
+# where it takes a server: install.sh, vx, a cluster file, and what `up` would
+# do with it. The release it gets has what one has for a computer like this.
+#
+# usage: plugins/release/client BUILT
+#   BUILT   the folder in which release/build-cli packed vx and virtax-install
+#           for this computer
+#
+# It wants curl, Python 3 and Rust, and works with the bash that a Mac has. It
+# writes to no folder but one of its own, which it takes away.
+set -euo pipefail
+
+built=$(cd "${1:?usage: plugins/release/client BUILT}" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+version=$(cat "$here/version")
+own=$(mktemp -d)
+server=
+away() {
+    [ -z "$server" ] || kill "$server" 2>/dev/null || true
+    rm -rf "$own"
+}
+trap away EXIT
+
+release=$own/served/releases/$version
+mkdir -p "$release" "$own/home"
+cp "$built"/vx-* "$built"/virtax-install-* "$release/"
+(cd "$here/../modules" && cargo build --release --locked --target wasm32v1-none)
+modules=${CARGO_TARGET_DIR:-$here/../modules/target}/wasm32v1-none/release
+for plugin in near quota meter spread guard; do cp "$modules/$plugin.wasm" "$release/"; done
+sed "s/@VERSION@/$version/" "$here/install.sh" >"$release/install.sh"
+(cd "$release" && if command -v sha256sum >/dev/null; then sha256sum -- *; else shasum -a 256 -- *; fi >"$own/sums")
+mv "$own/sums" "$release/SHA256SUMS"
+
+# A port that is free: whoever serves says which it got.
+python3 -c '
+import functools, http.server, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+handler.func.log_message = lambda *_: None
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()' "$own/served" >"$own/port" &
+server=$!
+for _ in $(seq 100); do [ ! -s "$own/port" ] || break; sleep 0.1; done
+from=http://127.0.0.1:$(cat "$own/port")
+
+cd "$own/home"
+export HOME=$own/home
+curl -fsSL "$from/releases/$version/install.sh" | VIRTAX_BASE_URL=$from sh
+export PATH="$HOME/.local/bin:$PATH"
+[ "$(command -v vx)" = "$HOME/.local/bin/vx" ]
+vx version | tee version
+grep -qF "$version" version
+for plugin in near quota meter spread guard; do cmp "virtax-plugins/$plugin.wasm" "$release/$plugin.wasm"; done
+
+virtax-install init --example single-node
+sed -i.bak 's/192.0.2.10/203.0.113.7/; s/ubuntu@/admin@/; s/eth0/ens3/' cluster.toml
+grep -qF admin@203.0.113.7 cluster.toml
+virtax-install up cluster.toml --dry-run | tee would
+grep -qF "$version" would
+grep -qF 203.0.113.7 would
+echo "PASS: on $(uname -sm) the README's commands install $version and say what they would do with a server"

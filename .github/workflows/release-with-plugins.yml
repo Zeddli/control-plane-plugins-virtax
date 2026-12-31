@@ -143,8 +143,11 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # vx and the installer for the computers people sit at. The release goes on
-  # without them, and says which it has.
+  # vx and the installer for the computers people sit at. A try of the release
+  # goes on without them, as GitHub does not always have a Mac to give. What is
+  # published has those for a Mac, as the README has an operator type its
+  # commands there: they are tried on the same Mac that built them, so that
+  # there is no second one to wait for.
   clients:
     name: Build vx and the installer on ${{ matrix.system }}
     needs: version
@@ -183,7 +186,23 @@ jobs:
           cp "dist/$VERSION"/v* built/clients/
           ls -l built/clients
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Do with it what the README has an operator type
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add wasm32v1-none
+          plugins/release/client built/clients
+
+      # A Mac that did not come is no fault of this release. One that came, and
+      # on which it does not work, is.
+      - name: Say that it does not work on a Mac
+        if: failure() && runner.os == 'macOS'
+        run: |
+          rm -rf built
+          mkdir built
+          echo "it was not built, or did not do what the README says" >built/broken-on-a-mac
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-clients-${{ matrix.system }}
           path: built
@@ -209,6 +228,23 @@ jobs:
           path: built
           merge-multiple: true
 
+      - name: See that it has what a Mac needs
+        env:
+          PUBLISHES: ${{ github.ref_type == 'tag' && 'yes' || '' }}
+        run: |
+          if [ -f built/broken-on-a-mac ]; then
+            echo "::error title=Mac::On a Mac $(cat built/broken-on-a-mac): see the job that builds vx there"
+            exit 1
+          elif [ ! -f built/clients/vx-darwin-arm64.tar.gz ]; then
+            if [ -n "$PUBLISHES" ]; then
+              echo "::error title=Mac::GitHub had no Mac to build on, and nothing is published without what a Mac needs. Nothing is wrong with the release: run all jobs again"
+              exit 1
+            fi
+            echo "::warning title=Mac::GitHub had no Mac to build on, so this release is tried without what a Mac needs"
+          else
+            echo "::notice title=Mac::On a Mac the README's commands install this release, and say what they would do with a server"
+          fi
+
       - name: Make it, and what the lab asks it with
         run: |
           set -euo pipefail
@@ -230,36 +266,6 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
-
-  # What the README has an operator type, on a Mac, up to where it takes a server.
-  mac:
-    name: Installed on a Mac
-    needs: [version, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: macos-15
-    timeout-minutes: 30
-    permissions: {}
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: out
-
-      - name: Install it, and look at what a cluster file would do
-        run: |
-          set -euo pipefail
-          python3 -m http.server 8000 --bind 127.0.0.1 --directory out >/dev/null 2>&1 &
-          export VIRTAX_BASE_URL=http://127.0.0.1:8000
-          curl -fsSL --retry 9 --retry-connrefused "$VIRTAX_BASE_URL/releases/$VERSION/install.sh" | sh
-          export PATH="$HOME/.local/bin:$PATH"
-          vx version
-          test "$(find virtax-plugins -name '*.wasm' | wc -l)" -eq 5
-          virtax-install init --example single-node
-          sed -i.bak 's/192.0.2.10/203.0.113.7/; s/ubuntu@/admin@/; s/eth0/ens3/' cluster.toml
-          grep admin@203.0.113.7 cluster.toml
-          virtax-install up cluster.toml --dry-run
 
   # Virtual machines in a virtual machine, which virtax's start in on some
   # processors that runners have and not on others. A runner cannot be asked
@@ -392,8 +398,8 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: [version, tried, mac]
-    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.version.result == 'success' && needs.tried.result == 'success' && needs.mac.result == 'success' }}
+    needs: [version, tried]
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.version.result == 'success' && needs.tried.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
