@@ -32,6 +32,19 @@ if [ "$made" != "0711 1001:1001 " ]; then
     cat "$cache/debugfs.log" >&2
     exit 1
 fi
+# Three boot disks whose /tmp is a link: to a directory on the disk, out of the root, and nowhere
+# (worker/vmm/tests/inside.rs tmp_linked and the three tests that call it).
+for kind in on-the-disk:/var/tmp out-of-the-root:../../../../srv/kept nowhere:/nowhere; do
+    disk="$cache/boot-tmp-${kind%%:*}.ext4"
+    cp --sparse=always "$cache/boot.ext4" "$disk"
+    printf 'rmdir /tmp\nmkdir /srv/kept\nsymlink /tmp %s\n' "${kind#*:}" | debugfs -w -f - "$disk" >"$cache/debugfs.log" 2>&1
+    linked=$(debugfs -R 'stat /tmp' "$disk" 2>/dev/null | sed -n 's/^Fast link dest: "\(.*\)"$/\1/p')
+    if [ "$linked" != "${kind#*:}" ]; then
+        echo "virtax-try: $disk's /tmp is not a link to ${kind#*:} (debugfs made: ${linked:-nothing}); what debugfs said:" >&2
+        cat "$cache/debugfs.log" >&2
+        exit 1
+    fi
+done
 rm -f "$cache/data.ext4"
 mkfs.ext4 -q -F -L virtax-data "$cache/data.ext4" 64M
 
@@ -59,7 +72,7 @@ test=$(cargo test --release --package virtax-vmm --test inside --no-run --messag
 
 ssh "$host" "test -f $kernel || { echo 'no guest kernel at $kernel on $host' >&2; exit 1; }; rm -rf $work && mkdir -p $work"
 tar -C "$cache" -czf - assets | ssh "$host" "tar -C $work -xzf -"
-scp -q "$built/virtax-vmm" "$test" "$cache/boot.ext4" "$cache/data.ext4" "$cache/gained.so" "$host:$work/"
+scp -q "$built/virtax-vmm" "$test" "$cache/boot.ext4" "$cache"/boot-tmp-*.ext4 "$cache/data.ext4" "$cache/gained.so" "$host:$work/"
 ssh "$host" sudo bash -s -- "$(basename "$test")" <<REMOTE
 set -euo pipefail
 cleanup() {
@@ -71,6 +84,9 @@ VIRTAX_LOG=\${VIRTAX_LOG:-info} \
 VIRTAX_TRY_VMM=$work/virtax-vmm \
 VIRTAX_TRY_KERNEL=$kernel \
 VIRTAX_TRY_BOOT=$work/boot.ext4 \
+VIRTAX_TRY_BOOT_TMP_ON_THE_DISK=$work/boot-tmp-on-the-disk.ext4 \
+VIRTAX_TRY_BOOT_TMP_OUT_OF_THE_ROOT=$work/boot-tmp-out-of-the-root.ext4 \
+VIRTAX_TRY_BOOT_TMP_NOWHERE=$work/boot-tmp-nowhere.ext4 \
 VIRTAX_TRY_DATA=$work/data.ext4 \
 VIRTAX_TRY_ASSETS=$work/assets \
 VIRTAX_TRY_ASSETS_CACHE=$work/assets-cache \
@@ -80,5 +96,5 @@ VIRTAX_TRY_GAINED=$work/gained.so \
 VIRTAX_TRY_GAINED_LIBRARY=$gained \
 VIRTAX_TRY_WORK=$work \
 VIRTAX_TRY_GUEST_LOG=${VIRTAX_TRY_GUEST_LOG:-} \
-    ./"\$1" --ignored --nocapture
+    ./"\$1" --ignored --nocapture --test-threads 1
 REMOTE
