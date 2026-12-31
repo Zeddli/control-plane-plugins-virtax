@@ -42,18 +42,53 @@ impl Kept {
     }
 }
 
-/// `text` as kept: made text, and cut to [`LONGEST`] bytes at a character's
-/// edge.
-fn kept_text(text: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(text).into_owned();
-    if text.len() > LONGEST {
-        let mut edge = LONGEST;
-        while !text.is_char_boundary(edge) {
-            edge -= 1;
+/// Where the raw bytes of a line are split so that each piece's text is at
+/// most [`LONGEST`] bytes: at a character's edge, never inside one, a run of
+/// bytes that are no text counting as the replacement character it is made
+/// (public 3177). None while the text of `raw` fits; `whole` says that no
+/// more bytes come, so that a character not yet finished at the end is
+/// taken as it stands rather than waited for.
+fn split_at(raw: &[u8], whole: bool) -> Option<usize> {
+    let mut text = 0;
+    let mut at = 0;
+    for chunk in raw.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            if text + character.len_utf8() > LONGEST {
+                return Some(at);
+            }
+            text += character.len_utf8();
+            at += character.len_utf8();
         }
-        text.truncate(edge);
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            continue;
+        }
+        // An unfinished character at the very end may yet be finished by
+        // the bytes that follow it.
+        if !whole && at + invalid.len() == raw.len() && invalid.len() < 4 {
+            return None;
+        }
+        let replacement = char::REPLACEMENT_CHARACTER.len_utf8();
+        if text + replacement > LONGEST {
+            return Some(at);
+        }
+        text += replacement;
+        at += invalid.len();
     }
-    text
+    None
+}
+
+/// `raw` as kept: split into pieces whose text is at most [`LONGEST`] bytes
+/// ([`split_at`]), each made text, nothing of it left out.
+fn pieces(mut raw: &[u8]) -> Vec<String> {
+    let mut pieces = Vec::new();
+    while let Some(at) = split_at(raw, true) {
+        let (piece, rest) = raw.split_at(at);
+        pieces.push(String::from_utf8_lossy(piece).into_owned());
+        raw = rest;
+    }
+    pieces.push(String::from_utf8_lossy(raw).into_owned());
+    pieces
 }
 
 impl Log {
@@ -62,11 +97,17 @@ impl Log {
             lines: VecDeque::new(),
             bytes: 0,
         };
-        for mut line in kept {
-            if line.line.len() > LONGEST {
-                line.line = kept_text(line.line.as_bytes());
+        for line in kept {
+            if line.line.len() <= LONGEST {
+                lines.push(line);
+                continue;
             }
-            lines.push(line);
+            for piece in pieces(line.line.as_bytes()) {
+                lines.push(Line {
+                    line: piece,
+                    ..line.clone()
+                });
+            }
         }
         Arc::new(Self {
             lines: Mutex::new(lines),
@@ -74,16 +115,21 @@ impl Log {
         })
     }
 
+    /// Keeps `text` as the command wrote it: one line, or more where its
+    /// text is longer than [`LONGEST`], split at a character's edge.
     pub fn write(&self, stream: Stream, text: &[u8]) {
-        let line = Line {
-            at: Some(prost_types::Timestamp::from(SystemTime::now())),
-            stream: stream.into(),
-            line: kept_text(text),
-        };
-        tracing::debug!(?stream, line = %line.line, "the command wrote");
-        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        lines.push(line.clone());
-        let _ = self.written.send(line);
+        let at = Some(prost_types::Timestamp::from(SystemTime::now()));
+        for piece in pieces(text) {
+            let line = Line {
+                at,
+                stream: stream.into(),
+                line: piece,
+            };
+            tracing::debug!(?stream, line = %line.line, "the command wrote");
+            let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+            lines.push(line.clone());
+            let _ = self.written.send(line);
+        }
     }
 
     pub fn read(&self, tail: Option<u64>) -> (Vec<Line>, broadcast::Receiver<Line>) {
@@ -126,8 +172,10 @@ pub fn pump(
                         let line: Vec<u8> = pending.drain(..=end).collect();
                         log.write(stream, line.get(..end).unwrap_or_default());
                     }
-                    while pending.len() >= LONGEST {
-                        let line: Vec<u8> = pending.drain(..LONGEST).collect();
+                    // A line longer than its text may be goes on as the next,
+                    // split at a character's edge, never inside one.
+                    while let Some(at) = split_at(&pending, false) {
+                        let line: Vec<u8> = pending.drain(..at).collect();
                         log.write(stream, &line);
                     }
                 }
@@ -178,18 +226,60 @@ mod tests {
         assert_eq!(log.read(None).0.len(), KEPT_BYTES / LONGEST);
     }
 
-    /// Bytes that are no text are kept as text no longer than a line may be.
-    #[test]
-    fn a_line_of_bytes_that_are_no_text_is_kept_no_longer_than_the_longest() {
+    /// What `raw`, written by a command to its output and the output then
+    /// closed, is kept as: the lines, in order.
+    async fn pumped(raw: Vec<u8>) -> Vec<String> {
         let log = Log::new(Vec::new());
-        log.write(Stream::Output, &[0xff; LONGEST]);
-        let (lines, _) = log.read(None);
-        assert!(
-            lines[0].line.len() <= LONGEST,
-            "{} bytes",
-            lines[0].line.len()
+        let (reading, mut writing) = std::io::pipe().expect("a pipe");
+        let pumping =
+            pump(Arc::clone(&log), Stream::Output, OwnedFd::from(reading)).expect("the pump");
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = writing.write_all(&raw);
+        })
+        .join()
+        .expect("written");
+        pumping.await.expect("the pump ends");
+        log.read(None).0.into_iter().map(|line| line.line).collect()
+    }
+
+    /// A character across the edge of a line's text goes on whole as the
+    /// next line's first, never kept as the replacement character (public
+    /// 3177, vf-console's case).
+    #[tokio::test]
+    async fn a_character_across_a_line_s_edge_goes_on_whole_as_the_next() {
+        let mut raw = vec![b'a'; LONGEST - 1];
+        raw.extend_from_slice("ébbb".as_bytes());
+        let lines = pumped(raw).await;
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "a".repeat(LONGEST - 1));
+        assert_eq!(lines[1], "ébbb");
+    }
+
+    /// Text longer than a line goes on as the next lines, nothing left out.
+    #[tokio::test]
+    async fn text_longer_than_a_line_goes_on_as_the_next_lines_whole() {
+        let lines = pumped(vec![b'x'; 40_000]).await;
+        let lengths: Vec<usize> = lines.iter().map(String::len).collect();
+        assert_eq!(lengths, [LONGEST, LONGEST, 40_000 - 2 * LONGEST]);
+    }
+
+    /// Bytes that are no text are kept as the replacement character, a run of
+    /// them split as text is, none left out: each line at most a line's text.
+    #[tokio::test]
+    async fn bytes_that_are_no_text_are_kept_each_as_the_replacement_character() {
+        let lines = pumped(vec![0xff; 40_000]).await;
+        assert!(lines.iter().all(|line| line.len() <= LONGEST));
+        let characters: usize = lines.iter().map(|line| line.chars().count()).sum();
+        assert_eq!(
+            characters, 40_000,
+            "every byte kept as the replacement character"
         );
-        assert!(lines[0].line.starts_with('\u{fffd}'));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.chars().all(|c| c == '\u{fffd}'))
+        );
     }
 
     /// Short lines are still kept 10,000 deep.
@@ -219,6 +309,11 @@ mod tests {
                 .iter()
                 .all(|line| line.line.len() <= LONGEST)
         );
+        let one = Log::new(vec![Line {
+            line: "y".repeat(3 * LONGEST),
+            ..Line::default()
+        }]);
+        assert_eq!(kept_bytes(&one), 3 * LONGEST, "nothing of it left out");
     }
 
     #[test]
