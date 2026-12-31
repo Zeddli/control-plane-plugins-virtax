@@ -1867,6 +1867,10 @@ impl Unavailable {
             Self::DisksNotSaid { .. } => {
                 "the control node did not say which disks the machine had, so none of them was removed"
             }
+            // No node holds it back: the leader waits a while before it raises the rules.
+            Self::RulesNotAgreed { waits_for, .. } if waits_for.is_empty() => {
+                "the cluster has not taken up the rules that this needs yet"
+            }
             Self::RulesNotAgreed { .. } => {
                 "the cluster's nodes do not all run a build that can do this yet"
             }
@@ -1902,13 +1906,15 @@ impl fmt::Display for Unavailable {
             } => Said::new(self.reason())
                 .field("needs", needs)
                 .field("agreed", agreed)
-                .field(
+                .maybe(
                     "waits for",
-                    waits_for
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    (!waits_for.is_empty()).then(|| {
+                        waits_for
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }),
                 ),
             Self::IoError { path } => {
                 Said::new(self.reason()).field("path", String::from_utf8_lossy(path))

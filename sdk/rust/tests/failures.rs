@@ -59,6 +59,21 @@ fn plugins() -> Vec<Sent> {
             class: Class::Missing,
             is: |e| matches!(e, Error::Missing(Missing::NoSuchPluginCall { call, has, .. }) if call == "usaeg" && has.len() == 2),
         },
+        // As after an upgrade, while the cluster waits before it takes up the rules that plugins need.
+        Sent {
+            code: Code::Unavailable,
+            sentence: "the cluster has not taken up the rules that this needs yet",
+            name: "virtax.control.machine.RulesNotAgreed",
+            detail: virtax_client::api::machine::RulesNotAgreed {
+                needs: 1013,
+                agreed: 16,
+                waits_for: Vec::new(),
+            }
+            .encode_to_vec(),
+            shown: &["needs 1013", "agreed 16)"],
+            class: Class::Unavailable,
+            is: |e| matches!(e, Error::Unavailable(Unavailable::RulesNotAgreed { needs: 1013, agreed: 16, waits_for }) if waits_for.is_empty()),
+        },
         Sent {
             code: Code::FailedPrecondition,
             sentence: "the plugin is off",

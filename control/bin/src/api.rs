@@ -364,11 +364,17 @@ pub fn rules_not_agreed(
     controls: &[String],
     needs: u32,
 ) -> Status {
+    let refusal = not_agreed(state, controls, needs);
     crate::failure::failure(
         tonic::Code::Unavailable,
-        "the cluster's nodes do not all run a build that can do this yet",
+        // After an upgrade no node holds it back, and the leader still waits
+        // (`raise_after`) before it raises the rules.
+        match refusal.waits_for.is_empty() {
+            true => "the cluster has not taken up the rules that this needs yet",
+            false => "the cluster's nodes do not all run a build that can do this yet",
+        },
         "virtax.control.machine.RulesNotAgreed",
-        &not_agreed(state, controls, needs),
+        &refusal,
     )
 }
 

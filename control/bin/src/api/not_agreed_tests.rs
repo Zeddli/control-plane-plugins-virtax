@@ -53,3 +53,31 @@ fn a_refusal_for_rules_not_agreed_names_the_same_nodes_in_the_same_order_however
         ["ctl-0", "ctl-1", "ctl-2", "w1", "w2", "ctl-9", "ctl-3"]
     );
 }
+
+/// Once every node runs a build that can, as after an upgrade, the refusal does not send anyone to look for a node that
+/// cannot: the cluster waits before it takes up the rules.
+#[test]
+fn a_refusal_while_the_cluster_waits_to_raise_its_rules_does_not_blame_a_node() {
+    let mut state = written(["ctl-0", "ctl-1", "ctl-2"]);
+    let controls = ["ctl-0", "ctl-1", "ctl-2"].map(String::from);
+    let said = |state: &State| super::rules_not_agreed(state, &controls, 6);
+    assert_eq!(
+        said(&state).message(),
+        "the cluster's nodes do not all run a build that can do this yet"
+    );
+    for name in ["w0", "w1", "w2"] {
+        let Ok(_) = state.put::<Members>(worker(name, 6));
+    }
+    for name in &controls {
+        let _ = state.put::<ControlApplies>(ControlApplied::new(
+            name.clone(),
+            Applies { from: 5, to: 6 },
+        ));
+    }
+    let waits = said(&state);
+    assert_eq!(waits.code(), tonic::Code::Unavailable);
+    assert_eq!(
+        waits.message(),
+        "the cluster has not taken up the rules that this needs yet"
+    );
+}
