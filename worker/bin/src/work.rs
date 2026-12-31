@@ -280,14 +280,41 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 ///
 /// A region a start would not make ([`uncertain`], judged as a start judges
 /// its place) is never merged: the merged layer is named for the machine,
-/// and would take away the names that tell.
+/// and would take away the names that tell. It is judged only once a run to
+/// merge is found, by the record's chains, which `chains` keeps once read:
+/// a region with nothing to merge reads nothing more of the record.
 fn mergeable(
     state: &State,
     id: &MachineId,
     (at, size): (u64, u64),
     under: &[MemoryLayerName],
     own: &MemoryLayerName,
+    chains: &std::cell::OnceCell<Chains>,
 ) -> Vec<MemoryLayerName> {
+    let points_hold = under.len() < MOST_LAYERS / 2;
+    let elsewhere: BTreeSet<&MemoryLayerName> = state
+        .points
+        .values()
+        .filter(|_| points_hold)
+        .filter_map(|point| point.taken.as_ref())
+        .flat_map(|taken| taken.memory.iter().flat_map(|region| &region.layers))
+        .chain(
+            state
+                .machines
+                .iter()
+                .filter(|(other, _)| *other != id)
+                .flat_map(|(_, machine)| machine.regions.iter().flat_map(|region| &region.layers)),
+        )
+        .collect();
+    let alone = |layer: &MemoryLayerName| {
+        !elsewhere.contains(layer) && state.memory.get(layer).is_some_and(|found| found.whole)
+    };
+    let Some(run) = under
+        .split(|layer| !alone(layer))
+        .find(|run| run.len() >= 2)
+    else {
+        return Vec::new();
+    };
     let whole = Region {
         at,
         size,
@@ -308,32 +335,10 @@ fn mergeable(
         true => Sure::Certain,
         false => Sure::UnlessDisproved,
     };
-    if uncertain(id, &whole, &Chains::of(state), sure).is_some() {
+    if uncertain(id, &whole, chains.get_or_init(|| Chains::of(state)), sure).is_some() {
         return Vec::new();
     }
-    let points_hold = under.len() < MOST_LAYERS / 2;
-    let elsewhere: BTreeSet<&MemoryLayerName> = state
-        .points
-        .values()
-        .filter(|_| points_hold)
-        .filter_map(|point| point.taken.as_ref())
-        .flat_map(|taken| taken.memory.iter().flat_map(|region| &region.layers))
-        .chain(
-            state
-                .machines
-                .iter()
-                .filter(|(other, _)| *other != id)
-                .flat_map(|(_, machine)| machine.regions.iter().flat_map(|region| &region.layers)),
-        )
-        .collect();
-    let alone = |layer: &MemoryLayerName| {
-        !elsewhere.contains(layer) && state.memory.get(layer).is_some_and(|found| found.whole)
-    };
-    under
-        .split(|layer| !alone(layer))
-        .find(|run| run.len() >= 2)
-        .map(<[MemoryLayerName]>::to_vec)
-        .unwrap_or_default()
+    run.to_vec()
 }
 
 /// How long a wait goes on before the machine's waiting reason says how far
@@ -10831,6 +10836,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let Some(held) = lock(&self.held).0.get(id).cloned() else {
             return Ok(());
         };
+        let chains = std::cell::OnceCell::new();
         let Some((region, run)) = held
             .regions
             .iter()
@@ -10844,6 +10850,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         (region.at, region.size),
                         &region.under,
                         &region.own,
+                        &chains,
                     ),
                 )
             })
