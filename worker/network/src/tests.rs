@@ -3362,20 +3362,6 @@ fn root_queue(name: &TapName) -> String {
         .to_owned()
 }
 
-/// Puts noqueue at the root of tap `name`, as builds with #3150 did.
-fn as_left_at_noqueue(name: &TapName) {
-    let put = std::process::Command::new("tc")
-        .args(["qdisc", "replace", "dev", name.as_str(), "root", "noqueue"])
-        .status()
-        .expect("tc runs");
-    assert!(put.success());
-    assert_eq!(
-        root_queue(name),
-        "noqueue",
-        "{name} as a build before left it"
-    );
-}
-
 /// Sends `frames` frames of 60 bytes to everyone out of device `index`, as
 /// the host does to a machine: through the device's queue discipline, if it
 /// has one, to its driver. What the driver drops is not said.
@@ -3434,35 +3420,20 @@ fn waiting(queue: &std::fs::File) -> usize {
 
 /// A tap's queue holds as many frames as the tap's queue length says, and no
 /// more: 1,000 set up, 10,000 while a machine is on its way, which is what
-/// lengthening is for. A tap keeps the kernel's root, and one a build before
-/// left at noqueue gets it back as it is set up again.
+/// lengthening is for. The tap keeps the root the kernel gives it.
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_taps_queue_holds_as_many_frames_as_its_length_says() {
     isolated("holds", |settings| {
         let mut network = Network::open(settings).expect("the network opens");
-        let fresh = tap("vx-fresh");
-        network
-            .tap(&fresh, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 2))
-            .expect("the tap");
-        assert_eq!(
-            root_queue(&fresh),
-            "mq",
-            "the kernel's, for a multi-queue tap"
-        );
         let name = tap("vx-holds");
-        // As a build before left a running machine's tap: up, at noqueue.
-        system::make_tap(&name).expect("a tap made before");
-        let before = system::index(name.as_str()).expect("its index");
-        network.netlink.set(before, Change::Up).expect("the tap up");
-        as_left_at_noqueue(&name);
         let index = network
             .tap(&name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 3))
             .expect("the tap");
         assert_eq!(
             root_queue(&name),
             "mq",
-            "set up again, the kernel's root back"
+            "the kernel's, for a multi-queue tap"
         );
         let machine = system::queue(&name).expect("a queue of the tap, as a vmm opens it");
         send_out_of(index, 12_000);
@@ -3471,48 +3442,6 @@ fn a_taps_queue_holds_as_many_frames_as_its_length_says() {
         send_out_of(index, 12_000);
         assert_eq!(waiting(&machine), 10_000, "while a machine is on its way");
     });
-}
-
-/// A tap left at noqueue whose root the kernel will not give back still
-/// comes up, at noqueue, and carries frames as ever: the refusal is said, with
-/// the tap and why, once however often the tap is set up.
-#[test]
-#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
-fn a_tap_whose_root_is_refused_comes_up_all_the_same_and_says_so_once() {
-    let told = Told::default();
-    isolated("refused-root", |settings| {
-        let dispatch = tracing::Dispatch::new(told.clone());
-        tracing::dispatcher::with_default(&dispatch, || {
-            let mut network = Network::open(settings).expect("the network opens");
-            let name = tap("vx-refused");
-            system::make_tap(&name).expect("a tap made before");
-            let before = system::index(name.as_str()).expect("its index");
-            network.netlink.set(before, Change::Up).expect("the tap up");
-            as_left_at_noqueue(&name);
-            crate::netlink::REFUSES_ROOT.set(Some(libc::EOPNOTSUPP));
-            let index = network
-                .tap(&name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 3))
-                .expect("the tap comes up all the same");
-            assert_eq!(root_queue(&name), "noqueue", "as the build before left it");
-            let machine = system::queue(&name).expect("a queue of the tap, as a vmm opens it");
-            send_out_of(index, 1_500);
-            assert_eq!(waiting(&machine), 1_000, "it carries as ever");
-            network
-                .tap(&name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 2, 4))
-                .expect("set up again");
-            crate::netlink::REFUSES_ROOT.set(None);
-        });
-    });
-    let said: Vec<String> = told
-        .lines(tracing::Level::WARN)
-        .into_iter()
-        .filter(|line| line.contains("cannot be given back to the kernel"))
-        .collect();
-    assert_eq!(said.len(), 1, "once: {said:?}");
-    assert!(
-        said[0].contains("vx-refused") && said[0].contains("not supported"),
-        "the tap and why: {said:?}"
-    );
 }
 
 /// How many frames each queue of tap `name` holds, as ip shows its qlen.
@@ -3530,11 +3459,10 @@ fn queue_length(name: &TapName) -> u32 {
         .unwrap_or_else(|| panic!("no qlen: {shown}"))
 }
 
-/// A worker started again under running machines gives their taps what a
-/// build before left otherwise: each tap it takes that was left at noqueue
-/// gets the kernel's root back, and one of a machine that moved here the
-/// length a tap has, in place of the one it had on its way, for life until
-/// now. One whose machine is still on its way keeps its length.
+/// A worker started again under running machines gives the tap of one that
+/// moved here the length a tap has, in place of the one it had on its way,
+/// for life until now. One whose machine is still on its way keeps its
+/// length.
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_worker_started_again_frees_what_the_taps_of_its_running_machines_held() {
@@ -3547,7 +3475,6 @@ fn a_worker_started_again_frees_what_the_taps_of_its_running_machines_held() {
             network
                 .tap(name, crate::Scope::Cluster, Ipv4Addr::new(10, 1, 4, n))
                 .expect("the tap");
-            as_left_at_noqueue(name);
         }
         network.lengthen(&moved, 10_000).expect("lengthened");
         network.lengthen(&coming, 10_000).expect("lengthened");
@@ -3569,9 +3496,6 @@ fn a_worker_started_again_frees_what_the_taps_of_its_running_machines_held() {
             found(&moved, 2, false),
             found(&coming, 3, true),
         ]);
-        for name in [&ran, &moved, &coming] {
-            assert_eq!(root_queue(name), "mq", "{name}: the kernel's root back");
-        }
         assert_eq!(queue_length(&ran), 1_000);
         assert_eq!(
             queue_length(&moved),

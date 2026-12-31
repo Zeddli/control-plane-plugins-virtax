@@ -230,9 +230,6 @@ pub struct Network {
     /// The addresses whose host's connection tracking is still to be
     /// forgotten: their nets are not written until it is.
     tracking_to_forget: BTreeSet<Ipv4Addr>,
-    /// The taps whose root the kernel would not give back, said once each
-    /// until the tap is taken away.
-    root_refused: BTreeSet<TapName>,
     /// Whether the host's tracking of the machines this program does not
     /// name has been swept once, as the maps' own connections are.
     tracking_swept: bool,
@@ -579,7 +576,6 @@ impl Network {
             owners: HashMap::new(),
             last_owners,
             tracking_to_forget: BTreeSet::new(),
-            root_refused: BTreeSet::new(),
             tracking_swept: false,
             to_forget: Arc::default(),
             swept: false,
@@ -679,10 +675,9 @@ impl Network {
                 continue;
             }
             let program = Program::at_the_tap(tap.scope);
-            // A build before may have left it at noqueue, and a tap of a
-            // machine that moved here the length it had on its way.
+            // A tap of a machine that moved here keeps the length it had on
+            // its way until its queues are settled.
             let tap_name = tap.tap.clone();
-            self.kernels_root(&tap_name, index);
             if !tap.coming
                 && let Err(error) = self.settle(&tap_name)
             {
@@ -1286,8 +1281,6 @@ impl Network {
         )?;
         self.netlink.set(index, Change::Mtu(self.settings.mtu))?;
         quiet(&mut self.netlink, index);
-        // A tap a build before left at noqueue gets the kernel's root back.
-        self.kernels_root(name, index);
         self.netlink.set(index, Change::Up)?;
         self.look_soon(name.as_str(), index);
         let set = started.elapsed();
@@ -1330,29 +1323,6 @@ impl Network {
         // apply then finds the device made.
         self.names_with(name, scope)?;
         Ok(index)
-    }
-
-    /// Gives tap `name`, device `index`, the root the kernel gives a tap, in
-    /// place of the noqueue a build before put there: with noqueue the
-    /// machines' bulk paths fell by a fifth to a half on staging's kernel,
-    /// which nothing in tun's code accounts for, so a tap keeps the kernel's
-    /// own root as in every release before. A root of any other kind is left
-    /// as it is, and a refusal is said, once a tap.
-    fn kernels_root(&mut self, name: &TapName, index: u32) {
-        let put_back = match self.netlink.root_kind(index) {
-            Ok(Some(kind)) if kind == "noqueue" => self.netlink.default_root(index),
-            Ok(_) => Ok(()),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = put_back
-            && self.root_refused.insert(name.clone())
-        {
-            let why = match &error {
-                Error::Netlink { source, .. } => source.to_string(),
-                other => other.to_string(),
-            };
-            warn!(tap = %name, index, %why, "the tap's root cannot be given back to the kernel: it keeps noqueue, as a build before set it");
-        }
     }
 
     /// Lets each queue of tap `name` hold as many frames as a tap as it is
@@ -1617,7 +1587,6 @@ impl Network {
     }
 
     pub fn untap(&mut self, name: &TapName) -> Result<(), Error> {
-        self.root_refused.remove(name);
         if let Some(Tapped {
             scope: Scope::Evpn(vni),
             address,
