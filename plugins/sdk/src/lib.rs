@@ -81,10 +81,10 @@ pub mod trial;
 mod verdict;
 
 pub use answer::Answer;
-pub use cluster::{Cluster, Encoded, NotKept, Setting, Size, Things, shortened};
+pub use cluster::{Cluster, Encoded, Labelled, NotKept, Setting, Size, Things, shortened};
 pub use lockstep_types::{
     Action, Admit, Call, Caller, Disk, DiskAltered, Events, Glance, Grew, Init, Label, LabelTotal,
-    Level, Machine, MachineAltered, Network, Phase, Point, PointAltered, Row, Step, Total,
+    Level, Machine, MachineAltered, Network, Phase, Point, PointAltered, Row, Step, Thing, Total,
     WorkerAltered, WorkerNode,
 };
 pub use place::{Place, Why, Worker};

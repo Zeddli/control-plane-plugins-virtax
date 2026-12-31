@@ -4,6 +4,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 
 /// One label. Labels are listed in the order of their keys, never as a map:
 /// a map has no order of its own.
@@ -23,6 +24,53 @@ pub fn labelled<'a>(labels: &'a [Label], key: &str) -> Option<&'a str> {
         .find(|label| label.key == key)
         .map(|label| label.value.as_str())
 }
+
+/// A machine, a disk or a point, for whoever treats them alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Thing<'a> {
+    /// `machine`, `disk` or `point`.
+    pub kind: &'static str,
+    pub id: &'a str,
+    pub name: &'a str,
+    pub labels: &'a [Label],
+}
+
+impl<'a> Thing<'a> {
+    /// The value of the label `key`.
+    #[must_use]
+    pub fn label(&self, key: &str) -> Option<&'a str> {
+        labelled(self.labels, key)
+    }
+}
+
+/// What it is and what it is called: by its id when it has no name.
+impl fmt::Display for Thing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let called = match self.name {
+            "" => self.id,
+            name => name,
+        };
+        write!(f, "{} {called}", self.kind)
+    }
+}
+
+/// How each of the three is a [`Thing`].
+macro_rules! things {
+    ($($of:ident $kind:literal)*) => {
+        $(impl<'a> From<&'a $of> for Thing<'a> {
+            fn from(of: &'a $of) -> Self {
+                Self {
+                    kind: $kind,
+                    id: &of.id,
+                    name: &of.name,
+                    labels: &of.labels,
+                }
+            }
+        })*
+    };
+}
+
+things! { Machine "machine" Disk "disk" Point "point" }
 
 /// What a machine is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, prost::Enumeration)]

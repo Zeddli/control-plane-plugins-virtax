@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 
 use lockstep_types::place::{Placing, Why, write};
 use lockstep_types::{
-    Admit, Call, Caller, Events, Kind, Label, LabelTotal, MachineAltered, Page, Query, Row, Rows,
-    Scan, Total, Value,
+    Admit, Call, Caller, DiskAltered, Events, Kind, Label, LabelTotal, MachineAltered, Page,
+    PointAltered, Query, Row, Rows, Scan, Total, Value,
 };
 use prost::Message;
 
@@ -314,6 +314,22 @@ impl<'a> Trial<'a> {
         self
     }
 
+    /// The cluster has `disk`.
+    #[must_use]
+    pub fn with_disk(mut self, disk: Disk) -> Self {
+        let disks = &mut self.cluster.has.get_mut().disks;
+        disks.insert(disk.id.clone(), disk);
+        self
+    }
+
+    /// The cluster has `point`.
+    #[must_use]
+    pub fn with_point(mut self, point: Point) -> Self {
+        let points = &mut self.cluster.has.get_mut().points;
+        points.insert(point.id.clone(), point);
+        self
+    }
+
     /// The log's time is `at`, in milliseconds since 1970.
     #[must_use]
     pub fn at(mut self, at: u64) -> Self {
@@ -513,29 +529,56 @@ impl<'a> Trial<'a> {
         action: Action,
         machine: Machine,
     ) -> Verdict {
-        self.asked(hook, action, &machine.id.clone(), Some(machine))
+        self.asked(hook, |trial| Admit {
+            action: action.into(),
+            machines: vec![MachineAltered {
+                before: trial.becomes(&machine.id, Some(machine.clone())),
+                after: Some(machine),
+            }],
+            ..Admit::default()
+        })
     }
 
-    /// As [`admit`](Self::admit), for a change that removes the machine `id`.
+    /// As [`admit`](Self::admit), for a change that removes the machine, the
+    /// disk or the point `id`.
     pub fn admit_removal(&mut self, hook: fn(&Admit, &Cluster) -> Verdict, id: &str) -> Verdict {
-        self.asked(hook, Action::RemoveMachine, id, None)
+        self.asked(hook, |trial| {
+            let has = trial.cluster.has.get_mut();
+            let mut change = Admit::default();
+            if let Some(disk) = has.disks.remove(id) {
+                change.action = Action::RemoveDisk.into();
+                change.disks.push(DiskAltered {
+                    before: Some(disk),
+                    after: None,
+                });
+            } else if let Some(point) = has.points.remove(id) {
+                change.action = Action::RemovePoint.into();
+                change.points.push(PointAltered {
+                    before: Some(point),
+                    after: None,
+                });
+            } else {
+                change.action = Action::RemoveMachine.into();
+                change.machines.push(MachineAltered {
+                    before: has.machines.remove(id),
+                    after: None,
+                });
+            }
+            change
+        })
     }
 
+    /// Asks `hook` about the change that `change` makes in the cluster.
     fn asked(
         &mut self,
         hook: fn(&Admit, &Cluster) -> Verdict,
-        action: Action,
-        id: &str,
-        after: Option<Machine>,
+        change: impl FnOnce(&mut Self) -> Admit,
     ) -> Verdict {
         let saved = self.cluster.has.get_mut().clone();
-        let before = self.becomes(id, after.clone());
         let change = Admit {
-            action: action.into(),
-            machines: vec![MachineAltered { before, after }],
             at: self.at,
             caller: self.caller.clone(),
-            ..Admit::default()
+            ..change(self)
         };
         let verdict = hook(&change, &self.cluster);
         if verdict != Verdict::Allow {

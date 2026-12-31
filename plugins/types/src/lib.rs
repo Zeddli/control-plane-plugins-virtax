@@ -27,4 +27,4 @@ pub use hooks::{
     PointAltered, Record, Step, Value, Verdict, WorkerAltered, packed, unpacked,
 };
 pub use read::{Field, Glance, Read};
-pub use view::{Disk, Label, Machine, Network, Phase, Point, WorkerNode, labelled};
+pub use view::{Disk, Label, Machine, Network, Phase, Point, Thing, WorkerNode, labelled};

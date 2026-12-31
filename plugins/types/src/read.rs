@@ -243,7 +243,8 @@ reads! {
 
 /// A [`Machine`] at a glance: as virtax encoded it, and read where it lies.
 /// Each look goes through it as far as what is looked for and copies nothing,
-/// which costs a small part of what reading the whole machine does.
+/// which costs a small part of what reading the whole machine does. A disk, a
+/// network and a point have their id, name and labels where a machine has them.
 #[derive(Debug, Clone, Copy)]
 pub struct Glance<'a>(&'a [u8]);
 
@@ -252,6 +253,17 @@ impl<'a> Glance<'a> {
     #[must_use]
     pub const fn at(machine: &'a [u8]) -> Self {
         Self(machine)
+    }
+
+    #[must_use]
+    pub fn id(self) -> Option<&'a str> {
+        self.text(1)
+    }
+
+    /// Its name, when it has one.
+    #[must_use]
+    pub fn name(self) -> Option<&'a str> {
+        self.text(2)
     }
 
     /// The value of its label `key`.
@@ -407,6 +419,8 @@ mod tests {
         }
         assert_eq!(glance.label(&long), Some("long"));
         assert_eq!(glance.label("none"), Some(""));
+        assert_eq!((glance.id(), glance.name()), (Some("mch_1"), Some("team")));
+        assert_eq!(Glance::at(&[]).name(), None);
         assert_eq!(glance.on(), Some("worker-1"));
         assert_eq!(glance.moving_to(), Some("worker-2"));
         for machine in [

@@ -326,10 +326,45 @@ impl<'a, T> Things<'a, T> {
         self.query.most = self.query.most.saturating_mul(4);
     }
 
+    /// Goes on to the next one, and gives it as virtax encoded it.
+    fn next_encoded(&mut self) -> Option<&[u8]> {
+        loop {
+            match self.page.next() {
+                Some((Listed::ONE, _)) => break,
+                Some((_, field)) => {
+                    let last = field.bytes()?.to_vec();
+                    self.goes_on_after(last);
+                }
+                None if self.more => self.turn(),
+                None => return None,
+            }
+        }
+        self.page.last()
+    }
+
     /// Notes that this page may not be all, and what the next goes on after.
     fn goes_on_after(&mut self, last: Vec<u8>) {
         self.query.after = String::from_utf8(last).ok();
         self.more = self.query.after.is_some();
+    }
+}
+
+/// The kinds whose things have an id, a name and labels.
+pub trait Labelled: Read {}
+
+impl Labelled for Machine {}
+impl Labelled for Disk {}
+impl Labelled for Network {}
+impl Labelled for Point {}
+
+impl<T: Labelled> Things<'_, T> {
+    /// Has `look` look at each of them at a glance, for whoever goes through
+    /// all there are and needs little of each. It costs less than reading them
+    /// does, and none of the plugin's memory however many they are.
+    pub fn glanced(mut self, mut look: impl FnMut(Glance<'_>)) {
+        while let Some(thing) = self.next_encoded() {
+            look(Glance::at(thing));
+        }
     }
 }
 
@@ -379,20 +414,7 @@ impl<T: Read> Iterator for Things<'_, T> {
     type Item = T;
 
     fn next(&mut self) -> Option<T> {
-        loop {
-            while let Some((number, field)) = self.page.next() {
-                let bytes = field.bytes()?;
-                if number == Listed::ONE {
-                    return thing(bytes);
-                }
-                let last = bytes.to_vec();
-                self.goes_on_after(last);
-            }
-            if !self.more {
-                return None;
-            }
-            self.turn();
-        }
+        thing(self.next_encoded()?)
     }
 }
 
@@ -511,6 +533,15 @@ mod tests {
             let encoded = cluster.machines().encoded();
             let own = encoded.glances().map(|machine| machine.label("own"));
             assert!(own.eq(ids.iter().map(|id| Some(id.as_str()))));
+            let mut glanced = Vec::new();
+            cluster.machines().glanced(|machine| {
+                assert_eq!(
+                    (machine.id(), machine.name()),
+                    (machine.label("own"), machine.id())
+                );
+                glanced.extend(machine.id().map(String::from));
+            });
+            assert_eq!(glanced, ids);
             let red = cluster.machines().labelled("team", "red");
             let odd = ids.iter().skip(1).step_by(2);
             assert_eq!(red.map(|machine| machine.id).collect::<Vec<_>>(), {

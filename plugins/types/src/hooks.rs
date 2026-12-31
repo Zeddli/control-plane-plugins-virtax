@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Disk, Label, Machine, Point, Total, WorkerNode};
+use crate::{Disk, Label, Machine, Point, Thing, Total, WorkerNode};
 
 /// What was done to the plugin itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, prost::Enumeration)]
@@ -232,6 +232,23 @@ impl Admit {
     pub fn machines_that_grew<'a>(&'a self, key: &'a str) -> impl Iterator<Item = Grew<'a>> + 'a {
         self.machines.iter().filter_map(|altered| altered.grew(key))
     }
+
+    /// The machines, disks and points this change removes, each as it was.
+    pub fn removed(&self) -> impl Iterator<Item = Thing<'_>> {
+        fn gone<'a, T>(before: &'a Option<T>, after: &Option<T>) -> Option<Thing<'a>>
+        where
+            Thing<'a>: From<&'a T>,
+        {
+            match after {
+                Some(_) => None,
+                None => before.as_ref().map(Thing::from),
+            }
+        }
+        let machines = self.machines.iter().map(|it| gone(&it.before, &it.after));
+        let disks = self.disks.iter().map(|it| gone(&it.before, &it.after));
+        let points = self.points.iter().map(|it| gone(&it.before, &it.after));
+        machines.chain(disks).chain(points).flatten()
+    }
 }
 
 /// What `event` is told: one change that was made and that altered something a
@@ -355,6 +372,7 @@ pub fn unpacked(answer: i64) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
     use alloc::vec;
 
     use super::*;
@@ -370,6 +388,61 @@ mod tests {
         assert_eq!(packed(0, 0), 0);
         assert_eq!(packed(1, 2), (1 << 32) + 2);
         assert_eq!(unpacked(-1), (u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn what_a_change_removes_is_what_has_nothing_after_it() {
+        let machine = |id: &str| Machine {
+            id: String::from(id),
+            name: String::from("web"),
+            ..Machine::default()
+        };
+        let disk = |id: &str| Disk {
+            id: String::from(id),
+            labels: vec![Label {
+                key: String::from("keep"),
+                value: String::from("yes"),
+            }],
+            ..Disk::default()
+        };
+        let point = |id: &str| Point {
+            id: String::from(id),
+            ..Point::default()
+        };
+        let change = Admit {
+            machines: vec![
+                MachineAltered {
+                    before: Some(machine("a")),
+                    after: None,
+                },
+                MachineAltered {
+                    before: Some(machine("b")),
+                    after: Some(machine("b")),
+                },
+                MachineAltered {
+                    before: None,
+                    after: Some(machine("c")),
+                },
+                MachineAltered::default(),
+            ],
+            disks: vec![DiskAltered {
+                before: Some(disk("d")),
+                after: None,
+            }],
+            points: vec![PointAltered {
+                before: Some(point("p")),
+                after: None,
+            }],
+            ..Admit::default()
+        };
+        let removed: Vec<Thing<'_>> = change.removed().collect();
+        let ids = removed.iter().map(|thing| (thing.kind, thing.id));
+        let all = [("machine", "a"), ("disk", "d"), ("point", "p")];
+        assert!(ids.eq(all));
+        let called: Vec<String> = removed.iter().map(ToString::to_string).collect();
+        assert_eq!(called, ["machine web", "disk d", "point p"]);
+        assert_eq!(removed[1].label("keep"), Some("yes"));
+        assert_eq!(removed[0].label("keep"), None);
     }
 
     fn machine(team: &str, wanted: Phase, cpus: u32, memory: u64) -> Machine {
