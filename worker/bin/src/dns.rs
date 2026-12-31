@@ -211,16 +211,18 @@ fn name(text: &str) -> Option<LowerName> {
 }
 
 impl Directory {
-    /// The names of every net, by the scope and the address each asks from,
-    /// and the routed networks with a net on the worker `node`. A net whose
-    /// scope cannot be read is no part of it. No net asks a name server of
-    /// it until it is given the cluster's ([`Directory::with_name_servers`]).
+    /// [`Directory::after`] none before.
+    #[cfg(test)]
     pub fn new(state: &virtax_cluster::state::State, node: &str) -> Self {
         Self::after(state, node, &Self::default())
     }
 
-    /// The same, built after `previous`: the cluster's zones it holds are
-    /// kept, not parsed and built again, when `state`'s are as they were.
+    /// The names of every net, by the scope and the address each asks from,
+    /// and the routed networks with a net on the worker `node`. A net whose
+    /// scope cannot be read is no part of it. No net asks a name server of
+    /// it until it is given the cluster's ([`Directory::with_name_servers`]).
+    /// Built after `previous`: the cluster's zones it holds are kept, not
+    /// parsed and built again, when `state`'s are as they were.
     pub fn after(state: &virtax_cluster::state::State, node: &str, previous: &Self) -> Self {
         let mut directory = Self {
             zones: Zones::after(state, &previous.zones),
