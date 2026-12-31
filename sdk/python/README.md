@@ -42,8 +42,10 @@ with virtax.Client() as client:
                 case virtax.Exited(code=code):
                     print(f"exited {code}")
 
-    # Stop it, and remove it with its boot disk.
-    client.machine.stop(machine, force=True, wait=True)
+    # Stop it, and once it has stopped remove it with its boot disk.
+    stopped = client.machine.stop(machine, force=True, wait=True)
+    if not isinstance(stopped, virtax.Arrived):
+        raise SystemExit(f"the machine did not stop: {stopped}")
     client.machine.remove(machine, disks="boot")
 ```
 
