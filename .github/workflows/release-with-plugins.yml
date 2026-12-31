@@ -279,6 +279,9 @@ jobs:
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
+    # One try alone does not decide: the next job counts them, and names each
+    # that did not hold.
+    continue-on-error: true
     permissions:
       contents: read
     strategy:
@@ -394,8 +397,20 @@ jobs:
           ones=$(find tried -maxdepth 1 -name 'tried-one-*' | wc -l)
           one=$(held tried/tried-one-*/readme.json)
           said="on $new of $news new clusters the five plugins did what they are for, one command turned them all off, and virtax's own release was kept out; $moved of $moves clusters of virtax's own went over to this release, back and over again while their machines ran; and on $one of $ones bare servers the README's commands came to what it says"
-          # Now and then a machine hangs while it boots, two virtual machines
-          # deep. So not all have to have done it, but most.
+          for try in tried/tried-*; do
+            [ -d "$try" ] || continue
+            case $try in
+            */tried-new-*) tests="meter near quota spread guard off stock" ;;
+            */tried-move-*) tests=move ;;
+            *) tests=readme ;;
+            esac
+            for test in $tests; do
+              [ "$(held "$try/$test.json")" = 1 ] || echo "::warning title=did not hold::$test, in ${try#tried/tried-}: its job says what happened"
+            done
+          done
+          # Now and then a machine hangs while it boots, or the processor of the
+          # host gives up on one, two virtual machines deep. So not all have to
+          # have done it, but most.
           most() { [ $(($1 * 2)) -gt "$2" ]; }
           if most "$new" "$news" && most "$moved" "$moves" && most "$one" "$ones"; then echo "::notice title=tried::$said"; else echo "::error title=tried::$said"; exit 1; fi
 
