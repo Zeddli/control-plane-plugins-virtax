@@ -267,13 +267,13 @@ pub(crate) fn ingress_own_ports(
 }
 
 /// Why a single node's control node, as the file gives it, would listen where its ingress node takes what arrives:
-/// its console or its API at a port the ingress node takes for itself ([`ingress_own_ports`]), of the host's address
+/// its console or its API at a port the ingress node takes for itself ([`single_node_own_ports`]), of the host's address
 /// `host` or of every address. The file alone decides it, before any host is changed.
 pub(crate) fn listens_where_the_ingress_takes(
     spec: &ClusterSpec,
     host: Ipv4Addr,
 ) -> Option<String> {
-    let own = ingress_own_ports(spec, host);
+    let own = single_node_own_ports(spec, host);
     let control = spec.control.first()?;
     [
         ("the console", "console_listen", control.console_listen),

@@ -780,3 +780,37 @@ addresses = ["172.31.7.230"]
         "the firewall's lines for an ingress node of several hosts still name 80 and 443 only where hosts are served"
     );
 }
+
+#[test]
+fn a_single_node_s_console_on_443_is_refused_with_no_range_for_hosts() {
+    let host = Ipv4Addr::new(172, 31, 7, 230);
+    let file = |control: &str| {
+        format!(
+            "[cluster]\nssh = \"doppel@172.31.7.230\"\nat = \"172.31.7.230\"\naddresses = \"10.128.0.0/10\"\n\n[[cluster.ranges]]\nname = \"ports\"\nuse = \"ports\"\nblocks = [\"172.31.7.230/32\"]\nonly = [{{ from = 30000, to = 32767 }}]\n\n[cluster.worker]\noutside = \"ens5\"\n\n[[control]]\nname = \"ctl-0\"\n{control}\n[[worker]]\nname = \"worker-0\"\n[worker.storage.pools.local]\nfile = \"/var/lib/virtax/pool.img\"\nsize = \"64GiB\"\n\n[[ingress]]\nname = \"ingress-0\"\naddresses = [\"172.31.7.230\"]\n"
+        )
+    };
+    let refused = crate::one_host::listens_where_the_ingress_takes(
+        &ClusterSpec::parse(&file("console_listen = \"172.31.7.230:443\"\n")).expect("valid"),
+        host,
+    )
+    .expect("443 is the ingress node's on a single node whether the file serves hosts or not");
+    assert!(
+        refused.starts_with("the console would listen at 172.31.7.230:443, on port 443 of the host's address, which the ingress node takes for itself (443/tcp, hosts)"),
+        "{refused}"
+    );
+    assert!(
+        crate::one_host::listens_where_the_ingress_takes(
+            &ClusterSpec::parse(&file("api_listen = \"0.0.0.0:80\"\n")).expect("valid"),
+            host,
+        )
+        .is_some_and(|said| said.starts_with("the API would listen at 0.0.0.0:80")),
+    );
+    assert_eq!(
+        crate::one_host::listens_where_the_ingress_takes(
+            &ClusterSpec::parse(&file("console_listen = \"172.31.7.230:53\"\n")).expect("valid"),
+            host,
+        ),
+        None,
+        "53 only where the ingress node answers DNS there"
+    );
+}
