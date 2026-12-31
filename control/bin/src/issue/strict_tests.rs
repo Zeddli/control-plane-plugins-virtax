@@ -89,3 +89,137 @@ fn a_certificate_the_cluster_s_ca_signs_names_its_key_and_a_strict_client_takes_
         String::from_utf8_lossy(&verified.stderr)
     );
 }
+
+/// A CA an operator made with openssl, as `kind = "ca"` takes any: its
+/// subject key identifier by openssl's own method when `identified`, none
+/// at all when not. None where there is no openssl.
+fn openssl_ca(directory: &std::path::Path, identified: bool) -> Option<Ca> {
+    let (key, certificate) = (directory.join("ca.key"), directory.join("ca.pem"));
+    let mut make = std::process::Command::new("openssl");
+    make.args([
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "30",
+        "-subj",
+        "/CN=An operator's CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+    ]);
+    if !identified {
+        make.args(["-addext", "subjectKeyIdentifier=none"]);
+    }
+    let made = make
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&certificate)
+        .output()
+        .ok()?;
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let pem = |path: &std::path::Path| std::fs::read_to_string(path).expect("read");
+    Some(
+        toml::from_str(&format!(
+            "name = \"theirs\"\ncertificate = '''\n{}'''\nkey = '''\n{}'''\n",
+            pem(&certificate),
+            pem(&key)
+        ))
+        .expect("the CA reads"),
+    )
+}
+
+/// Whether openssl verifies `leaf` by `ca`, strictly or not.
+fn verifies(directory: &std::path::Path, ca: &Ca, leaf: &str, strict: bool) -> (bool, String) {
+    let (ca_file, leaf_file) = (directory.join("ca-in.pem"), directory.join("leaf.pem"));
+    std::fs::write(&ca_file, ca.certificate.as_str()).expect("written");
+    std::fs::write(&leaf_file, leaf).expect("written");
+    let mut verify = std::process::Command::new("openssl");
+    verify.arg("verify");
+    if strict {
+        verify.arg("-x509_strict");
+    }
+    let verified = verify
+        .arg("-CAfile")
+        .arg(&ca_file)
+        .arg(&leaf_file)
+        .output()
+        .expect("openssl runs");
+    (
+        verified.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&verified.stdout),
+            String::from_utf8_lossy(&verified.stderr)
+        ),
+    )
+}
+
+fn leaf_of(chain: &str) -> &str {
+    &chain[..chain.find("-----END CERTIFICATE-----").expect("a leaf") + 25]
+}
+
+/// An operator's CA made by openssl, whose subject key identifier is by
+/// openssl's method, not rcgen's: the leaf names that very identifier, byte
+/// for byte, so that a client, strict or not, takes the chain.
+#[test]
+fn a_leaf_of_an_operator_s_openssl_ca_names_that_ca_s_own_key_identifier() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let Some(ca) = openssl_ca(directory.path(), true) else {
+        eprintln!("no openssl here: the operator's CA is not made");
+        return;
+    };
+    let (chain, _, _) = issued(&ca, &[String::from("host.example")]).expect("issued");
+    let leaf = leaf_of(&chain);
+    let (ca_subject, _) = identifiers(ca.certificate.as_str());
+    let (_, named) = identifiers(leaf);
+    assert!(
+        ca_subject.is_some(),
+        "openssl gave the CA a subject key identifier"
+    );
+    let own = CertificateParams::default()
+        .key_identifier(&KeyPair::from_pem(ca.key.as_str()).expect("the CA's key"));
+    assert_ne!(
+        Some(own),
+        ca_subject,
+        "rcgen's own identifier of that key is another: a leaf naming it would not match"
+    );
+    assert_eq!(named, ca_subject, "the leaf names the CA's own identifier");
+    for strict in [false, true] {
+        let (ok, said) = verifies(directory.path(), &ca, leaf, strict);
+        assert!(ok, "strict {strict}: {said}");
+    }
+}
+
+/// An operator's CA with no subject key identifier: the leaf names a key
+/// identifier of the CA's key all the same (no CA identifier to match or to
+/// differ from), and a client that is not strict takes it as before. A
+/// strict one refuses such a CA whatever the leaf carries.
+#[test]
+fn a_leaf_of_an_operator_s_ca_with_no_key_identifier_is_taken_as_before() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let Some(ca) = openssl_ca(directory.path(), false) else {
+        eprintln!("no openssl here: the operator's CA is not made");
+        return;
+    };
+    let (ca_subject, _) = identifiers(ca.certificate.as_str());
+    assert_eq!(ca_subject, None, "the CA names no key identifier");
+    let (chain, _, _) = issued(&ca, &[String::from("host.example")]).expect("issued");
+    let leaf = leaf_of(&chain);
+    let (_, named) = identifiers(leaf);
+    eprintln!("the leaf names the key identifier {named:?}");
+    let (ok, said) = verifies(directory.path(), &ca, leaf, false);
+    assert!(ok, "not strict: {said}");
+    let (strict, said) = verifies(directory.path(), &ca, leaf, true);
+    eprintln!("strict: {strict}: {said}");
+}
