@@ -93,6 +93,13 @@ static REFUSED_SINCE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::ne
 
 /// When worker-1 first said it cannot run each machine.
 static CANNOT_RUN_SINCE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// Each save asked of a machine in system management mode, and whether it
+/// was asked without its hypervisor.
+pub(super) static SAVED_IN_SMM: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// What a fake vmm's state taken without the hypervisor the machine runs
+/// itself begins with: it says so after a restore of it.
+const TAKEN_WITHOUT: &[u8] = b"fake-taken-without-hypervisor:";
+
 /// The still copies the fake worker-1 was told are gone, as forgets.
 static FORGOTTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -184,12 +191,17 @@ impl crate::proto::workers_server::Workers for TakesPages {
                 expecting: request.into_inner().machine,
                 runs: true,
                 parts: true,
+                reads: virtax_vmm::saved::VERSION,
             }));
         }
         let mut answer = self.0.expect(request).await?;
         if older {
             answer.get_mut().runs = false;
             answer.get_mut().parts = false;
+        }
+        // A worker of a build before says nothing of the versions it reads.
+        if machine.contains("reads-unsaid") {
+            answer.get_mut().reads = 0;
         }
         Ok(answer)
     }
@@ -376,6 +388,13 @@ impl crate::proto::workers_server::Workers for TakesPages {
         if machine.contains("forgot-always") && !RUNS_NOW.lock().unwrap().contains(&machine) {
             return Err(Status::not_found(
                 "what was sent of it is not here any more: this worker started again",
+            ));
+        }
+        // A worker of a build before, given a state of version 2: its vmm's
+        // restore refuses it in its own words.
+        if machine.contains("never-runs-version-two") {
+            return Err(Status::unavailable(
+                "the machine cannot start: its state cannot be read: it was saved in version 2 of the state, and this vmm reads only version 1",
             ));
         }
         if machine.contains("never-runs") && !RUNS_NOW.lock().unwrap().contains(&machine) {
@@ -1065,6 +1084,9 @@ struct Held {
     keeps_memory: Option<u64>,
     taken_with_state: bool,
     taken_state: Option<Vec<u8>>,
+    /// Runs on from a state taken without the hypervisor it runs itself,
+    /// with no whole save since, as a vmm says.
+    without_hypervisor: bool,
     did: Vec<Did>,
     ran: bool,
     held_taps: Vec<String>,
@@ -1367,6 +1389,7 @@ impl FakeVmm {
                 && !self.9.load(std::sync::atomic::Ordering::SeqCst),
             why_ended: held.why_ended.clone(),
             faulted: held.why_ended.is_some(),
+            restored_without_hypervisor: held.without_hypervisor,
         }))
     }
 
@@ -1494,6 +1517,10 @@ impl Vmm for FakeVmm {
                 .as_ref()
                 .and_then(|fittings| fittings.state.as_ref())
                 .map(|state| state.bytes.clone());
+            held.without_hypervisor = held
+                .taken_state
+                .as_deref()
+                .is_some_and(|bytes| bytes.starts_with(TAKEN_WITHOUT));
             let machine = request
                 .machine
                 .as_ref()
@@ -1650,6 +1677,7 @@ impl Vmm for FakeVmm {
                     },
                 ));
             }
+            held.without_hypervisor = request.state.starts_with(TAKEN_WITHOUT);
             held.restored = Some(request.state);
         }
         self.0.lock().unwrap().boots += 1;
@@ -1839,7 +1867,7 @@ impl Vmm for FakeVmm {
         }))
     }
 
-    async fn save(&self, _: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
+    async fn save(&self, asked: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
         let holding = self
             .0
             .lock()
@@ -1847,7 +1875,34 @@ impl Vmm for FakeVmm {
             .holding
             .as_ref()
             .map(|(machine, _)| machine.id.clone());
-        if let Some(hook) = holding.and_then(|id| ON_SAVE.lock().unwrap().remove(&id)) {
+        // A machine whose processors stay in system management mode with a
+        // hypervisor of its own on: its vmm refuses each save but one asked
+        // without that hypervisor, as the vmm does.
+        let without = asked.get_ref().without_hypervisor;
+        if let Some(id) = holding.as_ref().filter(|id| id.contains("-in-smm")) {
+            SAVED_IN_SMM.lock().unwrap().push((id.clone(), without));
+            // One whose save without its hypervisor then fails otherwise.
+            if without && id.contains("-save-fails") {
+                return Err(Status::internal("the machine's memory could not be read"));
+            }
+            if !without {
+                // One that restarts itself once its save is refused, so
+                // that a look sees its boots change before the next ask.
+                if id.contains("-restarted") {
+                    self.0.lock().unwrap().boots += 1;
+                }
+                return Err(virtax_program::failure(
+                    tonic::Code::FailedPrecondition,
+                    "the machine's state cannot be saved: its processors are in system management mode while it runs a hypervisor of its own, which KVM cannot be given back whole: it cannot be saved with that hypervisor; stop it, which boots it from its disks",
+                    "virtax.vmm.HeldInSmm",
+                    &vmm::HeldInSmm {},
+                ));
+            }
+        }
+        if let Some(hook) = holding
+            .clone()
+            .and_then(|id| ON_SAVE.lock().unwrap().remove(&id))
+        {
             hook();
         }
         {
@@ -1911,6 +1966,17 @@ impl Vmm for FakeVmm {
                 states.save(&machine)?
             }
             None => vec![7, 7, 7],
+        };
+        // A state taken without the hypervisor the machine runs itself says
+        // so in it, as the vmm's does: asked so, or, for one named so, any.
+        let taken_without = without
+            || holding
+                .as_ref()
+                .is_some_and(|id| id.contains("-taken-without"));
+        self.0.lock().unwrap().without_hypervisor &= taken_without;
+        let bytes = match taken_without {
+            true => [TAKEN_WITHOUT, &bytes].concat(),
+            false => bytes,
         };
         Ok(Response::new(vmm::Saved { bytes }))
     }
@@ -9326,4 +9392,135 @@ fn not_taken(register: &str) -> Status {
             register: register.to_owned(),
         },
     )
+}
+
+/// A machine moved without its hypervisor has that said on it here once it
+/// has arrived here, not while it arrives (the cluster takes words said then
+/// off it as the arrival ends) and not where its arrival was given up (it is
+/// on the worker it came from), and once.
+#[test]
+fn a_machine_moved_without_its_hypervisor_has_it_said_here_once_it_has_arrived_here() {
+    let here: NodeName = "worker-1".into();
+    let mut machine = one_place::on_a_worker(Vec::new());
+    machine.on = Some(here.clone());
+    machine.arriving = Some("worker-0".into());
+    assert!(
+        !super::arrived_here(Some(&machine), &here),
+        "while it arrives"
+    );
+    machine.arriving = None;
+    assert!(
+        super::arrived_here(Some(&machine), &here),
+        "once it has arrived"
+    );
+    machine.on = Some("worker-0".into());
+    assert!(
+        !super::arrived_here(Some(&machine), &here),
+        "its arrival given up"
+    );
+    assert!(
+        !super::arrived_here(None, &here),
+        "a machine the cluster has not"
+    );
+    let id = MachineId::from("arrived-without-its-hypervisor");
+    super::says_how_it_arrived(false, &id);
+    assert_eq!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm),
+        None
+    );
+    super::says_how_it_arrived(true, &id);
+    assert!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm)
+            .is_some_and(|said| said.contains("moved without that hypervisor"))
+    );
+    let refused = "its processors are in system management mode: refused here since";
+    crate::waiting::says(&id, crate::waiting::Source::InSmm, refused);
+    super::says_how_it_arrived(true, &id);
+    assert_eq!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm).as_deref(),
+        Some(refused),
+        "a refusal here since says more, and stands"
+    );
+    crate::waiting::over(&id, crate::waiting::Source::InSmm);
+}
+
+/// The first refusal of a save in system management mode does not age: a
+/// move asked again however long after (the rounds of a drain of a large
+/// memory, minutes) saves the machine without its hypervisor, and later
+/// refusals keep the first.
+#[test]
+fn a_refusal_in_smm_lets_a_move_asked_again_however_late_take_the_machine() {
+    use super::{IN_SMM_PATIENCE, SmmRefusals};
+    let start = Instant::now();
+    let mut refusals = SmmRefusals::default();
+    assert!(!refusals.lets_go(start), "no refusal, nothing let go");
+    assert_eq!(refusals.refused(start), start);
+    assert!(
+        !refusals.lets_go(start + IN_SMM_PATIENCE / 2),
+        "within the patience"
+    );
+    assert!(refusals.lets_go(start + IN_SMM_PATIENCE), "past it");
+    let rounds = Duration::from_secs(10 * 60);
+    assert_eq!(
+        refusals.refused(start + rounds),
+        start,
+        "a later refusal keeps the first"
+    );
+    assert!(
+        refusals.lets_go(start + rounds + Duration::from_secs(1)),
+        "a move asked again after the rounds takes it"
+    );
+    assert!(
+        refusals.lets_go(start + Duration::from_secs(3 * 86_400)),
+        "days later too"
+    );
+}
+
+/// A machine whose capture was refused for its processors in system
+/// management mode has that said on it; stopped and started again, it runs
+/// in a new vmm, which no refusal of the one before stands for: the words go
+/// off with the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_in_smm_and_its_words_go_with_the_vmm_a_stop_and_a_start_replace() {
+    let name = "vmm-new-in-smm";
+    let id = MachineId::from(name);
+    let bench = Bench::new().await;
+    bench.create(name, "10.64.0.9").await;
+    want(&bench.local, phase_of(name, Phase::Running)).await;
+    want(
+        &bench.local,
+        Want::Capture {
+            machine: name.into(),
+            point: "vmm-new-in-smm-point".into(),
+        },
+    )
+    .await;
+    let said = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(said) = crate::waiting::reason(&id, crate::waiting::Source::InSmm) {
+                return said;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the refused capture is said on the machine");
+    assert!(said.contains("system management mode"), "{said}");
+    for phase in [Phase::Stopped, Phase::Running] {
+        want(
+            &bench.local,
+            Want::Want {
+                machine: name.into(),
+                phase,
+            },
+        )
+        .await;
+        want(&bench.local, phase_of(name, phase)).await;
+    }
+    assert_eq!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm),
+        None,
+        "its new vmm stands for no refusal"
+    );
+    bench.end().await;
 }
