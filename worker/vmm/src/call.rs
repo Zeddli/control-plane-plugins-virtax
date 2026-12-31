@@ -521,6 +521,25 @@ pub async fn call(
     call_with_parent(channel, said, None).await
 }
 
+/// Why a call waiting for a connection's permit failed: the connection was
+/// let go before the call was made.
+#[derive(Debug)]
+struct LetGo;
+
+impl std::fmt::Display for LetGo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the connection to init this call waited for was let go before it was made")
+    }
+}
+
+impl std::error::Error for LetGo {}
+
+/// Whether `status` is [`call_held`]'s failure of a call that waited for a
+/// connection let go: no break of the connection the next call opens.
+pub fn let_go(status: &Status) -> bool {
+    std::error::Error::source(status).is_some_and(|source| source.is::<LetGo>())
+}
+
 /// [`call_with_parent`] on a connection that carries at most [`CALLS`] at
 /// once: the call waits, holding nothing but its own task, until one of
 /// `permits` is free, and holds it until its answers end or are let go.
@@ -531,13 +550,17 @@ pub async fn call_held(
     parent: Option<opentelemetry::Context>,
 ) -> Result<Response<Answers>, Status> {
     // The permits are closed once the connection is let go (a break, a new
-    // run): a call that waited for one fails then, in words, rather than
-    // going on over a connection nothing watches. It was never made, so it
-    // is no break of the connection the next call opens (orders.rs).
+    // run): a call that waited for one fails then rather than going on over a
+    // connection nothing watches, answered as the calls open on it are when
+    // it breaks. It was never made, so it is no break of the connection the
+    // next call opens ([`let_go`]); the vmm's own words go to its log.
     let permit = permits.acquire_owned().await.map_err(|_| {
-        Status::aborted(
-            "the connection to init this call waited for was let go before it was made; call again",
-        )
+        tracing::info!(
+            "a call waited for the connection to init, which was let go before it was made"
+        );
+        let mut status = Status::unavailable("init in the machine does not answer");
+        status.set_source(std::sync::Arc::new(LetGo));
+        status
     })?;
     let (metadata, answers, extensions) =
         call_with_parent(channel, said, parent).await?.into_parts();
@@ -1538,10 +1561,15 @@ mod held_tests {
         else {
             panic!("the waiter's call is made on a connection let go");
         };
-        assert_eq!(failed.code(), tonic::Code::Aborted, "{failed}");
+        assert_eq!(
+            failed.code(),
+            tonic::Code::Unavailable,
+            "answered as the calls open on that connection are when it breaks: {failed}"
+        );
+        assert_eq!(failed.message(), "init in the machine does not answer");
         assert!(
-            failed.message().contains("let go before it was made"),
-            "{failed}"
+            let_go(&failed),
+            "known for what it is, so no break is taken from it"
         );
         let (next, next_permits) = connections.held(Kind::Calls, 1, || machine(true));
         assert_eq!(

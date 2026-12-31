@@ -1834,7 +1834,10 @@ impl vmm_server::Vmm for Orders {
         // A call past the connection's most waits for one to end, here,
         // with the holding let go: it holds only its own task.
         let called = crate::call::call_held(channel, permits, said, parent).await;
+        // A call that waited for a connection let go before it was made is
+        // no break of the connection the next call opens (call::let_go).
         if let Err(status) = &called
+            && !crate::call::let_go(status)
             && broken(status)
         {
             let status = status.clone();
