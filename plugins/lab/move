@@ -10,6 +10,10 @@ The machines have to run on through all of it. A program in each writes down
 the time every second, and someone asks the cluster for its machines twice a
 second all the while.
 
+Before that, with nothing of this release there, a worker of virtax's own is
+emptied as an installer empties it, and it is noted whether machines run on
+through that: what is lost there is not lost by this release.
+
 usage: LAB=... OURS=... plugins/lab/move
   LAB    a lab of virtax's own release (plugins/lab/release own), brought up
          with RAISE_AFTER=3600
@@ -80,7 +84,44 @@ def start_of(machine):
     return start
 
 
-def ran_on(way):
+def alone():
+    """Empties a worker of virtax's own release, as its installer does before
+    it changes one, and notes what became of the machines. They had the time
+    to run that they have before an installer comes to the first worker."""
+    ran = {machine: start_of(machine) for machine in (booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES))}
+    time.sleep(20)
+    vx("node", "drain", "worker-0")
+    until("worker-0 is empty", lambda: "worker-0" not in {machine.get("on") for machine in machines()}, but=machines)
+    # What was seen to break did so in the second after the others came.
+    time.sleep(5)
+    phases = {machine["id"]: machine["phase"] for machine in machines()}
+    lost = {machine: phases.get(machine) for machine in ran if phases.get(machine) != "running"}
+    lost |= {machine: "started anew" for machine in ran.keys() - lost.keys() if start_of(machine) != ran[machine]}
+    vx("node", "undrain", "worker-0")
+    clear()
+    found = (
+        f"of {MACHINES} machines on virtax's own {OFFICIAL}, with nothing of this release there, "
+        f"{len(lost) or 'none'} did not run on when a worker was emptied"
+    )
+    say(found + "".join(f"\n  {machine}: {how}" for machine, how in lost.items()), "")
+    (LAB / "alone.json").write_text(json.dumps({"test": "alone", "holds": not lost, "found": found, "page": str(lost)}) + "\n")
+
+
+def before_ours(machine, since):
+    """Whether a machine was started anew by a worker that this release had not
+    come to yet: no program of the worker was started there since `since`,
+    when the way began."""
+    for node, began in since.items():
+        wrote = ssh(node, f"sudo journalctl -a -u virtax-worker --no-pager -o cat --since @{began}").decode(errors="replace")
+        for line in wrote.splitlines():
+            if line.startswith("Started virtax-worker.service"):
+                break
+            if "the machine restarted itself" in line and machine in line:
+                return True
+    return False
+
+
+def ran_on(way, since=None):
     """Ends the test when a machine was started anew on this way, with all that
     the cluster and the workers say of it. Its longest pause does not tell:
     what its program wrote down is in its memory, and goes with a start."""
@@ -96,6 +137,8 @@ def ran_on(way):
             page += [f"{node} of it:", *(re.sub(r"\x1b\[[0-9;]*m", "", line)[:300] for line in wrote.decode(errors="replace").splitlines())]
     say(*(f"  {line}" for line in page))
     found = f"{len(anew)} of the {MACHINES} machines were started anew on the way {way}: {', '.join(anew)}"
+    if since and all(before_ours(machine, since) for machine in anew):
+        found += f". It was while their worker still ran virtax's own {OFFICIAL}, before this release came to it"
     ends("move", False, found, "```\n" + "\n".join(page)[-12000:] + "\n```")
 
 
@@ -128,6 +171,7 @@ def goes_to(release, *there):
     """Puts a release on the cluster, and notes what that was like."""
     say(f"virtax-install up, with {release} in the cluster file:")
     before, asks, began = where(), Asks(), time.monotonic()
+    since = {node: int(ssh(node, "date +%s")) for node in NODES if node not in CONTROLS}
     asks.start()
     code, said = installs(INSTALLER, named(release, *there))
     took, unanswered = time.monotonic() - began, asks.ends()
@@ -140,7 +184,8 @@ def goes_to(release, *there):
     if set(has.values()) != {release}:
         ends("move", False, f"not every node was given {release}", str(has))
     moved = sum(before[machine] != on for machine, on in where().items())
-    ran_on(f"to {release}, the {len(rows) + 1}. of three")
+    # Later ones have been with a worker of this release.
+    ran_on(f"to {release}, the {len(rows) + 1}. of three", None if rows else since)
     paused = max(map(longest_pause, made))
     say(
         f"  {took:.0f} s, one node after the other. {moved} of the {len(before)} machines are on the other worker now, and all run.",
@@ -159,6 +204,7 @@ atexit.register(subprocess.Popen(serves, stdout=subprocess.DEVNULL, stderr=subpr
 ours = f"http://{host}:8001"
 
 rows, agreed = [], rules()
+alone()
 say(f"The cluster has virtax's own {OFFICIAL}, and rules {agreed}. {MACHINES} machines of team payments start.")
 made = [booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES)]
 starts = {machine: start_of(machine) for machine in made}

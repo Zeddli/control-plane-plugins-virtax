@@ -347,12 +347,14 @@ jobs:
           set -euo pipefail
           moves() { script -qefc plugins/lab/move -O said/move -T said/move.timing; }
           ! moves || exit 0
-          # The kernel of this runner can give up on a processor of a machine,
-          # two virtual machines deep, and virtax then stops that machine and
-          # says so. That says nothing about the way over, so it is gone once
-          # more, on servers that are new. What comes of that counts.
-          grep -qF 'KVM internal error' said/move || exit 1
-          echo "::warning title=once more::The kernel of GitHub's computer gave up on a processor of a machine (KVM internal error), so this cluster starts anew and goes over again"
+          # Two virtual machines deep, the kernel of this runner can give up on
+          # a processor of a machine, which virtax then stops, and a machine can
+          # start anew by itself while its worker still runs virtax's own
+          # release. Neither says anything about the way over, so it is gone
+          # once more, on servers that are new. What comes of that counts.
+          why=$(grep -aoF -m 1 -e 'KVM internal error' -e 'before this release came to it' said/move | head -n 1)
+          [ -n "$why" ] || exit 1
+          echo "::warning title=once more::A machine did not run on ($why), so this cluster starts anew and goes over again"
           plugins/lab/logs said/before >/dev/null || true
           mv said/move said/move.timing said/before/
           plugins/lab/down "$LAB"
@@ -424,6 +426,9 @@ jobs:
               [ "$(held "$try/$test.json")" = 1 ] || echo "::warning title=did not hold::$test, in ${try#tried/tried-}: its job says what happened"
             done
           done
+          clusters=$(find tried -name alone.json | wc -l)
+          lost=$(find tried -name alone.json -exec grep -l '"holds": false' {} + | wc -l)
+          echo "::notice title=virtax alone::on $lost of $clusters clusters of virtax's own release, before anything of this one was there, a machine did not run on when a worker was emptied"
           # Now and then a machine hangs while it boots, or the processor of the
           # host gives up on one, two virtual machines deep. So not all have to
           # have done it, but most.
