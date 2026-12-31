@@ -91,6 +91,9 @@ struct Held {
     why_ended: Option<String>,
     /// Whether that end was a fault.
     faulted: bool,
+    /// Whether its pause holds it still for a moment ([`proto::PauseRequest`]):
+    /// a call asked meanwhile waits for the resume rather than being refused.
+    still: bool,
     /// How its disks end, while the machine ends itself: a stop given then
     /// says the machine gone, so that nothing waits on a storage server.
     leaving: Option<Arc<crate::vm::virtio::vhost_user::Leaving>>,
@@ -108,6 +111,9 @@ struct Shared {
     /// Told whenever a machine that ended itself is stopped, for what waits
     /// for that without holding `holding`.
     ended: std::sync::Condvar,
+    /// Told whenever a machine's hold for a moment begins or ends, for the
+    /// calls that wait on it ([`Orders::callable`]).
+    still: tokio::sync::Notify,
     changes: watch::Sender<proto::HoldingAnswer>,
     out: crate::vm::serial::Output,
     runs: std::sync::atomic::AtomicU64,
@@ -702,6 +708,65 @@ impl Held {
 }
 
 impl Orders {
+    /// The run and the connection a call of kind `own` is made on. A machine
+    /// held still for a moment is running to whoever calls it: a call asked
+    /// meanwhile waits for its resume and is made then (control/inside), as
+    /// one open before the hold waits through it; one paused otherwise, or in
+    /// no phase that runs, is refused.
+    async fn callable(
+        &self,
+        own: crate::call::Kind,
+    ) -> Result<
+        (
+            u64,
+            (
+                tonic::transport::Channel,
+                std::sync::Arc<tokio::sync::Semaphore>,
+            ),
+        ),
+        Status,
+    > {
+        loop {
+            let mut changes = self.shared.changes.subscribe();
+            changes.borrow_and_update();
+            let still = self.shared.still.notified();
+            tokio::pin!(still);
+            still.as_mut().enable();
+            let found = self
+                .blocking(move |shared| {
+                    let mut holding = lock(&shared.holding);
+                    let Holding::Busy(held) = &mut *holding else {
+                        return Err(unoccupied());
+                    };
+                    if held.ending {
+                        return Err(ending());
+                    }
+                    if held.phase == Phase::Paused && held.still {
+                        return Ok(None);
+                    }
+                    let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
+                        return Err(wrong_phase(held.phase));
+                    };
+                    let run = held.run;
+                    let (connector, paused) = (vm.connector(), vm.paused());
+                    let channel = held
+                        .connections
+                        .held(own, run, || crate::call::channel(connector, paused));
+                    Ok(Some((run, channel)))
+                })
+                .await?;
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() {
+                    return Err(unoccupied());
+                },
+                () = &mut still => {}
+            }
+        }
+    }
+
     pub fn new(storage: Storage, assets: PathBuf, stopping: CancellationToken) -> Self {
         Self::with_telemetry(storage, assets, stopping, None)
     }
@@ -729,6 +794,7 @@ impl Orders {
                 holding: Mutex::new(holding),
                 ended: std::sync::Condvar::new(),
                 changes,
+                still: tokio::sync::Notify::new(),
                 out,
                 runs: std::sync::atomic::AtomicU64::new(0),
                 telemetry,
@@ -1358,6 +1424,7 @@ impl vmm_server::Vmm for Orders {
                 ending: false,
                 why_ended: None,
                 faulted: false,
+                still: false,
                 leaving: None,
             };
             if let Some(sink) = &shared.telemetry {
@@ -1396,6 +1463,7 @@ impl vmm_server::Vmm for Orders {
                 held.fittings.state = state;
                 return Err(not_started(&error));
             }
+            held.still = false;
             held.phase = if paused {
                 Phase::Paused
             } else {
@@ -1498,6 +1566,7 @@ impl vmm_server::Vmm for Orders {
                 shared.publish(&holding);
                 return Err(status);
             }
+            held.still = false;
             held.phase = if paused {
                 Phase::Paused
             } else {
@@ -1596,15 +1665,25 @@ impl vmm_server::Vmm for Orders {
 
     async fn pause(
         &self,
-        _request: Request<proto::PauseRequest>,
+        request: Request<proto::PauseRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        self.blocking(|shared| {
+        let still = request.into_inner().still;
+        self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
             };
             if held.ending {
                 return Err(ending());
+            }
+            // A hold that leaves its machine paused lets go of its moment: what
+            // waited on it is answered as a paused machine answers.
+            if held.phase == Phase::Paused && !still {
+                held.still = false;
+                let reply = busy(held);
+                shared.publish(&holding);
+                shared.still.notify_waiters();
+                return Ok(Response::new(reply));
             }
             let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
@@ -1618,8 +1697,10 @@ impl vmm_server::Vmm for Orders {
                 return Err(ending());
             }
             held.phase = Phase::Paused;
+            held.still = still;
             let reply = busy(held);
             shared.publish(&holding);
+            shared.still.notify_waiters();
             Ok(Response::new(reply))
         })
         .await
@@ -1645,8 +1726,10 @@ impl vmm_server::Vmm for Orders {
                 return Err(blocks_lost(&lost));
             }
             held.phase = Phase::Running;
+            held.still = false;
             let reply = busy(held);
             shared.publish(&holding);
+            shared.still.notify_waiters();
             Ok(Response::new(reply))
         })
         .await
@@ -1801,26 +1884,7 @@ impl vmm_server::Vmm for Orders {
             Status::invalid_argument("a call names its method in its first message")
         })?;
         let own = crate::call::kind(&first.method);
-        let (run, channel) = self
-            .blocking(move |shared| {
-                let mut holding = lock(&shared.holding);
-                let Holding::Busy(held) = &mut *holding else {
-                    return Err(unoccupied());
-                };
-                if held.ending {
-                    return Err(ending());
-                }
-                let (Phase::Running, Some(vm)) = (held.phase, &held.vm) else {
-                    return Err(wrong_phase(held.phase));
-                };
-                let run = held.run;
-                let (connector, paused) = (vm.connector(), vm.paused());
-                let channel = held
-                    .connections
-                    .held(own, run, || crate::call::channel(connector, paused));
-                Ok((run, channel))
-            })
-            .await?;
+        let (run, channel) = self.callable(own).await?;
         let (channel, permits) = channel;
         let said = tokio_stream::once(Ok(first)).chain(said);
         // A call past the connection's most waits for one to end, here,
