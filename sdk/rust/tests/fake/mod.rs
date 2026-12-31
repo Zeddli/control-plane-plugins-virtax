@@ -1073,6 +1073,7 @@ impl i::inside_server::Inside for Fake {
         while let Some(message) = incoming.message().await? {
             self.state.asked("Inside.Call", &message)?;
         }
+        self.state.held_back("Inside.Call").await;
         Ok(Response::new(self.streamed("Inside.Call")))
     }
 

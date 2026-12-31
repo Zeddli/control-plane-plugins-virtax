@@ -112,6 +112,35 @@ async fn an_upload_does_not_count_the_time_its_caller_takes_to_hand_on_a_piece()
         .expect("the caller's own time before and between its pieces is not counted");
 }
 
+#[tokio::test]
+async fn a_guest_services_own_operation_has_no_bound_so_one_that_answers_after_it_is_answered() {
+    let (fake, client) = start().await;
+    fake.late("Inside.Call", BOUND * 3);
+    fake.stream(
+        "Inside.Call",
+        &[virtax_client::api::inside::Chunk {
+            bytes: b"done".to_vec(),
+            ..Default::default()
+        }],
+    );
+    let answered: Vec<Vec<u8>> = ended(async {
+        client
+            .machine("mch_1")
+            .call(
+                "backup",
+                "/backup.Backup/Run",
+                tokio_stream::iter([vec![1u8]]),
+            )
+            .await
+            .expect("the call is answered, however long its service takes")
+            .collect::<Result<_, _>>()
+            .await
+    })
+    .await
+    .expect("its answer whole");
+    assert_eq!(answered, [b"done".to_vec()]);
+}
+
 fn pieces(silent_after: bool) -> Vec<api::Read> {
     let bytes = |text: &[u8]| api::Read {
         read: Some(api::read::Read::Bytes(text.to_vec())),

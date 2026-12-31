@@ -2,8 +2,9 @@
 //! stream lost while its connection lives (pings answered, the socket open) is otherwise waited on for ever. An upload
 //! has the 60 s from the last piece it sent, not counting the time its caller takes to hand on the next; a stream of
 //! answers due at once each of its answers from when it is asked for; and a call both ways its headers from its first
-//! message. A call that waits by design, a wait, a follow, an exec or a tunnel, has no such bound of its own. The bound
-//! is the client's own and is never sent to the node; after a call given up so, the next goes to another node.
+//! message. A call that waits by design, a wait, a follow, an exec or a tunnel, has no such bound of its own, and a guest
+//! service's own operation none at all. The bound is the client's own and is never sent to the node; after a call
+//! given up so, the next goes to another node.
 
 use std::fmt::Write as _;
 use std::pin::Pin;
@@ -56,6 +57,10 @@ pub const WAITS: [&str; 5] = [
     "/virtax.control.point.Point/Ready",
 ];
 
+/// A call of a guest service's own operation, which answers when the service is done, its headers with its answer: it
+/// has no bound at all, not even to begin.
+pub const GUEST_CALL: &str = "/virtax.control.inside.Inside/Call";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
     /// It waits by design.
@@ -82,6 +87,7 @@ impl Bound {
             (true, false) => Self::FromLastSent,
             (false, true) if request.extensions().get::<DueAtOnce>().is_some() => Self::Each,
             (false, true) => Self::None,
+            (true, true) if path == GUEST_CALL => Self::None,
             (true, true) => Self::Headers,
         }
     }
@@ -357,6 +363,11 @@ mod tests {
             .map(|(path, ..)| path)
             .collect();
         assert_eq!(readies, WAITS.map(str::to_owned));
+    }
+
+    #[test]
+    fn a_guest_call_is_a_call_both_ways_and_waits_by_design() {
+        assert_eq!(crate::shape::streaming(GUEST_CALL), Some((true, true)));
     }
 
     #[test]
