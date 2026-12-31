@@ -23,8 +23,11 @@ struct Kept {
     next: u64,
 }
 
-/// How many lines a follower takes from the log at once.
+/// How many lines a follower takes from the log at once, and how many bytes
+/// of their text at most (one line always, whatever its length): what a slow
+/// follower holds of the machine's memory while its caller takes them.
 const TAKEN_AT_ONCE: usize = 256;
+const TAKEN_BYTES_AT_ONCE: usize = 256 << 10;
 
 /// What a follower of the log is handed next.
 pub enum Followed {
@@ -63,11 +66,17 @@ impl Following {
                 }
                 if self.next < kept.next {
                     let from = usize::try_from(self.next - first).unwrap_or(usize::MAX);
+                    let mut bytes = 0;
                     let lines: Vec<Line> = kept
                         .lines
                         .iter()
                         .skip(from)
                         .take(TAKEN_AT_ONCE)
+                        .take_while(|line| {
+                            let first = bytes == 0;
+                            bytes += line.line.len().max(1);
+                            first || bytes <= TAKEN_BYTES_AT_ONCE
+                        })
                         .cloned()
                         .collect();
                     self.next += lines.len() as u64;
@@ -250,6 +259,33 @@ mod tests {
             panic!("no lines after the left out");
         };
         assert_eq!(lines[0].line, "7");
+    }
+
+    /// A follower's batch holds no more than its bytes of long lines, and
+    /// one line however long: N slow followers hold N batches at most.
+    #[tokio::test]
+    async fn a_follower_takes_no_more_than_its_bytes_at_once() {
+        let log = Log::new(Vec::new());
+        let (_, mut following) = log.read(None);
+        let long = vec![b'x'; 16 * 1024];
+        for _ in 0..100 {
+            log.write(Stream::Output, &long);
+        }
+        let mut came = 0;
+        while came < 100 {
+            let Followed::Lines(lines) = following.next().await else {
+                panic!("no lines after {came}");
+            };
+            let bytes: usize = lines.iter().map(|line| line.line.len()).sum();
+            assert!(!lines.is_empty());
+            assert!(
+                bytes <= TAKEN_BYTES_AT_ONCE,
+                "a batch of {bytes} bytes, {} lines",
+                lines.len()
+            );
+            came += lines.len();
+        }
+        assert_eq!(came, 100);
     }
 
     /// A follow ends once the log is gone, as the machine's end drops it.

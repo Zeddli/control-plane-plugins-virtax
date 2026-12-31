@@ -373,11 +373,14 @@ impl Logs {
             tokio::select! {
                 line = lines.message() => match line {
                     ended @ (Ok(None) | Err(_)) if self.follow => {
-                        // A followed log goes on from now: what was written while it was away is not repeated, and
-                        // the caller is told so, never handed a log with a gap it does not know of.
+                        // The caller is told of every gap, never handed a log with one it does not know of. A follow
+                        // too slow for the machine goes on from the first line the machine still keeps: every line
+                        // it still keeps is one this follow has not shown. Any other goes on from now: what was
+                        // written while it was away is not repeated.
+                        let behind = matches!(&ended, Err(status) if status.code() == tonic::Code::DataLoss);
                         cx.out.status(out::Status::Warning, &match ended {
-                            Err(status) if status.code() == tonic::Code::DataLoss => format!(
-                                "the log was followed too slowly: {}; it goes on from what is written now",
+                            Err(status) if behind => format!(
+                                "the log was followed too slowly: {}; it goes on from the first line the machine still keeps",
                                 status.message()
                             ),
                             Err(status) => format!(
@@ -387,7 +390,10 @@ impl Logs {
                             Ok(_) => "the log's follow was ended; what is written until it goes on again is not shown"
                                 .to_owned(),
                         });
-                        request.tail = Some(0);
+                        request.tail = match behind {
+                            true => None,
+                            false => Some(0),
+                        };
                         let again = async {
                             tokio::time::sleep(crate::cluster::FOLLOW_AGAIN_AFTER).await;
                             logs(cx, &request).await

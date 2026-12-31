@@ -19,6 +19,7 @@ static LEADERSHIPS: AtomicUsize = AtomicUsize::new(0);
 static LOGS: Mutex<Vec<Option<u32>>> = Mutex::new(Vec::new());
 static READIES: AtomicUsize = AtomicUsize::new(0);
 static SLOW: AtomicUsize = AtomicUsize::new(0);
+static SLOW_TAILS: Mutex<Vec<Option<u32>>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]
 struct Fake {
@@ -60,6 +61,10 @@ impl i::inside_server::Inside for Fake {
             ..Default::default()
         };
         if request.machine == "m-slow" {
+            SLOW_TAILS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(request.tail);
             // A follower too slow for the log: init tells it how many lines it missed.
             let told: Vec<Result<i::Line, Status>> = match SLOW.fetch_add(1, Ordering::SeqCst) {
                 0 => vec![
@@ -214,6 +219,19 @@ async fn a_followed_log_too_slow_for_the_machine_says_how_many_lines_it_missed()
     assert!(
         said.contains("the log was followed too slowly: 7 lines were written and no longer kept"),
         "the lines missed are not said: {said:?}"
+    );
+    assert!(
+        said.contains("it goes on from the first line the machine still keeps"),
+        "where it goes on is not said: {said:?}"
+    );
+    let asked = SLOW_TAILS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        asked[..2],
+        [None, None],
+        "followed again from the first line still kept, not from now"
     );
 }
 
