@@ -959,12 +959,12 @@ fn a_single_node_s_console_or_api_where_the_ingress_node_takes_what_arrives_is_r
         (
             "console_listen = \"192.0.2.10:443\"\n",
             false,
-            "the console would listen at 192.0.2.10:443, on port 443 of the host's address, which the ingress node takes for itself (443/tcp, hosts)",
+            "the console would listen at 192.0.2.10:443, on port 443 of the host's address, which a single node's ingress node always takes (443/tcp)",
         ),
         (
             "console_listen = \"0.0.0.0:80\"\n",
             false,
-            "the console would listen at 0.0.0.0:80, on port 80 of the host's address, which the ingress node takes for itself (80/tcp, hosts)",
+            "the console would listen at 0.0.0.0:80, on port 80 of the host's address, which a single node's ingress node always takes (80/tcp)",
         ),
         (
             "console_listen = \"192.0.2.10:53\"\n",
@@ -974,7 +974,7 @@ fn a_single_node_s_console_or_api_where_the_ingress_node_takes_what_arrives_is_r
         (
             "api_listen = \"192.0.2.10:443\"\n",
             false,
-            "the API would listen at 192.0.2.10:443, on port 443 of the host's address, which the ingress node takes for itself (443/tcp, hosts)",
+            "the API would listen at 192.0.2.10:443, on port 443 of the host's address, which a single node's ingress node always takes (443/tcp)",
         ),
     ] {
         let mut spec = listening_at(lines, dns);
