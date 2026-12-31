@@ -44,11 +44,34 @@ pub(super) fn given(machine: &proto::Placed) -> impl Iterator<Item = (String, u6
         .map(move |worker| (worker, memory))
 }
 
-/// The point a machine carries on from, with each worker it is given memory
-/// on.
-pub(super) fn carried_on(machine: &proto::Placed) -> impl Iterator<Item = (String, String)> {
+/// The workers `machine` holds memory on from the sixteenth rules: the one
+/// it is on while it runs or is paused there, or is wanted to, which is from
+/// the change that places it there until its worker says it has stopped or
+/// is hibernated; and the one it is moving to.
+pub(super) fn held(machine: &proto::Placed) -> impl Iterator<Item = (String, u64)> {
+    let memory = machine.shape.as_ref().map_or(0, |shape| shape.memory);
+    let there = |phase: Phase| matches!(phase, Phase::Running | Phase::Paused);
+    let on = machine
+        .on
+        .clone()
+        .filter(|_| there(machine.wanted()) || there(machine.phase()));
+    let moving = machine
+        .moving
+        .clone()
+        .filter(|moving| on.as_ref() != Some(moving));
+    on.into_iter()
+        .chain(moving)
+        .map(move |worker| (worker, memory))
+}
+
+/// The point `machine` carries on from, with each of the workers it counts
+/// on, which [`given`] or [`held`] says.
+fn carries_on(
+    machine: &proto::Placed,
+    counted: impl Iterator<Item = (String, u64)>,
+) -> impl Iterator<Item = (String, String)> {
     let point = machine.from.as_ref();
-    given(machine).filter_map(move |(worker, _)| Some((point?.clone(), worker)))
+    counted.filter_map(move |(worker, _)| Some((point?.clone(), worker)))
 }
 
 crate::ordered!(Machines => "machines_taken"; feeds itself);
@@ -63,9 +86,19 @@ impl Feeds for Machines {
             before.into_iter().flat_map(given),
             after.into_iter().flat_map(given),
         );
-        derived.carried_on.moved(
-            before.into_iter().flat_map(carried_on),
-            after.into_iter().flat_map(carried_on),
+        derived.held.moved(
+            before.into_iter().flat_map(held),
+            after.into_iter().flat_map(held),
+        );
+        let given_from = |machine| carries_on(machine, given(machine));
+        derived.given_from.moved(
+            before.into_iter().flat_map(given_from),
+            after.into_iter().flat_map(given_from),
+        );
+        let held_from = |machine| carries_on(machine, held(machine));
+        derived.held_from.moved(
+            before.into_iter().flat_map(held_from),
+            after.into_iter().flat_map(held_from),
         );
         derived.labelled.moved(before, after);
     }

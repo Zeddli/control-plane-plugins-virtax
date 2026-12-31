@@ -447,12 +447,12 @@ fn do_the_same(
     }
 }
 
-/// The rules with plugins are virtax's fifteenth and nothing else, and the
+/// The rules with plugins are virtax's sixteenth and nothing else, and the
 /// first that had any its thirteenth, until a plugin is installed: the same
 /// log, of nodes that can follow either, does the same at both.
 #[test]
 fn with_no_plugin_installed_a_log_does_what_it_does_at_virtax_s_own_rules() {
-    assert_eq!((rules::PLUGINS, RULES), (1013, 1015));
+    assert_eq!((rules::PLUGINS, RULES), (1013, 1016));
     let each: Vec<(u32, u64)> = [rules::PLUGINS, RULES]
         .into_iter()
         .flat_map(|rules| SEEDS.map(|seed| (rules, seed)))

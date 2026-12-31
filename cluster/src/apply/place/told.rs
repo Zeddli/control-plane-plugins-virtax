@@ -10,7 +10,7 @@ use lockstep_types::place as layout;
 use lockstep_types::place::Why;
 use prost::Message;
 
-use super::{Need, Under, given_to, puts_away, under_machine, under_point};
+use super::{Need, Under, given_to, machines_on, one_from, puts_away, under_machine, under_point};
 use crate::apply::plugin::seen_machine;
 use crate::apply::{member_name, proto, segment_of};
 use crate::state::places::LayerKey as PlaceKey;
@@ -68,7 +68,7 @@ pub(super) fn question(
                 shared_to_load,
                 in_use: member.memory_in_use.unwrap_or(0),
                 cpus: member.cpus.unwrap_or(0),
-                machines: u32::try_from(state.derived().machines_given(name)).unwrap_or(u32::MAX),
+                machines: machines_on(state, name),
                 flags: [
                     (pinned, layout::PINNED),
                     (puts_away(member), layout::PUTS_AWAY),
@@ -162,7 +162,7 @@ impl<'a> Shared<'a> {
         }
         let carried_on = self
             .from
-            .is_some_and(|point| state.derived().carries_on(point, worker));
+            .is_some_and(|point| one_from(state, point, worker));
         let of_the_point = match carried_on {
             true => self.of_the_point.places,
             false => self.of_the_point.here(worker),

@@ -87,11 +87,12 @@ fn only_a_release_that_raises_a_cluster_into_rules_14_is_checked() {
     );
     assert!(!raises_into(applies(14), None), "no running cluster asked");
     assert!(!raises_into(None, Some(13)), "a release that says no rules");
-    // 1013 is virtax's thirteenth rules with plugins, and 1015 its fifteenth.
-    assert!(raises_into(applies(1015), Some(13)));
-    assert!(raises_into(applies(1015), Some(1013)));
+    // 1013 is virtax's thirteenth rules with plugins, and 1016 its sixteenth.
+    assert!(raises_into(applies(1016), Some(13)));
+    assert!(raises_into(applies(1016), Some(1013)));
     assert!(!raises_into(applies(1013), Some(13)));
-    assert!(!raises_into(applies(1015), Some(15)));
+    assert!(!raises_into(applies(1016), Some(1015)));
+    assert!(!raises_into(applies(1016), Some(16)));
 }
 
 #[test]

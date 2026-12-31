@@ -261,29 +261,39 @@ fn a_raise_waits_for_the_same_nodes_in_the_same_order_however_the_control_builds
 /// its next release.
 const OURS: Applies = crate::APPLIES;
 const FIRST_OURS: Applies = Applies { from: 5, to: 1013 };
-const STOCK: Applies = Applies { from: 5, to: 15 };
-const NEXT_STOCK: Applies = Applies { from: 5, to: 16 };
+const STOCK: Applies = Applies { from: 5, to: 16 };
+const NEXT_STOCK: Applies = Applies { from: 5, to: 17 };
+/// Ours made of virtax 0.1.28, one release before.
+const LAST_OURS: Applies = Applies { from: 5, to: 1015 };
 
 #[test]
 fn a_build_with_plugins_applies_virtax_s_rules_and_the_newest_of_them_with_plugins() {
-    for rules in [5, 12, 13, 15, 1013, 1015] {
+    for rules in [5, 12, 13, 16, 1013, 1015, 1016] {
         assert!(can(Some(OURS), rules), "{rules}");
     }
-    for rules in [4, 16, 1004, 1016, 2015] {
+    for rules in [4, 17, 1004, 1017, 2016] {
         assert!(!can(Some(OURS), rules), "{rules}");
     }
-    assert_eq!(in_words(OURS), "5 to 15, and 1013 to 1015");
+    assert_eq!(in_words(OURS), "5 to 16, and 1013 to 1016");
     assert_eq!(in_words(FIRST_OURS), "5 to 13, and 1013");
 }
 
 /// 1013 is a larger number than 15, and older rules of virtax's.
 #[test]
 fn rules_are_newer_only_when_nothing_in_them_is_older() {
-    for (one, other) in [(6, 5), (1013, 13), (1015, 13), (1015, 15), (1015, 1013)] {
+    for (one, other) in [
+        (6, 5),
+        (1013, 13),
+        (1015, 13),
+        (1015, 15),
+        (1015, 1013),
+        (1016, 16),
+        (1016, 1015),
+    ] {
         assert!(newer(one, other), "{one} is newer than {other}");
         assert!(!newer(other, one), "{other} is older than {one}");
     }
-    for (one, other) in [(15, 1013), (14, 1013), (1015, 1015)] {
+    for (one, other) in [(15, 1013), (14, 1013), (16, 1015), (1016, 1016)] {
         assert!(!newer(one, other) && !newer(other, one), "{one}, {other}");
     }
 }
@@ -291,12 +301,12 @@ fn rules_are_newer_only_when_nothing_in_them_is_older() {
 #[test]
 fn a_build_of_virtax_without_plugins_never_applies_rules_that_have_them() {
     for stock in [STOCK, NEXT_STOCK] {
-        for rules in [1005, 1013, 1015] {
+        for rules in [1005, 1013, 1015, 1016] {
             assert!(!can(Some(stock), rules), "{rules}");
         }
-        assert!(can(Some(stock), 15));
+        assert!(can(Some(stock), 16));
     }
-    assert_eq!(in_words(STOCK), "5 to 15");
+    assert_eq!(in_words(STOCK), "5 to 16");
 }
 
 #[test]
@@ -307,7 +317,7 @@ fn virtax_s_own_rules_are_the_same_with_plugins_as_without() {
             ..Default::default()
         })
     };
-    let (without, with) = (at(15), at(1015));
+    let (without, with) = (at(16), at(1016));
     for asks in [
         fifth as fn(&State) -> bool,
         sixth,
@@ -321,6 +331,7 @@ fn virtax_s_own_rules_are_the_same_with_plugins_as_without() {
         doubt_held,
         fourteenth,
         fifteenth,
+        sixteenth,
     ] {
         assert!(asks(&without) && asks(&with));
     }
@@ -329,6 +340,9 @@ fn virtax_s_own_rules_are_the_same_with_plugins_as_without() {
     let first = at(1013);
     assert!(plugins(&first) && thirteenth(&first));
     assert!(!fourteenth(&first) && !fifteenth(&first));
+    // And those of our release before this one its fifteenth.
+    let last = at(1015);
+    assert!(plugins(&last) && fifteenth(&last) && !sixteenth(&last));
 }
 
 /// A cluster agreed on `rules`, its control node of this build.
@@ -352,15 +366,15 @@ fn agreed_on(rules: u32, members: &[Applies]) -> State {
 fn plugins_are_raised_to_once_every_node_has_them_and_never_beside_one_that_does_not() {
     let controls = [String::from("ctl-0")];
     assert_eq!(
-        raisable(&agreed_on(15, &[OURS, OURS]), &controls),
-        Some(1015)
+        raisable(&agreed_on(16, &[OURS, OURS]), &controls),
+        Some(1016)
     );
     for stock in [STOCK, NEXT_STOCK] {
-        let state = agreed_on(15, &[OURS, stock]);
+        let state = agreed_on(16, &[OURS, stock]);
         assert_eq!(raisable(&state, &controls), None);
-        assert!(!all_can(&state, 1015), "the apply judges it alike");
+        assert!(!all_can(&state, 1016), "the apply judges it alike");
         let held = raise(&state, &controls).expect("the raise is held back");
-        assert_eq!(held.to, 1015);
+        assert_eq!(held.to, 1016);
         assert_eq!(
             held.waits_for,
             vec![Waiting {
@@ -377,25 +391,27 @@ fn beside_a_newer_virtax_the_rules_are_raised_to_what_both_apply() {
     let state = agreed_on(12, &[OURS, NEXT_STOCK]);
     assert_eq!(
         raisable(&state, &controls),
-        Some(15),
-        "neither 16, which this build cannot apply, nor 1015, which the other cannot"
+        Some(16),
+        "neither 17, which this build cannot apply, nor 1016, which the other cannot"
     );
-    assert!(all_can(&state, 15));
+    assert!(all_can(&state, 16));
 }
 
 #[test]
 fn a_cluster_with_plugins_follows_virtax_to_newer_rules_once_every_node_can() {
     let controls = [String::from("ctl-0")];
-    assert_eq!(
-        raisable(&agreed_on(1013, &[OURS, OURS]), &controls),
-        Some(1015)
-    );
-    let state = agreed_on(1013, &[OURS, FIRST_OURS]);
-    assert_eq!(raisable(&state, &controls), None);
-    assert!(!all_can(&state, 1015));
-    let held = raise(&state, &controls).expect("the raise is held back");
-    assert_eq!((held.to, held.waits_for.len()), (1015, 1));
-    assert_eq!(held.waits_for[0].applies, Some(FIRST_OURS));
+    for (before, older) in [(1013, FIRST_OURS), (1015, LAST_OURS)] {
+        assert_eq!(
+            raisable(&agreed_on(before, &[OURS, OURS]), &controls),
+            Some(1016)
+        );
+        let state = agreed_on(before, &[OURS, older]);
+        assert_eq!(raisable(&state, &controls), None);
+        assert!(!all_can(&state, 1016));
+        let held = raise(&state, &controls).expect("the raise is held back");
+        assert_eq!((held.to, held.waits_for.len()), (1016, 1));
+        assert_eq!(held.waits_for[0].applies, Some(older));
+    }
 }
 
 /// No node of the first build with plugins joins a cluster on virtax's

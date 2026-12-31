@@ -1,11 +1,11 @@
 pub const BUILD: &str = env!("VIRTAX_CLUSTER_BUILD");
 
 /// The rules this build can apply changes by, oldest to newest: virtax's own
-/// from the fifth to the fifteenth, and the fifteenth with plugins
+/// from the fifth to the sixteenth, and the sixteenth with plugins
 /// ([`rules::PLUGIN_LINE`]).
 pub const APPLIES: proto::Applies = proto::Applies {
     from: 5,
-    to: rules::PLUGIN_LINE + rules::FIFTEENTH,
+    to: rules::PLUGIN_LINE + rules::SIXTEENTH,
 };
 
 /// The rules `state` names; a state from before there were numbered rules

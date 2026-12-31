@@ -527,10 +527,16 @@ pub struct Derived {
     /// wanted running or paused, and by those moving to it. Fed by the
     /// machines table; what placement asks of a worker's room.
     pub(super) given: Summed<String>,
+    /// The memory each worker holds for its machines from the sixteenth
+    /// rules, by name: by the machines on it that run or are paused there,
+    /// or are wanted to, and by those moving to it.
+    pub(super) held: Summed<String>,
     /// The machines `given` counts on each worker, by the point they carry
     /// on from and the worker. Fed by the machines table; what a plugin that
     /// chooses a worker is told of the memory a machine shares.
-    pub(super) carried_on: Counted<(String, String)>,
+    pub(super) given_from: Counted<(String, String)>,
+    /// The same of the machines `held` counts, from the sixteenth rules.
+    pub(super) held_from: Counted<(String, String)>,
     /// What the machines wanted running or paused come to by each of their
     /// labels. Fed by the machines table.
     pub(super) labelled: Labelled,
@@ -599,7 +605,9 @@ impl Derived {
             layers: Counted::gathering(),
             unpointed: Unpointed::gathering(),
             given: Summed::gathering(),
-            carried_on: Counted::gathering(),
+            held: Summed::gathering(),
+            given_from: Counted::gathering(),
+            held_from: Counted::gathering(),
             labelled: Labelled::gathering(),
             #[cfg(test)]
             directories: Counted::gathering(),
@@ -613,7 +621,8 @@ impl Derived {
     /// of it before [`Derived::gathered`] makes it.
     pub(super) fn gather(mut self) -> Self {
         self.layers.gather();
-        self.carried_on.gather();
+        self.given_from.gather();
+        self.held_from.gather();
         #[cfg(test)]
         self.directories.gather();
         self.pool_volumes.gather();
@@ -628,7 +637,9 @@ impl Derived {
             layers: self.layers.gathered(),
             unpointed: self.unpointed.gathered(),
             given: self.given.gathered(),
-            carried_on: self.carried_on.gathered(),
+            held: self.held.gathered(),
+            given_from: self.given_from.gathered(),
+            held_from: self.held_from.gathered(),
             labelled: self.labelled.gathered(),
             #[cfg(test)]
             directories: self.directories.gathered(),
@@ -679,16 +690,34 @@ impl Derived {
         self.given.sum(&worker.to_owned())
     }
 
+    /// The memory `worker` holds for its machines from the sixteenth rules:
+    /// by those on it that run or are paused there, or are wanted to, and
+    /// by those moving to it.
+    pub fn held(&self, worker: &str) -> u64 {
+        self.held.sum(&worker.to_owned())
+    }
+
     /// How many machines [`Derived::given`] counts on `worker`.
     pub fn machines_given(&self, worker: &str) -> u64 {
         self.given.rows(&worker.to_owned())
     }
 
+    /// How many machines [`Derived::held`] counts on `worker`.
+    pub fn machines_held(&self, worker: &str) -> u64 {
+        self.held.rows(&worker.to_owned())
+    }
+
     /// Whether [`Derived::given`] counts a machine on `worker` that carries
     /// on from `point`.
-    pub fn carries_on(&self, point: &str, worker: &str) -> bool {
-        self.carried_on
+    pub fn given_from(&self, point: &str, worker: &str) -> bool {
+        self.given_from
             .holds(&(point.to_owned(), worker.to_owned()))
+    }
+
+    /// Whether [`Derived::held`] counts a machine on `worker` that carries on
+    /// from `point`.
+    pub fn held_from(&self, point: &str, worker: &str) -> bool {
+        self.held_from.holds(&(point.to_owned(), worker.to_owned()))
     }
 
     /// How many machines have the label `key` with `value` and are wanted

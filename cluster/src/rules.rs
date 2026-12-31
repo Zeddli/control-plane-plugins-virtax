@@ -28,8 +28,8 @@ pub fn founding(state: &crate::state::State) -> bool {
 }
 
 /// What a number of rules is made of: this many times the version of the
-/// plugins (`plugins/`, `apply::plugin`), and virtax's own number. 1015 is
-/// virtax's fifteenth rules with the first version of the plugins, and 15
+/// plugins (`plugins/`, `apply::plugin`), and virtax's own number. 1016 is
+/// virtax's sixteenth rules with the first version of the plugins, and 16
 /// the same rules without any. A build of virtax without plugins knows no
 /// number this large, so it never joins a cluster that has them, and what
 /// virtax adds to its own rules never comes to stand for something else here.
@@ -300,6 +300,21 @@ pub fn fifteenth_number(rules: u32) -> bool {
     base(rules) >= FIFTEENTH
 }
 
+/// The sixteenth rules: the memory a worker has given counts a machine on
+/// it from the change that places it there until the worker says it has
+/// stopped or is hibernated, not only while it is wanted running or paused.
+pub const SIXTEENTH: u32 = 16;
+
+/// Whether `state` applies changes by the sixteenth rules or newer.
+pub fn sixteenth(state: &crate::state::State) -> bool {
+    sixteenth_number(crate::rules_of(state))
+}
+
+/// [`sixteenth`] for a number of rules that no state holds yet.
+pub fn sixteenth_number(rules: u32) -> bool {
+    base(rules) >= SIXTEENTH
+}
+
 /// Whether a node whose build said `applies` can apply `rules`: one that
 /// said nothing cannot.
 pub fn can(applies: Option<Applies>, rules: u32) -> bool {
@@ -321,14 +336,14 @@ pub fn newer(rules: u32, agreed: u32) -> bool {
 
 /// The newest rules that go past neither `one` nor `other`, each the newest
 /// some build applies: the older of virtax's own numbers with the older
-/// version of the plugins. Beside a build of virtax at 16 without plugins one
-/// at 1015 is held to 15, which is neither's newest.
+/// version of the plugins. Beside a build of virtax at 17 without plugins one
+/// at 1016 is held to 16, which is neither's newest.
 fn within_both(one: u32, other: u32) -> u32 {
     line(one).min(line(other)) * PLUGIN_LINE + base(one).min(base(other))
 }
 
-/// The rules a build that said `applies` can apply, in words: "5 to 15", or
-/// "5 to 15, and 1013 to 1015" for one that has plugins.
+/// The rules a build that said `applies` can apply, in words: "5 to 16", or
+/// "5 to 16, and 1013 to 1016" for one that has plugins.
 pub fn in_words(applies: Applies) -> String {
     let Applies { from, to } = applies;
     match line(to) {

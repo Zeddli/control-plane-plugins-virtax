@@ -13,7 +13,7 @@ use prost::Message;
 use virtax_machine::proto as model;
 
 use super::super::State;
-use super::super::place::{given_to, takes_machines};
+use super::super::place::{given_to, machines_on, takes_machines};
 use crate::proto;
 use crate::state::{
     Disks, Held, Machines, Members, Networks, PluginRows, Points, is_worker, member_name,
@@ -53,7 +53,7 @@ pub fn worker(state: &State, member: &proto::Member) -> WorkerNode {
         memory: member.memory_total.unwrap_or(0),
         given: given_to(state, name),
         in_use: member.memory_in_use.unwrap_or(0),
-        machines: u32::try_from(state.derived().machines_given(name)).unwrap_or(u32::MAX),
+        machines: machines_on(state, name),
         takes_machines: takes_machines(member),
     }
 }

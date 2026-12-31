@@ -37,9 +37,13 @@ fn worker(name: &str) -> proto::Member {
 /// Workers `w1`, `w2` and `w3`, and two points: `pnt-p` of 2 GiB in one layer,
 /// `pnt-q` of 1 GiB taken over it.
 fn cluster() -> State {
+    cluster_at(crate::APPLIES.to)
+}
+
+fn cluster_at(rules: u32) -> State {
     let mut state = with_members(
         proto::State {
-            rules: crate::APPLIES.to,
+            rules,
             ..Default::default()
         },
         ["w1", "w2", "w3"].map(worker),
@@ -204,6 +208,46 @@ fn a_plugin_is_told_of_each_worker_what_the_state_has() {
             },
         ]
     );
+}
+
+/// From virtax's sixteenth rules on a machine that is to stop keeps its
+/// memory until its worker says that it has. A plugin is told what virtax
+/// counts itself, of the memory, of the machines and of what they share.
+#[test]
+fn a_machine_that_still_runs_while_it_is_to_stop_counts_as_virtax_counts_it() {
+    for (rules, counts) in [(1013, 0), (1015, 0), (1016, 1)] {
+        let mut state = cluster_at(rules);
+        machine(&mut state, "mch-going", Some("w1"), Some("pnt-p"));
+        let _ = state.update::<Machines, _>(&String::from("mch-going"), |machine| {
+            machine.set_phase(model::Phase::Running);
+            machine.set_wanted(model::Phase::Stopped);
+        });
+        machine(&mut state, "mch-new", None, Some("pnt-p"));
+        let question = asked(&state, "mch-new");
+        let told = workers(&question);
+        assert_eq!(told[0].name, "w1");
+        assert_eq!(
+            (
+                told[0].given,
+                u64::from(told[0].machines),
+                told[0].shared_here
+            ),
+            (counts * GIB, counts, counts * 2 * GIB),
+            "at {rules}"
+        );
+        assert_eq!(told[0].given, super::given_to(&state, "w1"), "at {rules}");
+
+        let _ = state.update::<Machines, _>(&String::from("mch-going"), |machine| {
+            machine.set_phase(model::Phase::Stopped);
+        });
+        let question = asked(&state, "mch-new");
+        let told = workers(&question);
+        assert_eq!(
+            (told[0].given, told[0].machines, told[0].shared_here),
+            (0, 0, 0),
+            "at {rules}, once it has stopped"
+        );
+    }
 }
 
 #[test]

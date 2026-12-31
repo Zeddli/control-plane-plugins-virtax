@@ -186,28 +186,28 @@ fn hosts_left_by_a_first_run_that_stopped_before_the_cluster_was_whole_are_named
     );
 }
 
-/// A release with plugins says 5 to 1015: virtax's own rules up to the
-/// fifteenth, and those with plugins, not the numbers between.
+/// A release with plugins says 5 to 1016: virtax's own rules up to the
+/// sixteenth, and those with plugins, not the numbers between.
 #[test]
 fn a_release_with_plugins_goes_on_at_all_its_numbers_and_not_at_virtax_s_next() {
-    let with_plugins = Applies { from: 5, to: 1015 };
-    for agreed in [5, 13, 15, 1013, 1014, 1015] {
+    let with_plugins = Applies { from: 5, to: 1016 };
+    for agreed in [5, 13, 16, 1013, 1015, 1016] {
         assert!(follows(Some(with_plugins), Some(agreed), Vec::new()).is_ok());
     }
-    for next in [16, 1016] {
+    for next in [17, 1017] {
         let said = refusal(follows(Some(with_plugins), Some(next), Vec::new()));
         assert!(
-            said.contains("applies: rules 5 to 15, and 1013 to 1015"),
+            said.contains("applies: rules 5 to 16, and 1013 to 1016"),
             "{said}"
         );
     }
-    let said = refusal(follows(Some(with_plugins), Some(16), Vec::new()));
+    let said = refusal(follows(Some(with_plugins), Some(17), Vec::new()));
     assert!(
-        said.contains("the cluster is on rules 16, newer than this release knows"),
+        said.contains("the cluster is on rules 17, newer than this release knows"),
         "{said}"
     );
-    let without = Applies { from: 5, to: 15 };
-    for with in [1013, 1015] {
+    let without = Applies { from: 5, to: 16 };
+    for with in [1013, 1015, 1016] {
         let said = refusal(follows(Some(without), Some(with), Vec::new()));
         assert!(
             said.contains(&format!(

@@ -231,21 +231,49 @@ pub fn only_the_fabric_why(state: &State, named: &str, need: &Need) -> Option<&'
 pub use crate::state::takes_machines;
 
 pub fn given_to(state: &State, worker: &str) -> u64 {
-    state.derived().given(worker)
+    match crate::rules::sixteenth(state) {
+        true => state.derived().held(worker),
+        false => state.derived().given(worker),
+    }
+}
+
+/// How many machines [`given_to`] counts on `worker`: what a plugin that
+/// chooses a worker is told with it.
+pub fn machines_on(state: &State, worker: &str) -> u32 {
+    let machines = match crate::rules::sixteenth(state) {
+        true => state.derived().machines_held(worker),
+        false => state.derived().machines_given(worker),
+    };
+    u32::try_from(machines).unwrap_or(u32::MAX)
+}
+
+/// Whether [`given_to`] counts a machine on `worker` that carries on from
+/// `point`.
+fn one_from(state: &State, point: &str, worker: &str) -> bool {
+    match crate::rules::sixteenth(state) {
+        true => state.derived().held_from(point, worker),
+        false => state.derived().given_from(point, worker),
+    }
+}
+
+/// Whether a machine on a worker counts there, as [`given_to`] counts it:
+/// wanted running or paused; and from the sixteenth rules running or
+/// paused there too, until its worker says it has stopped or is hibernated.
+fn counted_on(state: &State, machine: &proto::Placed) -> bool {
+    let there = |phase: Phase| matches!(phase, Phase::Running | Phase::Paused);
+    there(machine.wanted()) || (crate::rules::sixteenth(state) && there(machine.phase()))
 }
 
 /// [`given_to`] as a walk of the machines on `worker` and moving to it: what
 /// the derived sum must equal, for the tests.
 #[cfg(test)]
 pub fn given_to_walked(state: &State, worker: &str) -> u64 {
-    use super::Phase;
     use crate::state::{MachineMoving, MachineOn, Machines};
     let machines = state.table::<Machines>();
     let named = String::from(worker);
-    let on = machines.on::<MachineOn>(&named).filter(|machine| {
-        matches!(machine.wanted(), Phase::Running | Phase::Paused)
-            || machine.moving.as_deref() == Some(worker)
-    });
+    let on = machines
+        .on::<MachineOn>(&named)
+        .filter(|machine| counted_on(state, machine) || machine.moving.as_deref() == Some(worker));
     let moving = machines
         .on::<MachineMoving>(&named)
         .filter(|machine| machine.on.as_deref() != Some(worker));
@@ -359,14 +387,13 @@ fn under_of(state: &State, under: &Under) -> BTreeSet<String> {
 }
 
 /// Every layer under the machines counted on `worker`, as [`given_to`]
-/// counts them: on it and wanted running or paused, or moving to it.
+/// counts them: on it and counted there ([`counted_on`]), or moving to it.
 fn under_worker(state: &State, worker: &str) -> BTreeSet<String> {
     let machines = state.table::<Machines>();
     let named = String::from(worker);
-    let on = machines.on::<MachineOn>(&named).filter(|machine| {
-        matches!(machine.wanted(), Phase::Running | Phase::Paused)
-            || machine.moving.as_deref() == Some(worker)
-    });
+    let on = machines
+        .on::<MachineOn>(&named)
+        .filter(|machine| counted_on(state, machine) || machine.moving.as_deref() == Some(worker));
     let moving = machines
         .on::<MachineMoving>(&named)
         .filter(|machine| machine.on.as_deref() != Some(worker));
