@@ -211,3 +211,132 @@ async fn a_listener_out_of_files_warns_once_waits_and_carries_the_rest_later() {
     assert_eq!(ended.code(), Some(130));
     drop(again);
 }
+
+/// Shuts down the socket that process `pid` listens on at `at`, through a copy of it: every accept on it fails then.
+fn shut_the_listener_of(pid: u32, at: SocketAddr) -> bool {
+    use nix::libc;
+    let SocketAddr::V4(at) = at else { return false };
+    let pid = i32::try_from(pid).expect("a pid");
+    // SAFETY: pidfd_open takes a pid and no flags; the descriptor is closed below.
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let Ok(pidfd) = i32::try_from(pidfd) else {
+        return false;
+    };
+    if pidfd < 0 {
+        return false;
+    }
+    let mut shut = false;
+    let entries = std::fs::read_dir(format!("/proc/{pid}/fd")).expect("the process's descriptors");
+    for entry in entries.flatten() {
+        let Some(number) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        // SAFETY: pidfd_getfd copies the descriptor into this process, or fails; the copy is closed below.
+        let copy = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd, number, 0) };
+        let Ok(copy) = i32::try_from(copy) else {
+            continue;
+        };
+        if copy < 0 {
+            continue;
+        }
+        // SAFETY: the address and the option are read into values of their own size.
+        unsafe {
+            let mut address: libc::sockaddr_in = std::mem::zeroed();
+            let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_in>())
+                .expect("a size");
+            let mut listens: libc::c_int = 0;
+            let mut size =
+                libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>()).expect("a size");
+            let named = libc::getsockname(copy, (&raw mut address).cast(), &raw mut length) == 0
+                && i32::from(address.sin_family) == libc::AF_INET
+                && u16::from_be(address.sin_port) == at.port()
+                && u32::from_be(address.sin_addr.s_addr) == u32::from(*at.ip());
+            let listening = libc::getsockopt(
+                copy,
+                libc::SOL_SOCKET,
+                libc::SO_ACCEPTCONN,
+                (&raw mut listens).cast(),
+                &raw mut size,
+            ) == 0
+                && listens == 1;
+            if named && listening {
+                shut = libc::shutdown(copy, libc::SHUT_RDWR) == 0;
+            }
+            libc::close(copy);
+        }
+    }
+    // SAFETY: pidfd is this process's own descriptor.
+    unsafe { libc::close(pidfd) };
+    shut
+}
+
+/// A listener whose own socket fails, for want of nothing that comes back, ends the listening with the failure: never
+/// a tunnel that looks alive while it takes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_whose_socket_fails_ends_with_the_failure() {
+    let api = Ipv4Addr::new(127, 95, 0, 3);
+    let listened = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(127, 95, 0, 4)), 7622);
+    let listener = TcpListener::bind(SocketAddr::from((api, 7400)))
+        .await
+        .expect("a loopback address to listen on");
+    tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(i::inside_server::InsideServer::new(Fake))
+            .serve_with_incoming(TcpListenerStream::new(listener)),
+    );
+    let home = std::env::temp_dir().join("vx-listen-socket-gone");
+    std::fs::create_dir_all(&home).expect("a home");
+    let mut vx = tokio::process::Command::new(env!("CARGO_BIN_EXE_vx"))
+        .args([
+            "machine",
+            "tunnel",
+            "m-1",
+            "80",
+            "--listen",
+            &listened.to_string(),
+        ])
+        .env("VIRTAX_API", api.to_string())
+        .env("VIRTAX_API_KEY", "secret")
+        .env("HOME", &home)
+        .env("LOCALAPPDATA", &home)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("vx runs");
+    let mut errors = vx.stderr.take().expect("its errors");
+    let said = tokio::spawn(async move {
+        let mut text = String::new();
+        let _ = tokio::io::AsyncReadExt::read_to_string(&mut errors, &mut text).await;
+        text
+    });
+    let mut listening = false;
+    for _ in 0..400 {
+        if TcpStream::connect(listened).await.is_ok() {
+            listening = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(listening, "vx never listened");
+    assert!(
+        shut_the_listener_of(vx.id().expect("a pid"), listened),
+        "the listener is shut"
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(2), vx.wait())
+        .await
+        .expect("vx ends once its listener has failed")
+        .expect("vx's end");
+    let said = said.await.unwrap_or_default();
+    assert_eq!(ended.code(), Some(7), "unavailable: {said}");
+    assert!(
+        said.contains("vx cannot take connections there any more: "),
+        "the failure is said: {said}"
+    );
+}

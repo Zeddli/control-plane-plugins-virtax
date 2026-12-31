@@ -30,6 +30,72 @@ const CHUNK: usize = 64 * 1024;
 /// init's do.
 const TAKE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// What a listener does once it could not take a connection.
+#[derive(Debug, PartialEq, Eq)]
+enum Untaken {
+    /// One connection was lost before it was taken: the next is taken at once.
+    Again,
+    /// Files or memory are short: the listener waits a moment, and says so when this is not the failure said last.
+    Wait { say: bool },
+    /// The listener itself has failed: the listening ends, with this failure.
+    Ended,
+}
+
+/// Which failures a listener has said since it last took a connection, so that each is said once.
+#[derive(Default)]
+struct Taking {
+    said: Option<(Option<i32>, std::io::ErrorKind)>,
+}
+
+impl Taking {
+    fn taken(&mut self) {
+        self.said = None;
+    }
+
+    fn failed(&mut self, error: &std::io::Error) -> Untaken {
+        if lost_before_taken(error) {
+            return Untaken::Again;
+        }
+        if !short_of_room(error) {
+            return Untaken::Ended;
+        }
+        let this = Some((error.raw_os_error(), error.kind()));
+        let say = self.said != this;
+        self.said = this;
+        Untaken::Wait { say }
+    }
+}
+
+/// A connection lost before it was taken, which is no failure of the listener.
+fn lost_before_taken(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(nix::libc::EPROTO) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+    )
+}
+
+/// A failure for want of files or memory, which passes as they come free.
+fn short_of_room(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let shortages = [
+        nix::libc::EMFILE,
+        nix::libc::ENFILE,
+        nix::libc::ENOBUFS,
+        nix::libc::ENOMEM,
+    ];
+    // WSAEMFILE and WSAENOBUFS.
+    #[cfg(windows)]
+    let shortages = [10024, 10055];
+    error.kind() == std::io::ErrorKind::OutOfMemory
+        || error
+            .raw_os_error()
+            .is_some_and(|code| shortages.contains(&code))
+}
+
 pub fn lost() -> Failure {
     Failure::unavailable("the connection to the machine was lost")
 }
@@ -694,18 +760,17 @@ impl Tunnel {
                 self.port, self.machine
             ),
         );
-        // A connection that cannot be taken, as when vx may open no more files, stays in the listener's queue, so
-        // that taking it again at once fails again at once: the listener waits a moment first, and says so once
-        // until one is taken. Ctrl-C is heard while it waits.
+        // A connection that cannot be taken for want of files or memory stays in the listener's queue, so that taking
+        // it again at once fails again at once: the listener waits a moment first. Ctrl-C is heard while it waits.
         let mut again_at: Option<tokio::time::Instant> = None;
-        let mut said = false;
+        let mut taking = Taking::default();
         loop {
             let waiting = again_at.is_some();
             tokio::select! {
                 () = tokio::time::sleep_until(again_at.unwrap_or_else(tokio::time::Instant::now)), if waiting => again_at = None,
                 accepted = listener.accept(), if !waiting => match accepted {
                     Ok((connection, _)) => {
-                        said = false;
+                        taking.taken();
                         let (client, machine, port) = (client.clone(), self.machine.clone(), self.port);
                         tokio::spawn(async move {
                             if let Err(failure) = carry(client, machine, port, connection).await {
@@ -713,13 +778,21 @@ impl Tunnel {
                             }
                         });
                     }
-                    Err(error) => {
-                        if !said {
-                            out.status(Status::Warning, &format!("a connection could not be taken: {error}"));
-                            said = true;
+                    Err(error) => match taking.failed(&error) {
+                        Untaken::Again => {}
+                        Untaken::Wait { say } => {
+                            if say {
+                                out.status(Status::Warning, &format!("a connection could not be taken: {error}"));
+                            }
+                            again_at = Some(tokio::time::Instant::now() + TAKE_AGAIN_AFTER);
                         }
-                        again_at = Some(tokio::time::Instant::now() + TAKE_AGAIN_AFTER);
-                    }
+                        Untaken::Ended => {
+                            return Err(Failure::unavailable(format!(
+                                "vx cannot take connections there any more: {error}"
+                            ))
+                            .detail("listen", bound.to_string()));
+                        }
+                    },
                 },
                 _ = interrupt.recv() => return Ok(INTERRUPTED),
             }
@@ -925,6 +998,78 @@ mod signal_tests {
             ("NOSUCH", 128),
         ] {
             assert_eq!(signalled(name), code, "{name}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod taking_tests {
+    use super::{Taking, Untaken};
+    use nix::libc;
+
+    fn failed(taking: &mut Taking, code: i32) -> Untaken {
+        taking.failed(&std::io::Error::from_raw_os_error(code))
+    }
+
+    #[test]
+    fn a_shortage_is_said_once_and_another_after_it_is_said_too() {
+        let mut taking = Taking::default();
+        assert_eq!(
+            failed(&mut taking, libc::EMFILE),
+            Untaken::Wait { say: true }
+        );
+        assert_eq!(
+            failed(&mut taking, libc::EMFILE),
+            Untaken::Wait { say: false }
+        );
+        assert_eq!(
+            failed(&mut taking, libc::ENFILE),
+            Untaken::Wait { say: true }
+        );
+        assert_eq!(
+            failed(&mut taking, libc::ENOBUFS),
+            Untaken::Wait { say: true }
+        );
+        assert_eq!(
+            failed(&mut taking, libc::ENOMEM),
+            Untaken::Wait { say: true }
+        );
+        assert_eq!(
+            failed(&mut taking, libc::ENOMEM),
+            Untaken::Wait { say: false }
+        );
+        taking.taken();
+        assert_eq!(
+            failed(&mut taking, libc::ENOMEM),
+            Untaken::Wait { say: true }
+        );
+    }
+
+    #[test]
+    fn a_connection_lost_before_it_is_taken_costs_no_wait_and_says_nothing() {
+        let mut taking = Taking::default();
+        assert_eq!(
+            failed(&mut taking, libc::EMFILE),
+            Untaken::Wait { say: true }
+        );
+        for code in [libc::ECONNABORTED, libc::EPROTO, libc::ECONNRESET] {
+            assert_eq!(failed(&mut taking, code), Untaken::Again);
+        }
+        // Nor does it count as a connection taken: the shortage said before is not said again.
+        assert_eq!(
+            failed(&mut taking, libc::EMFILE),
+            Untaken::Wait { say: false }
+        );
+    }
+
+    #[test]
+    fn any_other_failure_ends_the_listening() {
+        for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK, libc::EOPNOTSUPP] {
+            assert_eq!(
+                failed(&mut Taking::default(), code),
+                Untaken::Ended,
+                "{code}"
+            );
         }
     }
 }
