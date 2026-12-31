@@ -9,12 +9,13 @@ from datetime import timedelta
 from typing import Literal, cast, overload
 
 from virtax import _given
+from virtax._bound import Bound
 from virtax._common import GiB, describe, matching, ref
 from virtax._convert import decode, given
 from virtax._failures import raised
 from virtax._ids import DiskId, MachineId, NetworkId, NodeName, ServiceName
 from virtax._proto.virtax.cluster import cluster_pb2
-from virtax._proto.virtax.control import disk_pb2, machine_pb2, point_pb2
+from virtax._proto.virtax.control import disk_pb2, machine_pb2
 from virtax._proto.virtax.machine import model_pb2
 from virtax._types.arrival import Arrival, Arrived, CalledOff, Doing, Overtaken
 from virtax._types.disk import Architecture, Disk
@@ -82,7 +83,12 @@ MachineRef = Placed | str
 
 
 class AsyncMachines:
-    """The machines of the cluster."""
+    """The machines of the cluster.
+
+    A call that asks something of a machine answers once the cluster has taken it; given `wait=True` it answers once
+    the machine is there, as an Arrival. Such a wait has no time limit of its own. A `timeout` gives it up with
+    TimeoutError once that time has passed since the call was made, the machine read at least once: only the wait
+    ends, and what was asked goes on."""
 
     def __init__(self, wire: AsyncWire) -> None:
         self._wire = wire
@@ -111,6 +117,7 @@ class AsyncMachines:
         labels: Mapping[str, str] | None = None,
         tags: Sequence[str] | None = None,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Placed: ...
 
     @overload
@@ -137,6 +144,7 @@ class AsyncMachines:
         labels: Mapping[str, str] | None = None,
         tags: Sequence[str] | None = None,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def create(
@@ -162,6 +170,7 @@ class AsyncMachines:
         labels: Mapping[str, str] | None = None,
         tags: Sequence[str] | None = None,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Placed | Arrival:
         """A new machine with an id of its own, on the worker `on` names or else on the worker placement picks, and
         started: booted from its boot disk as the kind START says, or, from a point, carrying on where the machine the
@@ -171,6 +180,7 @@ class AsyncMachines:
         other. An oci machine runs what `command` and the rest say, over what its image says. `devices` are every
         device but the boot disk, each with a name of its own. A machine from a point is of the point's kind and size
         and runs what the point's machine ran: it takes none of these but `devices`, `on` and how it is described."""
+        bound = Bound(timeout)
         if not wait:
             return await self._create(
                 start,
@@ -219,7 +229,7 @@ class AsyncMachines:
                 )
             ).id
 
-        return arrival(await _waits.arrive(self._wire, None, "running", "start", ask))
+        return arrival(await _waits.arrive(self._wire, None, "running", "start", ask, bound))
 
     @overload
     async def start(
@@ -227,6 +237,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Wanted: ...
 
     @overload
@@ -235,6 +246,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def start(
@@ -242,9 +254,11 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a stopped machine running: it boots again from its boot disk, on whichever worker placement picks.
         It answers with what is wanted at once, before the machine runs."""
+        bound = Bound(timeout)
         if not wait:
             return await self._start(machine)
 
@@ -252,7 +266,7 @@ class AsyncMachines:
             await self._start(machine)
             return ref(machine, "machine")
 
-        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "running", "start", ask))
+        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "running", "start", ask, bound))
 
     @overload
     async def stop(
@@ -262,6 +276,7 @@ class AsyncMachines:
         force: bool | None = None,
         grace: timedelta | None = None,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Wanted: ...
 
     @overload
@@ -272,6 +287,7 @@ class AsyncMachines:
         force: bool | None = None,
         grace: timedelta | None = None,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def stop(
@@ -281,12 +297,14 @@ class AsyncMachines:
         force: bool | None = None,
         grace: timedelta | None = None,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants the machine stopped: it loses its memory, a hibernated one the memory that was put away, and keeps its
         disks. Unless forced, a running machine is first asked to shut down, an oci machine through init and an efi
         machine through its power button, and is ended when `grace` has passed: 10 seconds unless said. So is a paused
         one, which runs again for its shutdown and no longer, and one held still for its hibernation or a move, which
         is let go first."""
+        bound = Bound(timeout)
         if not wait:
             return await self._stop(machine, force=force, grace=grace)
 
@@ -294,7 +312,7 @@ class AsyncMachines:
             await self._stop(machine, force=force, grace=grace)
             return ref(machine, "machine")
 
-        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "stopped", None, ask))
+        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "stopped", None, ask, bound))
 
     @overload
     async def pause(
@@ -302,6 +320,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Wanted: ...
 
     @overload
@@ -310,6 +329,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def pause(
@@ -317,8 +337,10 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a running machine paused: it keeps its memory where it is and does nothing, until it is resumed."""
+        bound = Bound(timeout)
         if not wait:
             return await self._pause(machine)
 
@@ -326,7 +348,7 @@ class AsyncMachines:
             await self._pause(machine)
             return ref(machine, "machine")
 
-        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "paused", None, ask))
+        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "paused", None, ask, bound))
 
     @overload
     async def resume(
@@ -334,6 +356,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Wanted: ...
 
     @overload
@@ -342,6 +365,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def resume(
@@ -349,8 +373,10 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a paused machine running again."""
+        bound = Bound(timeout)
         if not wait:
             return await self._resume(machine)
 
@@ -358,7 +384,7 @@ class AsyncMachines:
             await self._resume(machine)
             return ref(machine, "machine")
 
-        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "running", None, ask))
+        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "running", None, ask, bound))
 
     @overload
     async def hibernate(
@@ -366,6 +392,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Wanted: ...
 
     @overload
@@ -374,6 +401,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def hibernate(
@@ -381,11 +409,13 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a running or a paused machine hibernated: its memory is put away in the pool and it stops using a
         worker. It stays the same machine, with its id, its name, labels and tags, its devices, its disks and its
         addresses. A hibernation that cannot be finished is called off: the machine runs on, or stays paused, where it
         is, and the cluster's events say why."""
+        bound = Bound(timeout)
         if not wait:
             return await self._hibernate(machine)
 
@@ -393,7 +423,9 @@ class AsyncMachines:
             await self._hibernate(machine)
             return ref(machine, "machine")
 
-        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "hibernated", "hibernation", ask))
+        return arrival(
+            await _waits.arrive(self._wire, ref(machine, "machine"), "hibernated", "hibernation", ask, bound)
+        )
 
     @overload
     async def wake(
@@ -401,6 +433,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Wanted: ...
 
     @overload
@@ -409,6 +442,7 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def wake(
@@ -416,9 +450,11 @@ class AsyncMachines:
         machine: MachineRef,
         *,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Wanted | Arrival:
         """Wants a hibernated machine running again: it carries on where it left off, on whichever worker placement
         picks."""
+        bound = Bound(timeout)
         if not wait:
             return await self._wake(machine)
 
@@ -426,7 +462,7 @@ class AsyncMachines:
             await self._wake(machine)
             return ref(machine, "machine")
 
-        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "running", "start", ask))
+        return arrival(await _waits.arrive(self._wire, ref(machine, "machine"), "running", "start", ask, bound))
 
     @overload
     async def move(
@@ -436,6 +472,7 @@ class AsyncMachines:
         to: NodeName | str | None = None,
         held_still_at_most: timedelta | None = None,
         wait: Literal[False] = False,
+        timeout: timedelta | None = None,
     ) -> Placed: ...
 
     @overload
@@ -446,6 +483,7 @@ class AsyncMachines:
         to: NodeName | str | None = None,
         held_still_at_most: timedelta | None = None,
         wait: Literal[True],
+        timeout: timedelta | None = None,
     ) -> Arrival: ...
 
     async def move(
@@ -455,11 +493,13 @@ class AsyncMachines:
         to: NodeName | str | None = None,
         held_still_at_most: timedelta | None = None,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Placed | Arrival:
         """Moves a running or a paused machine to the worker `to` names, or to the worker placement picks, without
         stopping it. With `held_still_at_most` (whole milliseconds) the rounds of the move aim at that span, or at the
         configuration's aim when that is shorter, and its switch is called off when it cannot be done within it: the
         machine runs on where it was. The answer comes at once, with where it is going beside where it is."""
+        bound = Bound(timeout)
         if not wait:
             return await self._move(machine, to=to, held_still_at_most=held_still_at_most)
 
@@ -467,7 +507,7 @@ class AsyncMachines:
             placed = await self._move(machine, to=to, held_still_at_most=held_still_at_most)
             return (placed.on, placed.moving) if placed.moving is not None else (None, None)
 
-        return arrival(await _waits.move(self._wire, ref(machine, "machine"), ask))
+        return arrival(await _waits.move(self._wire, ref(machine, "machine"), ask, bound))
 
     async def set_env(self, machine: MachineRef, name: str, value: str | SecretRef | None) -> Placed:
         """The machine's environment with one variable more, or set anew, or, given None for VALUE, without it; the
@@ -493,13 +533,14 @@ class AsyncMachines:
         before it reads the machine, and is given once they have started."""
         return await _waits.watch(self._wire, ref(machine, "machine"), placed_of)
 
-    async def until(self, machine: MachineRef, phase: Phase) -> Placed:
+    async def until(self, machine: MachineRef, phase: Phase, *, timeout: timedelta | None = None) -> Placed:
         """MACHINE waited for until it is in PHASE, without asking anything of it: with the machine as it is then, or,
         when it is removed, with the failure get gives. So a machine whose command ends by itself is waited for until
         it has stopped, and a machine someone else starts, wakes or stops is waited for without asking for it again.
         A phase the machine was in and had left again before the wait read it is not seen, and the wait goes on until
-        the machine is in it once more. It has no time limit of its own: giving it up gives up only the wait."""
-        return placed_of(await _waits.until(self._wire, ref(machine, "machine"), phase))
+        the machine is in it once more. It has no time limit of its own: given `timeout`, it is given up with
+        TimeoutError once that time has passed, having read the machine at least once."""
+        return placed_of(await _waits.until(self._wire, ref(machine, "machine"), phase, Bound(timeout)))
 
     async def _create(
         self,
@@ -703,19 +744,23 @@ class AsyncMachines:
         labels: Mapping[str, str] | None = None,
         tags: Sequence[str] | None = None,
         wait: bool = False,
+        timeout: timedelta | None = None,
     ) -> Point:
         """A new point of a machine that is running, paused or hibernated. A running machine is held still for an
         instant, in which its memory and every one of its disks are marked together, and then runs on; nothing is
         copied. A hibernated machine is not woken for it: its point is ready at once.
 
         It answers at once with a point that is not ready yet; given `wait=True` it answers once the point is ready, or
-        could not be kept (its `failed` says why), through client.point.ready: two calls."""
+        could not be kept (its `failed` says why), through client.point.ready: two calls. With `wait=True`, a `timeout`
+        gives the wait up with TimeoutError once that time has passed since the call was made; the point goes on being
+        kept, and only the wait ends."""
         request = machine_pb2.CaptureRequest(machine=ref(machine, "machine"))
         describe(request.described, name, labels, tags)
+        bound = Bound(timeout)
         taken = point_of(await self._wire.unary(CAPTURE, request))
         if not wait:
             return taken
-        return point_of(await self._wire.unary(_point.READY, point_pb2.ReadyRequest(point=taken.id)))
+        return await _point.ready(self._wire, taken.id, bound)
 
     async def _move(
         self,

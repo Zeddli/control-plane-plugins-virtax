@@ -14,6 +14,7 @@ import grpc
 from google.protobuf.message import Message
 
 from virtax import _status
+from virtax._bound import Bound
 from virtax._dial import dialing
 from virtax._failures import (
     ApiUnreachable,
@@ -252,18 +253,27 @@ class AsyncWire:
         at = "a control node" if self._outside is None else f"the API at {self._outside}"
         return raised(ConnectionLost(), f"{at} did not answer within {within:g} s, and the call was given up")
 
-    async def unary(self, method: Method[Request, Answer], request: Request) -> Answer:
-        """The one call METHOD is, answered."""
+    async def unary(self, method: Method[Request, Answer], request: Request, bound: Bound | None = None) -> Answer:
+        """The one call METHOD is, answered. BOUND, for a call that waits by design, cuts its wait short: once its
+        time has run out the call is given up with TimeoutError."""
         await self._open()
         waiting = _Waiting()
-        within = None if method.waits else ANSWERED_WITHIN
         while True:
+            within = None if method.waits else ANSWERED_WITHIN
+            left = bound.left() if bound is not None else None
+            cut = left is not None and (within is None or left < within)
+            if cut:
+                if left is not None and left <= 0 and bound is not None:
+                    raise bound.ran_out()
+                within = left
             channel = await self._ready(waiting)
             try:
                 return await channel.unary(
                     method.path, request, method.serialize, method.deserialize, self._metadata, within
                 )
             except io.Unanswered:
+                if cut and bound is not None:
+                    raise bound.ran_out() from None
                 failure = self.unanswered(ANSWERED_WITHIN)
                 await self.found_again()
                 raise failure from None

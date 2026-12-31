@@ -87,7 +87,9 @@ with virtax.Client() as client:
 One call is one call of the control API, `client.<service>.<operation>` in the API's own names, except for a few
 conveniences, such as waiting until a machine runs, which say what they call. Sizes are ints of bytes (`virtax.GiB`
 and `virtax.MiB` help), lengths of time are `datetime.timedelta`s, and a number the API's field cannot carry as given
-is refused before anything is sent. It is typed throughout. The [reference](https://docs.virtax.dev/reference/python-sdk)
+is refused before anything is sent. A wait, such as `wait=True`, `ready` or `until`, has no limit of its own: a
+`timeout` gives it up with Python's own `TimeoutError` once that time has passed since the call was made, and only
+the wait ends, what was asked goes on. It is typed throughout. The [reference](https://docs.virtax.dev/reference/python-sdk)
 has every call.
 
 ## License
