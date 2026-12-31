@@ -13,6 +13,7 @@ from typing import TypeVar
 
 import grpc
 import pytest
+from google.protobuf.message import Message
 
 import virtax
 from virtax._async import _wire as asyncio_wire
@@ -240,3 +241,85 @@ def test_logs_followed_wait_by_design(held: threading.Event) -> None:
                         await asyncio.wait_for(lines.__anext__(), BOUND * 4)
 
     asyncio.run(run())
+
+
+EXEC = "virtax.control.inside.Inside/Exec"
+
+
+def never_begun(let_go: threading.Event) -> Callable[[Iterator[bytes], grpc.ServicerContext], Iterator[Message]]:
+    """A call both ways the stand-in takes and never begins: no headers, nothing answered."""
+
+    def answer(requests: Iterator[bytes], context: grpc.ServicerContext) -> Iterator[Message]:
+        next(requests)
+        let_go.wait(30)
+        return iter(())
+
+    return answer
+
+
+def begun_then_silent(let_go: threading.Event) -> Callable[[Iterator[bytes], grpc.ServicerContext], Iterator[Message]]:
+    """A call both ways that begins at once, and then says nothing until let go, as a command that runs long."""
+
+    def answer(requests: Iterator[bytes], context: grpc.ServicerContext) -> Iterator[Message]:
+        next(requests)
+        context.send_initial_metadata(())
+        let_go.wait(30)
+        return iter(())
+
+    return answer
+
+
+def test_a_call_both_ways_that_never_begins_fails_as_its_connection_lost(held: threading.Event) -> None:
+    with serving() as (fake, at), virtax.Client(at) as client:
+        fake.both_ways(EXEC, never_begun(held))
+        with pytest.raises(virtax.Unavailable) as failed:
+            within(5, lambda: client.inside.exec("mch_1", ["sleep", "600"]))
+        lost(failed.value)
+
+
+def test_the_asyncio_call_both_ways_must_begin_too(held: threading.Event) -> None:
+    async def run() -> None:
+        with serving() as (fake, at):
+            fake.both_ways(EXEC, never_begun(held))
+            async with virtax.AsyncClient(at) as client:
+                with pytest.raises(virtax.Unavailable) as failed:
+                    await asyncio.wait_for(client.inside.exec("mch_1", ["sleep", "600"]), 5)
+                lost(failed.value)
+
+    asyncio.run(run())
+
+
+def test_a_call_both_ways_once_begun_has_no_bound(held: threading.Event) -> None:
+    async def run() -> None:
+        with serving() as (fake, at):
+            fake.both_ways(EXEC, begun_then_silent(held))
+            async with virtax.AsyncClient(at) as client:
+                command = await asyncio.wait_for(client.inside.exec("mch_1", ["sleep", "600"]), 5)
+                async with command:
+                    with pytest.raises(asyncio.TimeoutError):
+                        await asyncio.wait_for(command.__anext__(), BOUND * 4)
+
+    asyncio.run(run())
+
+
+def test_a_stream_due_at_once_is_watched_by_one_thread_however_many_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[str] = []
+    start = threading.Thread.start
+
+    def counted(thread: threading.Thread) -> None:
+        target = getattr(thread, "_target", None)
+        if getattr(target, "__name__", "") == "_watch":
+            started.append(thread.name)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", counted)
+
+    def pieces(request: bytes, context: grpc.ServicerContext) -> Iterator[object]:
+        for _ in range(50):
+            yield fs_pb2.Read(bytes=b"x")
+
+    with serving() as (fake, at), virtax.Client(at) as client:
+        fake.answer(READ, pieces)
+        with client.fs.read("mch_1", "/f") as read:
+            assert len(list(read)) == 50
+    assert len(started) == 1, started

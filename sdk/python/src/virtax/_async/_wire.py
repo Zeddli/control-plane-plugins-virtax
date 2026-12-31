@@ -353,17 +353,23 @@ class AsyncWire:
         within: float | None = None,
     ) -> AsyncDuplex[Request, Item]:
         """A call sent a stream that answers one, sent FIRST and given once the API has answered it: its refusal is
-        this call's failure. A leader's change is not waited out: what was sent may have been carried out."""
+        this call's failure. A leader's change is not waited out: what was sent may have been carried out. It must
+        begin, the API's answer to it started, within the bound from its first message, or it fails as its connection
+        lost; once begun it has no bound. With WITHIN, it fails TimedOut when not begun within that many seconds."""
         await self._open()
         channel = await self._ready(_Waiting())
         call = channel.duplex(method.path, method.serialize, method.deserialize, self._metadata)
         await call.send(first)
         try:
-            started = await call.started(within)
+            started = await call.started(ANSWERED_WITHIN if within is None else within)
         except io.RpcError as error:
             raise self.failed(error) from None
         if not started:
             call.cancel()
+            if within is None:
+                failure = self.unanswered(ANSWERED_WITHIN)
+                await self.found_again()
+                raise failure
             raise raised(TimedOut(), f"the cluster's {method.name.lower()} did not start within {within:g} s")
         return AsyncDuplex(self, call, convert)
 

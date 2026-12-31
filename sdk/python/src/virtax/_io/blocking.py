@@ -140,30 +140,65 @@ class _Since:
         self.at = time.monotonic()
 
 
-class _GivenUp:
-    """Cancels CALL once WITHIN seconds have passed, unless settled first; settled, whether it had."""
+class _Watchdog:
+    """One stream's watch for its bound: a thread of its own, armed as the caller waits for an item and settled when
+    it comes, that cancels the call once an item is late. It leaves once a minute has passed with nothing armed, and
+    is started again by the next arm."""
 
-    def __init__(self, call: grpc.Call, within: float) -> None:
+    IDLE = 60.0
+
+    def __init__(self, call: grpc.Call) -> None:
         self._call = call
-        self._lock = threading.Lock()
-        self._ended = False
+        self._lock = threading.Condition()
+        self._due: float | None = None
         self._fired = False
-        self._timer = threading.Timer(within, self._give_up)
-        self._timer.daemon = True
-        self._timer.start()
+        self._ended = False
+        self._thread: threading.Thread | None = None
 
-    def _give_up(self) -> None:
+    def arm(self, within: float) -> None:
         with self._lock:
-            if self._ended:
-                return
-            self._fired = True
-        self._call.cancel()
+            self._due = time.monotonic() + within
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._watch, daemon=True)
+                self._thread.start()
+            self._lock.notify()
 
-    def settled(self) -> bool:
-        self._timer.cancel()
+    def settle(self) -> bool:
+        """Disarmed; whether the item was late and the call cancelled."""
+        with self._lock:
+            self._due = None
+            self._lock.notify()
+            return self._fired
+
+    def fired(self) -> bool:
+        with self._lock:
+            return self._fired
+
+    def end(self) -> None:
         with self._lock:
             self._ended = True
-            return self._fired
+            self._lock.notify()
+
+    def _watch(self) -> None:
+        with self._lock:
+            while not self._ended:
+                if self._due is None:
+                    if not self._lock.wait(self.IDLE) and self._due is None:
+                        self._thread = None
+                        return
+                    continue
+                left = self._due - time.monotonic()
+                if left > 0:
+                    self._lock.wait(left)
+                    continue
+                self._fired = True
+                self._due = None
+                self._thread = None
+                break
+            else:
+                self._thread = None
+                return
+        self._call.cancel()
 
 
 class Streaming(Generic[Answer]):
@@ -171,6 +206,7 @@ class Streaming(Generic[Answer]):
 
     def __init__(self, call: object) -> None:
         self._call = call
+        self._watchdog: _Watchdog | None = None
 
     def started(self, within: float | None) -> bool:
         return _started(self._call, within)
@@ -181,20 +217,28 @@ class Streaming(Generic[Answer]):
                 return next(cast(Iterator[Answer], self._call))
             except StopIteration:
                 return None
-        given_up = _GivenUp(cast(grpc.Call, self._call), within)
+        if self._watchdog is None:
+            self._watchdog = _Watchdog(cast(grpc.Call, self._call))
+        if self._watchdog.fired():
+            raise Unanswered
+        self._watchdog.arm(within)
         try:
             item = next(cast(Iterator[Answer], self._call))
         except StopIteration:
             item = None
         except grpc.RpcError:
-            if given_up.settled():
+            if self._watchdog.settle():
                 raise Unanswered from None
             raise
-        if given_up.settled():
+        if self._watchdog.settle():
             raise Unanswered
+        if item is None:
+            self._watchdog.end()
         return item
 
     def cancel(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.end()
         cast(grpc.Call, self._call).cancel()
 
 
