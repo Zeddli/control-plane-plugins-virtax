@@ -21,6 +21,9 @@ for demo in "$@"; do
 done
 cd "$(dirname "$0")/../.."
 
+# Without what only a debugger reads this takes 3 GB in place of 8, and two
+# thirds of the time.
+export CARGO_PROFILE_DEV_DEBUG=0
 cargo build --locked --target-dir target -p virtax-control -p virtax-cli \
     --bin virtax-control --bin vx --example stand_in
 (cd plugins/examples && cargo build --locked --target-dir target --release --target wasm32v1-none)
