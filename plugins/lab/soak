@@ -272,7 +272,7 @@ for plugin, *settings in (
 protected = vx("machine", "create", boot, "--label", "protected=yes", "--label", "team=ops", *TINY, *IDLE)["id"]
 nodes = [Node(name) for name in NODES]
 sizes = [looks(nodes, protected)]
-say(f"{', '.join(sorted(plugins()))} are on. {CALLERS} callers for {MINUTES:g} minutes, and a node is killed every {KILL_EVERY} s or so.")
+say(f"{', '.join(sorted(plugins()))} are on. {CALLERS} callers for {MINUTES:g} minute{'s' * (MINUTES != 1)}, and a node is killed every {KILL_EVERY} s or so.")
 
 began = time.monotonic()
 threads = [threading.Thread(target=caller, args=(number, of), daemon=True) for number in range(CALLERS)]
