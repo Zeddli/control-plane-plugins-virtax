@@ -163,7 +163,7 @@ fn says_how_to_turn_completion_on() {
         .expect("vx runs");
     let help = String::from_utf8(help.stdout).expect("text");
     for line in [
-        "source <(vx completion bash)",
+        "eval \"$(vx completion bash)\"",
         "source <(vx completion zsh)",
         "vx completion fish | source",
         "vx completion powershell | Out-String | Invoke-Expression",

@@ -347,7 +347,7 @@ impl EnvCompleter for Asking {
 #[command(
     long_about = "Print the script that teaches a shell to complete vx\n\n\
                   Turn completion on by having the shell read the script each time it starts:\n  \
-                  bash: source <(vx completion bash)\n  \
+                  bash: eval \"$(vx completion bash)\"\n  \
                   zsh:  source <(vx completion zsh)\n  \
                   fish: vx completion fish | source\n  \
                   powershell: vx completion powershell | Out-String | Invoke-Expression\n\n\
