@@ -21,7 +21,7 @@ import sys
 import time
 
 from lab import LAB, SMALL, WORKERS
-from lab import booted, clear, disks, ends, events_of, inside, install, plugins, point_of, say, ssh, table, until, vx
+from lab import bare, booted, clear, disks, ends, events_of, inside, install, point_of, say, ssh, table, until, vx
 
 OWN = sys.argv[1:] == ["--own"]
 MACHINES = 10
@@ -112,9 +112,8 @@ def told(name, found):
     )
 
 
-clear()
-if not OWN and "near" in plugins():
-    vx("plugin", "remove", "near")
+# virtax's own release knows no plugins, and has no word for them.
+clear() if OWN else bare()
 say(f"{MACHINES} machines from one point, whose machine had written {WRITTEN} MiB to its memory. How long each took:", "")
 alone = round_of()
 rows = [told("without the plugin", alone)]

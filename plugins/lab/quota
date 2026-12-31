@@ -10,7 +10,7 @@ usage: LAB=... plugins/lab/quota
 
 import itertools
 
-from lab import CONTROLS, IDLE, SMALL, Refused, at_once, clear, disks, ends, install, machines, plugins, say, table, vx
+from lab import CONTROLS, IDLE, SMALL, Refused, at_once, bare, clear, disks, ends, install, machines, say, table, vx
 
 LIMIT, CREATES = 10, 100
 BY_DEFAULT, MORE = 2, 6
@@ -43,9 +43,7 @@ def round_of(do):
     return made, refused, there
 
 
-clear()
-if "quota" in plugins():
-    vx("plugin", "remove", "quota")
+bare()
 say(f"Team blue may have {LIMIT} machines. {CREATES} creates at once, through {len(CONTROLS)} control nodes.", "")
 
 say("Each caller counts first, and creates when there are fewer than ten:")

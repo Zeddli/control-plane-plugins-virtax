@@ -12,12 +12,9 @@ usage: LAB=... plugins/lab/typescript [COMMAND...]
 import subprocess
 import sys
 
-from lab import CONTROLS, MODULES, clear, ends, image, plugins, say, surroundings, vx
+from lab import CONTROLS, MODULES, bare, clear, ends, image, say, surroundings
 
-clear()
-if "quota" in plugins():
-    vx("plugin", "remove", "quota")
-
+bare()
 call = [*(sys.argv[1:] or [MODULES / "try-plugins"]), MODULES / "quota.wasm", image()]
 said = []
 with subprocess.Popen(
