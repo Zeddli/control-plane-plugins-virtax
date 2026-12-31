@@ -4,15 +4,82 @@ use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use tokio::sync::broadcast;
+use tokio::sync::watch;
 use virtax_init_proto::init::{Line, Stream};
 
 pub const KEPT: usize = 10_000;
 pub const LONGEST: usize = 16 * 1024;
 
 pub struct Log {
-    lines: Mutex<VecDeque<Line>>,
-    written: broadcast::Sender<Line>,
+    lines: Mutex<Kept>,
+    /// The number the next line written will have: a follower waits on it.
+    written: watch::Sender<u64>,
+}
+
+/// The lines the log keeps, and the number the next one written will have:
+/// the first kept is numbered `next - lines.len()`.
+struct Kept {
+    lines: VecDeque<Line>,
+    next: u64,
+}
+
+/// How many lines a follower takes from the log at once.
+const TAKEN_AT_ONCE: usize = 256;
+
+/// What a follower of the log is handed next.
+pub enum Followed {
+    /// The lines written after the last it was handed, in order.
+    Lines(Vec<Line>),
+    /// How many lines were written after the last it was handed that the log
+    /// no longer keeps: it goes on from the first kept.
+    LeftOut(u64),
+    /// The log is gone: nothing more is written to it.
+    Closed,
+}
+
+/// One reader of the lines as they are written, at its own pace: it takes
+/// them from those the log keeps, so it misses only what the log no longer
+/// keeps by the time it reads, and is told how many.
+pub struct Following {
+    log: std::sync::Weak<Log>,
+    next: u64,
+    written: watch::Receiver<u64>,
+}
+
+impl Following {
+    pub async fn next(&mut self) -> Followed {
+        loop {
+            self.written.borrow_and_update();
+            let Some(log) = self.log.upgrade() else {
+                return Followed::Closed;
+            };
+            {
+                let kept = log.lines.lock().unwrap_or_else(PoisonError::into_inner);
+                let first = kept.next - kept.lines.len() as u64;
+                if self.next < first {
+                    let left_out = first - self.next;
+                    self.next = first;
+                    return Followed::LeftOut(left_out);
+                }
+                if self.next < kept.next {
+                    let from = usize::try_from(self.next - first).unwrap_or(usize::MAX);
+                    let lines: Vec<Line> = kept
+                        .lines
+                        .iter()
+                        .skip(from)
+                        .take(TAKEN_AT_ONCE)
+                        .cloned()
+                        .collect();
+                    self.next += lines.len() as u64;
+                    return Followed::Lines(lines);
+                }
+            }
+            drop(log);
+            if self.written.changed().await.is_err() {
+                return Followed::Closed;
+            }
+        }
+    }
 }
 
 impl Log {
@@ -21,9 +88,10 @@ impl Log {
         while lines.len() > KEPT {
             lines.pop_front();
         }
+        let next = lines.len() as u64;
         Arc::new(Self {
-            lines: Mutex::new(lines),
-            written: broadcast::channel(1024).0,
+            lines: Mutex::new(Kept { lines, next }),
+            written: watch::Sender::new(next),
         })
     }
 
@@ -34,22 +102,32 @@ impl Log {
             line: String::from_utf8_lossy(text).into_owned(),
         };
         tracing::debug!(?stream, line = %line.line, "the command wrote");
-        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        if lines.len() == KEPT {
-            lines.pop_front();
-        }
-        lines.push_back(line.clone());
-        let _ = self.written.send(line);
+        let next = {
+            let mut kept = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+            if kept.lines.len() == KEPT {
+                kept.lines.pop_front();
+            }
+            kept.lines.push_back(line);
+            kept.next += 1;
+            kept.next
+        };
+        self.written.send_replace(next);
     }
 
-    pub fn read(&self, tail: Option<u64>) -> (Vec<Line>, broadcast::Receiver<Line>) {
-        let lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+    /// The lines kept, or only the last `tail` of them, and a follower that
+    /// goes on from just after them.
+    pub fn read(self: &Arc<Self>, tail: Option<u64>) -> (Vec<Line>, Following) {
+        let kept = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
         let skip = tail
             .and_then(|tail| usize::try_from(tail).ok())
-            .map_or(0, |tail| lines.len().saturating_sub(tail));
+            .map_or(0, |tail| kept.lines.len().saturating_sub(tail));
         (
-            lines.iter().skip(skip).cloned().collect(),
-            self.written.subscribe(),
+            kept.lines.iter().skip(skip).cloned().collect(),
+            Following {
+                log: Arc::downgrade(self),
+                next: kept.next,
+                written: self.written.subscribe(),
+            },
         )
     }
 
@@ -57,6 +135,7 @@ impl Log {
         self.lines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .lines
             .iter()
             .cloned()
             .collect()
@@ -112,15 +191,73 @@ mod tests {
         assert_eq!(last, vec![(KEPT + 3).to_string(), (KEPT + 4).to_string()]);
     }
 
-    #[test]
-    fn a_follower_gets_what_is_written_after_it_read() {
+    /// A follower that reads nothing while 5,000 lines are written, fewer
+    /// than the log keeps, gets every one of them, in order, when it reads
+    /// again (public 3176).
+    #[tokio::test]
+    async fn a_slow_follower_gets_every_line_the_log_still_keeps() {
+        let log = Log::new(Vec::new());
+        let (_, mut following) = log.read(None);
+        for number in 0..5_000 {
+            log.write(Stream::Output, number.to_string().as_bytes());
+        }
+        let mut came = Vec::new();
+        while came.len() < 5_000 {
+            match tokio::time::timeout(std::time::Duration::from_secs(1), following.next()).await {
+                Ok(Followed::Lines(lines)) => came.extend(lines.into_iter().map(|line| line.line)),
+                Ok(Followed::LeftOut(left_out)) => {
+                    panic!("{left_out} lines left out after {} came", came.len())
+                }
+                Ok(Followed::Closed) => panic!("the follow ended after {} lines", came.len()),
+                Err(_) => panic!("the follow stood still after {} lines", came.len()),
+            }
+        }
+        let written: Vec<String> = (0..5_000).map(|number: u32| number.to_string()).collect();
+        assert_eq!(came, written);
+    }
+
+    #[tokio::test]
+    async fn a_follower_gets_what_is_written_after_it_read() {
         let log = Log::new(Vec::new());
         log.write(Stream::Output, b"before");
         let (before, mut after) = log.read(None);
         log.write(Stream::Errors, b"after");
         assert_eq!(before.len(), 1);
-        let line = after.try_recv().unwrap();
-        assert_eq!(line.line, "after");
-        assert_eq!(line.stream, i32::from(Stream::Errors));
+        let Followed::Lines(lines) =
+            tokio::time::timeout(std::time::Duration::from_secs(1), after.next())
+                .await
+                .expect("at once")
+        else {
+            panic!("no line");
+        };
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].line, "after");
+        assert_eq!(lines[0].stream, i32::from(Stream::Errors));
+    }
+
+    /// A follower that falls further behind than the log keeps is told how
+    /// many lines it missed, and goes on from the first kept: never a gap it
+    /// is not told of.
+    #[tokio::test]
+    async fn a_follower_behind_by_more_than_the_log_keeps_is_told_how_many_it_missed() {
+        let log = Log::new(Vec::new());
+        let (_, mut following) = log.read(None);
+        for number in 0..KEPT + 7 {
+            log.write(Stream::Output, number.to_string().as_bytes());
+        }
+        assert!(matches!(following.next().await, Followed::LeftOut(7)));
+        let Followed::Lines(lines) = following.next().await else {
+            panic!("no lines after the left out");
+        };
+        assert_eq!(lines[0].line, "7");
+    }
+
+    /// A follow ends once the log is gone, as the machine's end drops it.
+    #[tokio::test]
+    async fn a_follow_ends_with_its_log() {
+        let log = Log::new(Vec::new());
+        let (_, mut following) = log.read(None);
+        drop(log);
+        assert!(matches!(following.next().await, Followed::Closed));
     }
 }

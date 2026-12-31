@@ -1,0 +1,73 @@
+//! Public 3176: a follower of a machine's log that reads slowly gets every
+//! line the log still keeps, through the logs call itself.
+
+use tokio_stream::StreamExt as _;
+
+use super::*;
+
+#[tokio::test]
+async fn a_slow_follower_of_the_logs_gets_every_line_the_log_still_keeps() {
+    let machine = Machine::resume(Handoff::default());
+    let mut lines = machine.logs(&LogsRequest {
+        follow: Some(true),
+        tail: None,
+    });
+    for number in 0..5_000 {
+        machine.log.write(
+            virtax_init_proto::init::Stream::Output,
+            number.to_string().as_bytes(),
+        );
+    }
+    let mut came = Vec::new();
+    while came.len() < 5_000 {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next())
+            .await
+            .unwrap_or_else(|_| panic!("the follow stood still after {} lines", came.len()))
+            .unwrap_or_else(|| panic!("the follow ended after {} lines", came.len()))
+            .unwrap_or_else(|status| {
+                panic!("the follow failed after {} lines: {status}", came.len())
+            });
+        came.push(line.line);
+    }
+    let written: Vec<String> = (0..5_000).map(|number: u32| number.to_string()).collect();
+    let first_gap = came
+        .iter()
+        .zip(&written)
+        .position(|(came, written)| came != written);
+    assert_eq!(first_gap, None, "the follow left lines out");
+}
+
+/// A follower further behind than the log keeps is told so, with how many
+/// lines it missed: never a gap it does not know of.
+#[tokio::test]
+async fn a_follower_further_behind_than_the_log_keeps_is_told_how_many_it_missed() {
+    let machine = Machine::resume(Handoff::default());
+    let mut lines = machine.logs(&LogsRequest {
+        follow: Some(true),
+        tail: None,
+    });
+    for number in 0..crate::log::KEPT * 2 {
+        machine.log.write(
+            virtax_init_proto::init::Stream::Output,
+            number.to_string().as_bytes(),
+        );
+    }
+    let mut came = 0;
+    let failed = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), lines.next())
+            .await
+            .expect("the follow stands still")
+        {
+            Some(Ok(_)) => came += 1,
+            Some(Err(status)) => break status,
+            None => panic!("the follow ended after {came} lines, nothing said"),
+        }
+    };
+    assert_eq!(failed.code(), tonic::Code::DataLoss, "{failed}");
+    assert!(
+        failed
+            .message()
+            .contains(" lines were written and no longer kept"),
+        "{failed}"
+    );
+}

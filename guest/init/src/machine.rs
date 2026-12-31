@@ -1883,15 +1883,28 @@ impl Machine {
             if !follow {
                 return;
             }
+            // Each line as it is written, at the caller's own pace from those
+            // the log keeps; one that falls further behind than the log keeps
+            // is told how many lines it missed, never handed a log with a
+            // gap it does not know of (public 3176).
             loop {
-                match following.recv().await {
-                    Ok(line) => {
-                        if send.send(Ok(line)).await.is_err() {
-                            return;
+                match following.next().await {
+                    crate::log::Followed::Lines(lines) => {
+                        for line in lines {
+                            if send.send(Ok(line)).await.is_err() {
+                                return;
+                            }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    crate::log::Followed::LeftOut(left_out) => {
+                        let _ = send
+                            .send(Err(Status::data_loss(format!(
+                                "{left_out} lines were written and no longer kept before this follow read them"
+                            ))))
+                            .await;
+                        return;
+                    }
+                    crate::log::Followed::Closed => return,
                 }
             }
         });
@@ -2308,6 +2321,9 @@ for turn in itertools.count():
         assert_eq!(written.mode() & 0o777, 0o644);
     }
 }
+
+#[cfg(test)]
+mod followed;
 
 #[cfg(test)]
 mod handed;

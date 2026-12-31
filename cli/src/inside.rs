@@ -372,8 +372,21 @@ impl Logs {
         loop {
             tokio::select! {
                 line = lines.message() => match line {
-                    Ok(None) | Err(_) if self.follow => {
-                        // A followed log goes on from now: what was written while it was away is not repeated.
+                    ended @ (Ok(None) | Err(_)) if self.follow => {
+                        // A followed log goes on from now: what was written while it was away is not repeated, and
+                        // the caller is told so, never handed a log with a gap it does not know of.
+                        cx.out.status(out::Status::Warning, &match ended {
+                            Err(status) if status.code() == tonic::Code::DataLoss => format!(
+                                "the log was followed too slowly: {}; it goes on from what is written now",
+                                status.message()
+                            ),
+                            Err(status) => format!(
+                                "the log's follow broke ({}); what is written until it goes on again is not shown",
+                                status.message()
+                            ),
+                            Ok(_) => "the log's follow was ended; what is written until it goes on again is not shown"
+                                .to_owned(),
+                        });
                         request.tail = Some(0);
                         let again = async {
                             tokio::time::sleep(crate::cluster::FOLLOW_AGAIN_AFTER).await;
