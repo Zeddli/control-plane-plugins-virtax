@@ -230,9 +230,6 @@ pub struct Network {
     /// The addresses whose host's connection tracking is still to be
     /// forgotten: their nets are not written until it is.
     tracking_to_forget: BTreeSet<Ipv4Addr>,
-    /// The taps whose root the kernel would not make noqueue, said once each
-    /// until the tap is taken away.
-    root_refused: BTreeSet<TapName>,
     /// Whether the host's tracking of the machines this program does not
     /// name has been swept once, as the maps' own connections are.
     tracking_swept: bool,
@@ -579,7 +576,6 @@ impl Network {
             owners: HashMap::new(),
             last_owners,
             tracking_to_forget: BTreeSet::new(),
-            root_refused: BTreeSet::new(),
             tracking_swept: false,
             to_forget: Arc::default(),
             swept: false,
@@ -679,10 +675,9 @@ impl Network {
                 continue;
             }
             let program = Program::at_the_tap(tap.scope);
-            // A build before left the kernel's queue disciplines on it, and a
-            // tap of a machine that moved here the length it had on its way.
+            // A tap of a machine that moved here keeps the length it had on
+            // its way until its queues are settled.
             let tap_name = tap.tap.clone();
-            self.root_noqueue(&tap_name, index);
             if !tap.coming
                 && let Err(error) = self.settle(&tap_name)
             {
@@ -1286,9 +1281,6 @@ impl Network {
         )?;
         self.netlink.set(index, Change::Mtu(self.settings.mtu))?;
         quiet(&mut self.netlink, index);
-        // Before the up, so that the kernel makes no queue discipline for
-        // each of the tap's queues; on a tap already up, in place of them.
-        self.root_noqueue(name, index);
         self.netlink.set(index, Change::Up)?;
         self.look_soon(name.as_str(), index);
         let set = started.elapsed();
@@ -1331,26 +1323,6 @@ impl Network {
         // apply then finds the device made.
         self.names_with(name, scope)?;
         Ok(index)
-    }
-
-    /// Puts noqueue at the root of tap `name`, device `index`. A multi-queue
-    /// tap has 256 queues, whatever a machine uses, and the kernel gives each
-    /// a queue discipline of its own, which never holds a frame: tun never
-    /// stops a queue, it drops what its own ring of the queue cannot hold,
-    /// and that ring follows the tap's queue length whatever the root. It
-    /// saves memory and changes nothing a machine sends or receives, so a
-    /// refusal is said, once a tap, and the tap goes on with what the kernel
-    /// gave it.
-    fn root_noqueue(&mut self, name: &TapName, index: u32) {
-        if let Err(error) = self.netlink.no_queue(index)
-            && self.root_refused.insert(name.clone())
-        {
-            let why = match &error {
-                Error::Netlink { source, .. } => source.to_string(),
-                other => other.to_string(),
-            };
-            warn!(tap = %name, index, %why, "the tap's root cannot be made noqueue: it keeps the queue disciplines the kernel gives it, one for each of its queues, which hold the host's memory and change nothing the machine sends or receives");
-        }
     }
 
     /// Lets each queue of tap `name` hold as many frames as a tap as it is
@@ -1615,7 +1587,6 @@ impl Network {
     }
 
     pub fn untap(&mut self, name: &TapName) -> Result<(), Error> {
-        self.root_refused.remove(name);
         if let Some(Tapped {
             scope: Scope::Evpn(vni),
             address,
