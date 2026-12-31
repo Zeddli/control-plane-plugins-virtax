@@ -1321,6 +1321,14 @@ mod memory {
             &mut said,
         )
         .expect("the child's output is read");
+        // Past the test's capture of its output, so that a pass that did not
+        // run whole is said in the run's own output.
+        for lacking in said.lines().filter(|line| line.starts_with("LACKING ")) {
+            drop(std::io::Write::write_all(
+                &mut std::io::stderr(),
+                format!("{lacking}\n").as_bytes(),
+            ));
+        }
         let _ = child.wait();
         assert!(
             said.contains("test result: ok. 5 passed") && !said.contains("FAILED"),
@@ -1463,8 +1471,9 @@ mod memory {
     /// A copy is made into a tmpfs of its own alone: into the very place it
     /// copies from (a mount that failed leaves the disk's own directory
     /// there), and into a place that is apart but no tmpfs, nothing is
-    /// copied and it is said. One case on a tmpfs, one on the disk, so that
-    /// each of the two checks is held on its own.
+    /// copied and it is said. One case on a tmpfs, one on a disk, so that
+    /// each of the two checks is held on its own; the disk's case is said
+    /// skipped where the host has no directory on a disk to give it.
     #[test]
     #[ignore = "run inside a mount namespace of its own by what_an_image_has_under_a_place_in_memory_is_in_it_in_a_namespace_of_its_own"]
     fn inside_a_copy_goes_into_a_tmpfs_of_its_own_alone() {
@@ -1478,14 +1487,20 @@ mod memory {
             None::<&str>,
         )
         .unwrap();
-        let on_the_disk = tempfile::tempdir().unwrap();
-        assert_ne!(
-            nix::sys::statfs::statfs(on_the_disk.path())
-                .unwrap()
-                .filesystem_type(),
-            nix::sys::statfs::TMPFS_MAGIC,
-            "the test's own temporary directory is on a disk"
-        );
+        // A directory on a disk, not the host's temporary directory, which
+        // is a tmpfs on many hosts: /var/tmp, else where this test's program
+        // was built.
+        let built = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        let on_the_disk = [Some(PathBuf::from("/var/tmp")), built]
+            .into_iter()
+            .flatten()
+            .filter(|at| {
+                nix::sys::statfs::statfs(at)
+                    .is_ok_and(|found| found.filesystem_type() != nix::sys::statfs::TMPFS_MAGIC)
+            })
+            .find_map(|at| tempfile::tempdir_in(at).ok());
         let place = memory.path().join("run");
         std::fs::create_dir(&place).unwrap();
         std::fs::write(place.join("kept"), b"kept").unwrap();
@@ -1497,6 +1512,22 @@ mod memory {
             "the place it copies from, a tmpfs"
         );
         assert_eq!(std::fs::read(place.join("kept")).unwrap(), b"kept");
+        let Some(on_the_disk) = on_the_disk else {
+            // Said as ./check counts a test its host cannot run whole: to the
+            // parent, which says it on standard error, and in the file
+            // VIRTAX_CHECK_SKIPPED names.
+            let line = "LACKING disks::memory::inside_a_copy_goes_into_a_tmpfs_of_its_own_alone: the case of a place apart that is no tmpfs, for neither /var/tmp nor the test's own directory is on a disk here\n";
+            drop(std::io::Write::write_all(
+                &mut std::io::stdout(),
+                line.as_bytes(),
+            ));
+            if let Some(file) = std::env::var_os("VIRTAX_CHECK_SKIPPED")
+                && let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(file)
+            {
+                drop(std::io::Write::write_all(&mut file, line.as_bytes()));
+            }
+            return;
+        };
         assert_eq!(
             copy_into(&below, &File::open(on_the_disk.path()).unwrap(), device),
             None,
