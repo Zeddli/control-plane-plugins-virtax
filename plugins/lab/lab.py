@@ -64,11 +64,25 @@ def vx(*words, at=CONTROLS[0], seconds=180):
     raise Refused(json.loads(last) if last.startswith("{") else {"reason": last})
 
 
-def inside(machine, *command):
-    """What a command prints that is run in a machine, or None when it fails."""
+def inside(machine, *command, seconds=0):
+    """What a command prints that is run in a machine, or None when it fails.
+    With `seconds` it is run again and again for that long until it does not,
+    and when that helped, it is said what had kept it, and for how long."""
     call = [LAB / "bin/vx", "machine", "exec", machine, "--no-terminal", "--", *command]
-    done = subprocess.run(call, env=surroundings(CONTROLS[0]), stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    return done.stdout.strip() if done.returncode == 0 else None
+    began, why = time.monotonic(), None
+    while True:
+        done = subprocess.run(call, env=surroundings(CONTROLS[0]), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        late = time.monotonic() - began
+        if done.returncode == 0:
+            if why is not None:
+                say(f"  {machine} answered after {late:.1f} s. Before that: {why}")
+            return done.stdout.strip()
+        why = why or " ".join((done.stderr or done.stdout).split()) or f"vx ended with {done.returncode}"
+        if late > seconds:
+            if seconds:
+                say(f"  {machine} did not answer in {late:.0f} s: {why}")
+            return None
+        time.sleep(0.5)
 
 
 def ssh(node, command, input=b""):

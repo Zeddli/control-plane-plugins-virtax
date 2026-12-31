@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """move: a cluster on virtax's own release, with machines that run, goes over
-to this one as an operator's would: with the installer, and a cluster file
-whose `release` part names this one. Within the time it has for that it goes
-back to virtax's own release, and then over again. Now it takes up the rules
-that plugins need, and a plugin has its say, about the machines that were made
-before it, too.
+to this one as an operator's would: with this one's installer, and a cluster
+file whose `release` part names it. Within the time it has for that it goes
+back to virtax's own release, with the same installer, and then over again. Now
+it takes up the rules that plugins need, and a plugin has its say, about the
+machines that were made before it, too.
 
 The machines have to run on through all of it. A program in each writes down
 the time every second, and someone asks the cluster for its machines twice a
@@ -31,6 +31,7 @@ os.environ["MODULES"] = str(next(OURS.glob("releases/*")))
 from lab import CONTROLS, LAB, NODES, OFFICIAL, SMALL, VERSION, Refused  # noqa: E402
 from lab import booted, clear, disks, ends, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
 
+INSTALLER = LAB / "bin/virtax-install"
 MACHINES = 4
 PAYMENTS = ("--label", "team=payments")
 BEATS = ("--", "sh", "-c", "while :; do date +%s >>/tmp/beats; sleep 1; done")
@@ -71,14 +72,17 @@ def release_of(node):
 
 def start_of(machine):
     """Which start of the machine this is: another after each boot."""
-    return inside(machine, "cat", "/proc/sys/kernel/random/boot_id")
+    return inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=60)
 
 
 def longest_pause(machine):
     """The most seconds between two of the times that a machine's program
-    wrote down."""
+    wrote down. They are all there still when it takes a while to ask it."""
     longest = "awk 'NR > 1 && $1 - last > most { most = $1 - last } { last = $1 } END { print most + 0 }' /tmp/beats"
-    return int(inside(machine, "sh", "-c", longest) or 10**6)
+    found = inside(machine, "sh", "-c", longest, seconds=60)
+    if not found:
+        ends("move", False, f"{machine} does not say how it went on", str(vx("machine", "get", machine)))
+    return int(found)
 
 
 def where():
@@ -96,12 +100,12 @@ def named(release, url, raise_after):
     return path
 
 
-def goes_to(release, installer, *there):
+def goes_to(release, *there):
     """Puts a release on the cluster, and notes what that was like."""
     say(f"virtax-install up, with {release} in the cluster file:")
     before, asks, began = where(), Asks(), time.monotonic()
     asks.start()
-    code, said = installs(installer, named(release, *there))
+    code, said = installs(INSTALLER, named(release, *there))
     took, unanswered = time.monotonic() - began, asks.ends()
     (LAB / f"move-{len(rows) + 1}.said").write_text(said)
     if code:
@@ -123,7 +127,6 @@ def goes_to(release, installer, *there):
 
 
 theirs = re.search(r'(?m)^url = "(.*)"$', (LAB / "cluster.toml").read_text()).group(1)
-stock = (LAB / "bin/virtax-install").resolve()
 # Ours is served where virtax's own is not, as it is on the internet.
 host = theirs.removeprefix("http://").split(":")[0]
 serves = [sys.executable, "-m", "http.server", "8001", "--bind", host, "--directory", OURS]
@@ -141,9 +144,18 @@ for program in (OURS / "bin").iterdir():
     (LAB / "bin" / program.name).unlink(missing_ok=True)
     (LAB / "bin" / program.name).symlink_to(program)
 
-goes_to(VERSION, LAB / "bin/virtax-install", ours, 3600)
-version = vx("cluster", "version")
-waits = version["rules"] == agreed and version["raise"]["to"] > 1000 and not version["raise"].get("waitsFor")
+goes_to(VERSION, ours, 3600)
+
+
+def could():
+    """What the cluster says of its rules, once every node has said that it can
+    apply newer ones, which each does soon after it started."""
+    version = vx("cluster", "version")
+    return version if version.get("raise") and not version["raise"].get("waitsFor") else None
+
+
+version = until("every node can apply newer rules", could)
+waits = version["rules"] == agreed and version["raise"]["to"] > 1000
 try:
     install("quota")
     early = ""
@@ -151,8 +163,8 @@ except Refused as refused:
     early = f"{refused.kind}: {refused}"
 say(f"It could take up rules {version['raise']['to']} now, and waits an hour before it does. A plugin until then:", f"  {early}", "")
 
-goes_to(OFFICIAL, stock, theirs, 3600)
-goes_to(VERSION, LAB / "bin/virtax-install", ours, 0)
+goes_to(OFFICIAL, theirs, 3600)
+goes_to(VERSION, ours, 0)
 
 until("the cluster takes up the rules", lambda: rules() > 1000)
 say(f"With raise_after = 0 it does not wait, and has rules {rules()}. So quota can be installed, with {MACHINES} machines a team:")
@@ -164,9 +176,9 @@ except Refused as why:
     refused = str(why)
 say(f"  One more for team payments: {refused}", "")
 
-code, said = installs(stock, named(OFFICIAL, theirs, 0), seconds=300)
+code, said = installs(INSTALLER, named(OFFICIAL, theirs, 0), seconds=300)
 no_way_back = code != 0 and f"agreed: rules {rules()}" in " ".join(said.split())
-say(f"virtax's own {OFFICIAL} can no longer take its place. Its installer says:", *(f"  {line}" for line in said.splitlines()[-6:]), "")
+say(f"virtax's own {OFFICIAL} can no longer take its place. The installer says:", *(f"  {line}" for line in said.splitlines()[-6:]), "")
 
 same = {machine: start_of(machine) for machine in made} == starts
 paused = max(map(longest_pause, made))
