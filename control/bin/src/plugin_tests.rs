@@ -376,7 +376,7 @@ async fn a_query_is_answered_here_and_a_command_goes_to_the_log() {
     for (asked, why) in [
         (
             call("usage", &[("until", "now")]),
-            "there is no argument until: it takes from, to, team and exact",
+            "there is no argument until: it takes from, to, team, by and exact",
         ),
         (
             call("forget", &[("before", "today")]),
