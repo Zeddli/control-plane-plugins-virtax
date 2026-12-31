@@ -33,15 +33,16 @@ const TAKE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(1
 /// What a listener does once it could not take a connection.
 #[derive(Debug, PartialEq, Eq)]
 enum Untaken {
-    /// One connection was lost before it was taken: the next is taken at once.
+    /// One connection was lost before it was taken, which consumed it: the next is taken at once.
     Again,
-    /// Files or memory are short: the listener waits a moment, and says so when this is not the failure said last.
+    /// Files or memory are short, or the failure is none known: the listener waits a moment, and says so when this is
+    /// not the failure said last.
     Wait { say: bool },
-    /// The listener itself has failed: the listening ends, with this failure.
+    /// The listener itself is gone: the listening ends, with this failure.
     Ended,
 }
 
-/// Which failures a listener has said since it last took a connection, so that each is said once.
+/// Which failure a listener has said since it last took a connection, so that each is said once.
 #[derive(Default)]
 struct Taking {
     said: Option<(Option<i32>, std::io::ErrorKind)>,
@@ -53,11 +54,11 @@ impl Taking {
     }
 
     fn failed(&mut self, error: &std::io::Error) -> Untaken {
+        if listener_gone(error) {
+            return Untaken::Ended;
+        }
         if lost_before_taken(error) {
             return Untaken::Again;
-        }
-        if !short_of_room(error) {
-            return Untaken::Ended;
         }
         let this = Some((error.raw_os_error(), error.kind()));
         let say = self.said != this;
@@ -66,34 +67,55 @@ impl Taking {
     }
 }
 
-/// A connection lost before it was taken, which is no failure of the listener.
+/// A failure that means the listener itself is gone, so that no accept on it can ever succeed: its descriptor is
+/// closed or is no socket, or the socket no longer listens.
+fn listener_gone(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let gone = [
+        nix::libc::EBADF,
+        nix::libc::EINVAL,
+        nix::libc::ENOTSOCK,
+        nix::libc::EFAULT,
+    ];
+    // WSAEBADF, WSAEINVAL and WSAENOTSOCK.
+    #[cfg(windows)]
+    let gone = [10009, 10022, 10038];
+    error
+        .raw_os_error()
+        .is_some_and(|code| gone.contains(&code))
+}
+
+/// One pending connection's own failure, which accept hands over and which consumes that connection: no failure of
+/// the listener. On Linux accept also hands over the network errors of the connection it was taking, and a
+/// firewall's refusal of it (accept(2), "Error handling").
 fn lost_before_taken(error: &std::io::Error) -> bool {
     #[cfg(unix)]
     if error.raw_os_error() == Some(nix::libc::EPROTO) {
         return true;
     }
+    #[cfg(target_os = "linux")]
+    if error.raw_os_error().is_some_and(|code| {
+        [
+            nix::libc::ENETDOWN,
+            nix::libc::ENOPROTOOPT,
+            nix::libc::EHOSTDOWN,
+            nix::libc::ENONET,
+            nix::libc::EHOSTUNREACH,
+            nix::libc::EOPNOTSUPP,
+            nix::libc::ENETUNREACH,
+            nix::libc::EPERM,
+        ]
+        .contains(&code)
+    }) {
+        return true;
+    }
     matches!(
         error.kind(),
-        std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+        std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NetworkUnreachable
     )
-}
-
-/// A failure for want of files or memory, which passes as they come free.
-fn short_of_room(error: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    let shortages = [
-        nix::libc::EMFILE,
-        nix::libc::ENFILE,
-        nix::libc::ENOBUFS,
-        nix::libc::ENOMEM,
-    ];
-    // WSAEMFILE and WSAENOBUFS.
-    #[cfg(windows)]
-    let shortages = [10024, 10055];
-    error.kind() == std::io::ErrorKind::OutOfMemory
-        || error
-            .raw_os_error()
-            .is_some_and(|code| shortages.contains(&code))
 }
 
 pub fn lost() -> Failure {
@@ -1063,8 +1085,34 @@ mod taking_tests {
     }
 
     #[test]
-    fn any_other_failure_ends_the_listening() {
-        for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK, libc::EOPNOTSUPP] {
+    fn a_connection_whose_network_fails_before_it_is_taken_costs_no_wait() {
+        let mut taking = Taking::default();
+        assert_eq!(failed(&mut taking, libc::EHOSTUNREACH), Untaken::Again);
+        assert_eq!(failed(&mut taking, libc::ENETUNREACH), Untaken::Again);
+        // Linux hands these over from the connection it was taking, and a firewall's refusal of it.
+        #[cfg(target_os = "linux")]
+        for code in [
+            libc::EPERM,
+            libc::ENETDOWN,
+            libc::EHOSTDOWN,
+            libc::ENONET,
+            libc::ENOPROTOOPT,
+            libc::EOPNOTSUPP,
+        ] {
+            assert_eq!(failed(&mut taking, code), Untaken::Again, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_failure_none_knows_is_waited_out_and_said_once() {
+        let mut taking = Taking::default();
+        assert_eq!(failed(&mut taking, libc::EIO), Untaken::Wait { say: true });
+        assert_eq!(failed(&mut taking, libc::EIO), Untaken::Wait { say: false });
+    }
+
+    #[test]
+    fn only_a_listener_that_is_gone_ends_the_listening() {
+        for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK, libc::EFAULT] {
             assert_eq!(
                 failed(&mut Taking::default(), code),
                 Untaken::Ended,
