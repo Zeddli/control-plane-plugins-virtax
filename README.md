@@ -8,16 +8,18 @@ A plugin is one small WebAssembly file that takes part in virtax's control plane
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
-Three come with it. This is what they did on 54 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
+Five come with it. This is what they did on 18 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
-| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 479 MiB held. With `near` all are on one worker, which loads it once: **255 to 262 MiB** |
-| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 75 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
-| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses | Up to 116 starts and stops, while the leader is killed twice | On 52 of the 54: **the same sums** on every node, and the same as a second count from each node's log. On two a machine [hung before it began](plugins/README.md#on-real-machines) |
+| [`near`](plugins/examples/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 478 MiB held. With `near` all are on one worker, which loads it once: **255 to 263 MiB** |
+| [`spread`](plugins/examples/spread/src/lib.rs) keeps the machines of one service on different workers | Four machines of one service, while one worker has a larger machine already | virtax alone goes by memory and puts all 4 on the other worker. With `spread` there are **2 on each**: two are left if a worker is lost |
+| [`quota`](plugins/examples/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 71 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 116 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
+| [`guard`](plugins/examples/guard/src/lib.rs) keeps what has the label `protected` from being removed | A script that removes every machine with its disks | Without a plugin nothing is left. With `guard` **the database and its disk stay**, and the script is told why |
 
 - **A node of virtax's own 0.1.28 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
-- **What it costs:** on GitHub's computers a node needs 252 to 307 µs to make a machine. Each of the three plugins adds 13 to 29 % to that with an AMD processor, and 52 to 64 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
+- **What it costs:** on GitHub's computers a node needs 256 to 403 µs to make a machine. Each of the five plugins adds 12 to 45 % to that with an AMD processor, and 36 to 130 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
 - **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.28, and virtax's own tests of all that is changed here pass. [What was run](plugins/README.md#virtaxs-own-tests).
 - **A plugin can be tried first.** In shadow it is asked like any other, and its answers do not count: `vx plugin get` says [what it would have refused](plugins/README.md#trying-one).
 - **Programs use them, too:** `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate.
@@ -36,12 +38,13 @@ On a cluster that runs this build on every node, with this build's `vx`. Make a 
 ```bash
 vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
 vx plugin install --file meter.wasm
+vx plugin install --file guard.wasm
 vx plugin set quota team.blue.machines=20
 vx plugin call quota usage
 vx plugin call meter usage from=2026-12-30
 ```
 
-A machine then needs a label that says whose it is, such as `--label team=blue`: `quota` refuses one without.
+A machine then needs a label that says whose it is, such as `--label team=blue`: `quota` refuses one without. And what has the label `protected=yes` is not removed before it is taken off.
 
 [plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
 

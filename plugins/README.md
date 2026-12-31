@@ -20,7 +20,7 @@ It reads the cluster as it is at that place in the log, its own settings and its
 | --- | --- |
 | [`near`](examples/near/src/lib.rs) | Puts a machine on the worker that has the memory it shares with others of the same point |
 | [`quota`](examples/quota/src/lib.rs) | Limits the machines, the processors and the memory a team may have |
-| [`meter`](examples/meter/src/lib.rs) | Adds up the memory and the processor time each team uses |
+| [`meter`](examples/meter/src/lib.rs) | Adds up the memory and the processor time each team uses, and says what that costs |
 | [`spread`](examples/spread/src/lib.rs) | Keeps the machines of one service on different workers, so that no worker takes all of it down |
 | [`guard`](examples/guard/src/lib.rs) | Keeps machines, disks and points with a label from being removed, or for a while everything |
 | [`chaos`](examples/chaos/src/lib.rs) | Misbehaves in every way a plugin can. It is for the tests |
@@ -100,7 +100,7 @@ disk  dsk_0b9f37c2e15a4d6b9e70  orders  yes
 - Any value protects, but `no` and `false`. With `label=keep` it goes by another label.
 - `vx disk update --label` puts the labels it is given in place of all that the disk has: name the others, too.
 - A machine and its disks are removed one after the other. So a disk that is protected stays when its machine goes, and a machine that is protected can still be stopped.
-- A point takes the disks along that are frozen in it, and stays while one of them is protected.
+- A point takes the disks along that are frozen in it, and stays while one of them is protected. `guard` is told of 8 KiB of them at most: a point with more stays in any case.
 - `vx plugin set guard "frozen=we move to the new hall today"` has nothing removed at all, and whoever tries is told that. `vx plugin set guard --unset frozen` ends it.
 
 A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off, and whoever may remove a disk may take its label off.
@@ -234,7 +234,8 @@ The claim is one sentence: the same log gives the same state on every node, what
 | What | How | Where |
 | --- | --- | --- |
 | Every way to a state leads to the same one | Four logs of thousands of changes, in which plugins are installed, changed, fail and are removed: applied once, repeated on a spare copy, and by a node that starts again every few changes. The states are compared after every change | [`plugins.rs`](../cluster/tests/plugins.rs) |
-| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 53,766 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
+| So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 60,205 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
+| What a plugin says of the cluster is so | In each of the four logs, whatever the other plugins do: after every change `spread` says of each service what a count of the machines comes to, and nothing is gone that `guard` protects. At the end `meter` has the sums of a count beside it | [`plugins.rs`](../cluster/tests/plugins.rs) |
 | A plugin that is only tried changes nothing | Each of the four logs with all of its plugins in shadow, beside the same log with all of them off: what differs is what the cluster keeps of the plugins themselves | [`plugins.rs`](../cluster/tests/plugins.rs) |
 | A cluster takes up what is new in virtax, and its plugins stay as they are | In the middle of each of the four logs, with plugins on, a cluster of the build before this one goes from its rules to this one's. Every way to a state still leads to the same one, and the plugins keep their settings and rows | [`plugins.rs`](../cluster/tests/plugins.rs), [`admit_tests.rs`](../cluster/src/apply/plugin/admit_tests.rs) |
 | Nodes that agree over the network come to the same | Three control nodes, of which a follower and then the leader is stopped and started again, and a worker that joins late and is sent the whole state | [`plugins_nodes.rs`](../cluster/tests/plugins_nodes.rs) |
@@ -255,7 +256,7 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### virtax's own tests
 
-[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,627 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,638 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
 
 Some of virtax's tests of the worker do not pass every time. When this copy was still one of virtax 0.1.25, two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they were here:
 
@@ -263,48 +264,56 @@ Some of virtax's tests of the worker do not pass every time. When this copy was 
 - Now and then the tests never end. After two hours 2 of 8 jobs with 0.1.25 were still at it, and 3 of 8 with this copy.
 - One more had failed once in this copy. It failed in none of these 33 rounds of all the tests.
 
-So `check.yml` tries what failed or never ended once more, alone. If it passes then, the run counts as passed, and its page names the test.
+So `check.yml` tries what failed or never ended once more, alone. If it passes then, the run counts as passed, and its page names the test. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917192002) that was so for two of virtax's: one of the worker's tests, and one of the control node's.
 
 ### On real machines
 
-[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. Three such runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52888861070), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52892864246), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52895069286)) made 54 clusters:
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917191993) made eighteen clusters:
 
 | Demo | What it does | What came of it |
 | --- | --- | --- |
-| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 54 of 54 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 262 MiB in place of 472 to 479 |
-| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 54 of 54 there were 10 machines, the same on every control node, and 90 creates were refused |
-| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice | On 52 of 54 every control node had the same sums, and so had a count of its log by another program. On two a machine hung before it began |
-| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 54 of 54 all five were made, every control node noted the two it would have refused, and the sixth was refused |
-| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 54 of 54 all of it went as it should |
-| [`stock`](lab/stock) | Puts virtax's own 0.1.28 on the cluster, by its installer and then by hand | On 54 of 54 it was refused both ways, and the node caught up once it had this build again |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 18 of 18 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 263 MiB in place of 472 to 478 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 18 of 18 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 18 of 18 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
+| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 18 of 18 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
+| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 18 of 18 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
+| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 18 of 18 all five were made, every control node noted the two it would have refused, and the sixth was refused |
+| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 18 of 18 all of it went as it should |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.28 on the cluster, by its installer and then by hand | On 18 of 18 it was refused both ways, and the node caught up once it had this build again |
 
-`near` saves memory, and no time. Of 540 starts with it and 540 without, half took up to 0.87 s, with it and without. Six of the first and six of the second took 3 s more, but only for `vx`. In the ten we looked into, the cluster had the machine running less than one second after it was made. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s. These times are virtax's own: on 31 of the computers its release 0.1.28 started the same ten machines on a cluster of its own, and half of those 310 starts took up to 0.87 s.
+`near` saves memory, and no time. Of 180 starts with it and 180 without, half took up to 0.84 s and 0.79 s. virtax's own release 0.1.28 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.73 s. Six of the first and three of the second took 3 s more, but only for `vx`. In the seven we looked into, the cluster had the machine running within 1.1 s of making it. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s.
 
-This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's a machine seldom hangs, but it stopped `meter` twice before it began: a machine that it starts from was not running after three minutes. The second time the nodes' journals say more. Two machines that one worker booted at the same time had not started the driver through which virtax speaks to them, and the worker was still asking. Since then a demo says what such a machine wrote last, and goes on with another.
+This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A demo waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here one did, on one cluster.
 
 It runs on a computer of your own as well. [`lab/release`](lab/release) puts a release together, [`lab/up`](lab/up) starts the five machines and says what it needs for that, and `LAB=… plugins/lab/near` is one of the demos. [`lab/down`](lab/down) takes all of it away again.
 
 ## What it costs
 
-Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52888861059) measured it on six computers, on each by itself: five had an Intel Xeon 6975P-C, and one an AMD EPYC 9V74. All 1,000 machines are one team's, so `quota` and `meter` have the most to count.
+Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917192003) measured it on six computers, on each by itself: two had an AMD EPYC 7763, two an Intel Xeon 6975P-C, one an AMD EPYC 9V74 and one an Intel Xeon Platinum 8573C. All 1,000 machines are one team's, so `quota`, `meter` and `spread` have the most to count.
 
 What one node does for each of these machines, which start from one point. Every node does it. Half of the machines take up to this long without a plugin, and so much more with one:
 
-| Processor | Computers | No plugin | `near` | `quota` | `meter` | All three |
-| --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 9V74 | 1 | 307 µs | +13 % | +27 % | +29 % | +59 % |
-| Intel Xeon 6975P-C | 5 | 252 to 256 µs | +52 to 56 % | +54 to 59 % | +59 to 64 % | +115 to 120 % |
+| Processor | Computers | No plugin | `near` | `quota` | `meter` | `spread` | `guard` | All five |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AMD EPYC 7763 | 2 | 400 to 403 µs | +12 to 13 % | +21 to 22 % | +24 % | +40 to 44 % | +15 to 16 % | +86 to 94 % |
+| AMD EPYC 9V74 | 1 | 290 µs | +14 % | +25 % | +30 % | +45 % | +18 % | +91 % |
+| Intel Xeon 6975P-C | 2 | 256 to 259 µs | +53 % | +54 % | +59 % | +128 to 130 % | +45 to 46 % | +187 to 200 % |
+| Intel Xeon Platinum 8573C | 1 | 330 µs | +38 % | +44 % | +49 % | +103 % | +36 % | +167 % |
 
-The slowest 1 % of them take from 605 to 671 µs without a plugin, and from 851 to 976 µs with all three.
+The slowest 1 % of them take from 601 to 802 µs without a plugin, and from 881 to 1,330 µs with all five.
 
-What 16 clients see that make machines at once, through three control nodes on that one computer. These machines share no memory, so `near` looks at every worker and leaves the choice to virtax. Machines a second, each the middle of 15 rounds:
+What 16 clients see that make machines at once, through three control nodes on that one computer. These machines share no memory, so `near` looks at every worker and leaves the choice to the next. Machines a second, each the middle of 15 rounds:
 
-| Processor | Computers | No plugin | `near` | `quota` | `meter` | All three |
-| --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 9V74 | 1 | 1,284 | 1,100 | 1,065 | 1,025 | 893 |
-| Intel Xeon 6975P-C | 5 | 1,345 to 1,424 | 982 to 1,080 | 987 to 1,055 | 932 to 1,071 | 730 to 823 |
+| Processor | Computers | No plugin | `near` | `quota` | `meter` | `spread` | `guard` | All five |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AMD EPYC 7763 | 2 | 991 to 1,068 | 864 to 909 | 823 to 919 | 827 to 902 | 716 to 786 | 868 to 921 | 559 to 622 |
+| AMD EPYC 9V74 | 1 | 973 | 907 | 903 | 787 | 722 | 792 | 614 |
+| Intel Xeon 6975P-C | 2 | 1,341 to 1,383 | 1,019 to 1,044 | 997 to 1,045 | 1,013 to 1,024 | 735 to 756 | 1,056 to 1,070 | 559 to 571 |
+| Intel Xeon Platinum 8573C | 1 | 977 | 789 | 796 | 770 | 643 | 815 | 504 |
 
 - The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use these computers as well, so compare the figures of one row.
+- `spread` adds the most, as it is asked twice for a machine: where it goes, and once it is there. The others are asked once.
+- Among all five `spread` comes before `near`. It always has a worker to choose here, so `near` is not asked.
 - Every call gets a new memory, which the node clears first. So a plugin should ask for no more than it needs: its `build.rs` says how much.
 - With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.28.
 
@@ -312,7 +321,7 @@ What 16 clients see that make machines at once, through three control nodes on t
 
 ## Writing one
 
-This is a whole plugin, 18 KB once it is built:
+This is a whole plugin, 20 KB once it is built:
 
 ```rust
 #![no_std]
@@ -336,7 +345,7 @@ fn admit(change: &Admit, _: &Cluster) -> Verdict {
 
 To build it, copy the folder [`examples/near`](examples/near) and put this in its `src/lib.rs`. Give it its name in its `Cargo.toml` and among the members in [`examples/Cargo.toml`](examples/Cargo.toml). Its `build.rs` says how much memory it has.
 
-`machines_that_grew` are those a change makes, starts or gives more to, so a rule that looks at them never stands in the way of a change that takes less. The crate [`lockstep-plugin`](sdk/src/lib.rs) has the rest: what a plugin can read of the cluster, its rows, its calls, and a cluster made up in memory to test it on. `quota` is 350 lines with its tests.
+`machines_that_grew` are those a change makes, starts or gives more to, so a rule that looks at them never stands in the way of a change that takes less. The crate [`lockstep-plugin`](sdk/src/lib.rs) has the rest: what a plugin can read of the cluster, its rows, its calls, and a cluster made up in memory to test it on. `guard` is 256 lines with its tests.
 
 ## What is here
 
@@ -345,8 +354,8 @@ To build it, copy the folder [`examples/near`](examples/near) and put this in it
 | [`types`](types) | The messages a plugin is handed and answers with |
 | [`host`](host) | What runs a module: the checks before it is installed, the fuel, the functions it may call |
 | [`sdk`](sdk) | `lockstep-plugin` |
-| [`examples`](examples), [`built`](built) | The four plugins, and their modules for the tests |
-| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a demo of each example on them, and what becomes of a node without plugins |
+| [`examples`](examples), [`built`](built) | The plugins, and their modules for the tests |
+| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a demo of each plugin on them, and what becomes of a node without plugins |
 | [`try`](try) | virtax's own, for guest services. It has nothing to do with these plugins |
 
 Where virtax asks them is in [`cluster/src/apply/plugin`](../cluster/src/apply/plugin).
