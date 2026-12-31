@@ -201,6 +201,61 @@ async fn a_node_that_is_behind_gives_the_cluster_s_refusal() {
     assert_eq!(proposed.load(Ordering::Relaxed), 1);
 }
 
+/// What it finds wrong with a change only because it is behind, it does not
+/// refuse: a plugin was removed through another node, and its name is free.
+#[tokio::test]
+async fn a_node_that_is_behind_installs_what_was_removed_through_another() {
+    let before = Lagging::level(cluster());
+    has(&before, install(METER, &[])).await;
+    let node = Lagging::new((*before.state()).clone(), cluster());
+    let meter = has(&node, install(METER, &[])).await;
+    assert_eq!(node.caught_up.load(Ordering::Relaxed), 1);
+    let listed = listed(&node.state(), &ListRequest::default());
+    assert_eq!(listed, [meter]);
+}
+
+/// Nor does it say that there is no plugin when one was installed through
+/// another node, whether it is to be changed, given a command or asked.
+#[tokio::test]
+async fn a_node_that_is_behind_finds_what_was_installed_through_another() {
+    let ahead = Lagging::level(cluster());
+    let meter = has(&ahead, install(METER, &[])).await;
+    let behind = || Lagging::new(cluster(), (*ahead.state()).clone());
+    let caught_up = |node: &Lagging| node.caught_up.load(Ordering::Relaxed);
+
+    let node = behind();
+    let gone: Removed = changed(&node, &[], "meter", |plugin| {
+        Change::RemovePlugin(RemovePlugin { plugin })
+    })
+    .await
+    .expect("it is there");
+    assert_eq!((gone.removed, caught_up(&node)), (meter.id, 1));
+
+    let usage = CallRequest {
+        plugin: String::from("meter"),
+        call: String::from("usage"),
+        args: Vec::new(),
+    };
+    let forget = CallRequest {
+        call: String::from("forget"),
+        args: vec![Value {
+            name: String::from("before"),
+            value: String::from("2026-01-01"),
+        }],
+        ..usage.clone()
+    };
+    for request in [usage, forget] {
+        let node = behind();
+        let answer = called(&node, &[], request.clone(), Ok(())).await;
+        answer.unwrap_or_else(|refused| panic!("{}: {refused:?}", request.call));
+        assert_eq!(caught_up(&node), 1);
+        // It has it now, and need not ask the leader any more.
+        let answer = called(&node, &[], request, Ok(())).await;
+        answer.expect("it is there still");
+        assert_eq!(caught_up(&node), 1);
+    }
+}
+
 #[tokio::test]
 async fn a_plugin_is_changed_by_its_name_and_by_its_id() {
     let node = Lagging::level(cluster());

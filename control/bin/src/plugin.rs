@@ -162,21 +162,45 @@ fn settings(of: HashMap<String, String>) -> Vec<PluginSetting> {
 }
 
 /// Proposes a change to the plugins that this node, trying it on a copy of
-/// its own state, finds the cluster would take. A module is compiled there,
-/// which can take a while and is not done where calls are answered; the
-/// compiled one is kept for when the change is applied.
+/// its own state, finds the cluster would take. That may be behind, and have a
+/// plugin yet that is removed: so nothing is refused before the node has
+/// caught up and tried again.
 async fn agreed<A: prost::Message + Default + Send>(
     agrees: &impl Agrees,
     change: Change,
 ) -> Result<A, Status> {
-    let state = agrees.state();
-    let tried = change.clone();
+    if tried(agrees, &change).await.is_err() {
+        agrees.caught_up().await?;
+        tried(agrees, &change).await?;
+    }
+    agrees.propose(change).await
+}
+
+/// Tries a change on a copy of this node's state. A module is compiled there,
+/// which can take a while and is not done where calls are answered; the
+/// compiled one is kept for when the change is applied.
+async fn tried(agrees: &impl Agrees, change: &Change) -> Result<(), Status> {
+    let (state, change) = (agrees.state(), change.clone());
     let by = asked::Envelope::now(asked::caller());
-    tokio::task::spawn_blocking(move || virtax_cluster::apply::tried(&state, tried, by))
+    tokio::task::spawn_blocking(move || virtax_cluster::apply::tried(&state, change, by))
         .await
         .map_err(|error| Status::internal(error.to_string()))?
-        .map_err(failure::of_refusal)?;
-    agrees.propose(change).await
+        .map(drop)
+        .map_err(failure::of_refusal)
+}
+
+/// What `look` finds in this node's state. That may be behind, and not have a
+/// plugin yet that was installed through another node: so when it finds
+/// nothing, it looks again once the node has caught up.
+async fn looked<T>(
+    agrees: &impl Agrees,
+    look: impl Fn(&State) -> Result<T, Status>,
+) -> Result<T, Status> {
+    if let Ok(found) = look(&agrees.state()) {
+        return Ok(found);
+    }
+    agrees.caught_up().await?;
+    look(&agrees.state())
 }
 
 /// The cluster's rules have plugins, or the nodes that hold them back.
@@ -207,7 +231,7 @@ pub(crate) async fn installed(
             },
         ));
     }
-    have_plugins(&agrees.state(), controls)?;
+    looked(agrees, |state| have_plugins(state, controls)).await?;
     let mode = match Mode::try_from(request.mode) {
         Ok(Mode::On) => PluginMode::On.into(),
         Ok(Mode::Shadow) => PluginMode::Shadow.into(),
@@ -236,10 +260,11 @@ pub(crate) async fn changed<A: prost::Message + Default + Send>(
     named: &str,
     of: impl FnOnce(String) -> Change,
 ) -> Result<A, Status> {
-    let state = agrees.state();
-    have_plugins(&state, controls)?;
-    let id = found(&state, named)?.id.clone();
-    drop(state);
+    let id = looked(agrees, |state| {
+        have_plugins(state, controls)?;
+        found(state, named).map(|plugin| plugin.id.clone())
+    })
+    .await?;
     agreed(agrees, of(id)).await
 }
 
@@ -266,17 +291,21 @@ pub(crate) async fn called(
     may: Result<(), Status>,
 ) -> Result<CallAnswer, Status> {
     request.given()?;
-    let state = agrees.state();
-    have_plugins(&state, controls)?;
-    let plugin = found(&state, &request.plugin)?;
-    let mut calls = plugin.manifest.iter().flat_map(|manifest| &manifest.calls);
-    let Some(call) = calls.find(|call| call.name == request.call) else {
-        let none = virtax_cluster::apply::no_such_call(plugin, &request.call);
-        return Err(failure::of_refusal(none));
-    };
-    let command = call.command;
+    let (plugin, command) = looked(agrees, |state| {
+        have_plugins(state, controls)?;
+        let plugin = found(state, &request.plugin)?;
+        let mut calls = plugin.manifest.iter().flat_map(|manifest| &manifest.calls);
+        match calls.find(|call| call.name == request.call) {
+            Some(call) => Ok((plugin.id.clone(), call.command)),
+            None => {
+                let none = virtax_cluster::apply::no_such_call(plugin, &request.call);
+                Err(failure::of_refusal(none))
+            }
+        }
+    })
+    .await?;
     let call = CallPlugin {
-        plugin: plugin.id.clone(),
+        plugin,
         call: request.call,
         args: request
             .args
@@ -290,10 +319,9 @@ pub(crate) async fn called(
         // place in the log, which may be ahead of this node.
         true => {
             may?;
-            drop(state);
             agrees.propose(Change::CallPlugin(call)).await?
         }
-        false => queried(state, call).await?,
+        false => queried(agrees.state(), call).await?,
     };
     Ok(CallAnswer {
         rows: answer
