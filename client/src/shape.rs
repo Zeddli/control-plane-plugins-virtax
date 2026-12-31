@@ -16,6 +16,38 @@ static POOL: LazyLock<DescriptorPool> = LazyLock::new(|| {
         .expect("the control API's descriptors are compiled into this crate")
 });
 
+/// Whether a method of the control API, named by its path, takes many messages and whether it answers many.
+pub(crate) fn streaming(path: &str) -> Option<(bool, bool)> {
+    let (service, method) = path.strip_prefix('/')?.split_once('/')?;
+    let method = POOL
+        .get_service_by_name(service)?
+        .methods()
+        .find(|found| found.name() == method)?;
+    Some((method.is_client_streaming(), method.is_server_streaming()))
+}
+
+/// Every method of the control API: its path, whether it takes many messages and whether it answers many, in order.
+#[cfg(test)]
+pub(crate) fn methods() -> impl Iterator<Item = (String, bool, bool)> {
+    let mut all: Vec<(String, bool, bool)> = POOL
+        .services()
+        .flat_map(|service| {
+            service
+                .methods()
+                .map(|method| {
+                    (
+                        format!("/{}/{}", service.full_name(), method.name()),
+                        method.is_client_streaming(),
+                        method.is_server_streaming(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    all.sort();
+    all.into_iter()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShapeError {
     #[error("the control API has no message {0}")]
