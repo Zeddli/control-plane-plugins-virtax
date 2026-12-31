@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
-use lockstep_built::{CHAOS, METER, NEAR, QUOTA};
+use lockstep_built::{CHAOS, METER, NEAR, QUOTA, SPREAD};
 use lockstep_host::limits;
 use lockstep_types::place::{Placing, Why, Worker, write};
 use virtax_cluster::asked::{Envelope, enclosed, opened};
@@ -150,6 +150,7 @@ pub fn installed_and_off() -> Vec<Change> {
         ("chaos", CHAOS),
         ("quota", QUOTA),
         ("meter", METER),
+        ("spread", SPREAD),
     ];
     all.into_iter()
         .map(|(name, module)| Change {
@@ -311,6 +312,11 @@ pub const EDGE: &str = "plg-edge";
 /// nothing in the log changes. Others come and go.
 pub const COUNTS: &str = "plg-counts";
 
+/// The one that keeps machines apart from the first of a log to its end, by
+/// the label [`SERVICE`], and that nothing in the log changes either.
+pub const SPREADS: &str = "plg-spreads";
+pub const SERVICE: &str = "key-1";
+
 /// [`CHAOS`] in another file: a section that says nothing is added to it.
 fn another_chaos() -> Vec<u8> {
     let name = b"edge";
@@ -326,6 +332,7 @@ enum Module {
     Chaos,
     Quota,
     Meter,
+    Spread,
     /// One of [`WRITTEN`], [`REFUSERS`] or [`WATCHERS`]: its name, its hook
     /// and its body.
     Written(&'static str, &'static str, &'static str),
@@ -338,6 +345,7 @@ impl Module {
             Self::Chaos => "chaos",
             Self::Quota => "quota",
             Self::Meter => "meter",
+            Self::Spread => "spread",
             Self::Written(name, ..) => name,
         }
     }
@@ -349,6 +357,7 @@ impl Module {
             Self::Chaos => CHAOS.to_vec(),
             Self::Quota => QUOTA.to_vec(),
             Self::Meter => METER.to_vec(),
+            Self::Spread => SPREAD.to_vec(),
             Self::Written(name, hook, body) => written(name, version, hook, body),
         }
     }
@@ -411,6 +420,7 @@ impl Log {
     fn begins(&mut self) {
         self.one_that_counts();
         self.one_at_the_edge();
+        self.one_that_spreads();
         self.install(Module::Near, &[]);
         self.point();
         let calm_enough = [("seed", String::from("1")), ("refuses", String::from("2"))];
@@ -431,7 +441,8 @@ impl Log {
                     self.remove(plugin);
                 }
             }
-            8..=15 => self.machine(),
+            8..=14 => self.machine(),
+            15 => self.a_spread_comes_and_goes(),
             16 => self.many_wait(),
             17 => self.a_refuser_comes_and_goes(),
             18 => self.a_quota_comes_and_goes(),
@@ -487,6 +498,20 @@ impl Log {
             settings: Vec::new(),
             described: Some(model::Described {
                 name: Some(String::from("counts")),
+                ..Default::default()
+            }),
+            mode: PluginMode::On.into(),
+        }));
+    }
+
+    /// Installs a spread ahead of all others that choose workers in earnest.
+    fn one_that_spreads(&mut self) {
+        self.push(C::InstallPlugin(proto::InstallPlugin {
+            id: String::from(SPREADS),
+            module: SPREAD.to_vec(),
+            settings: set(&[("label", String::from(SERVICE))]),
+            described: Some(model::Described {
+                name: Some(String::from("spreads")),
                 ..Default::default()
             }),
             mode: PluginMode::On.into(),
@@ -688,6 +713,27 @@ impl Log {
         self.machine();
         let before = format!("2026-12-{}", 28 + self.dice.roll(4));
         self.call(plugin.clone(), "forget", &[("before", before)]);
+        self.machine();
+        self.goes(plugin);
+    }
+
+    /// Another spread is off for a while, and then goes by another label: both
+    /// times it counts all machines anew.
+    fn a_spread_comes_and_goes(&mut self) {
+        let label = |of: u64| ("label", format!("key-{of}"));
+        let one = label(self.dice.roll(12));
+        let plugin = self.install(Module::Spread, &[one]);
+        self.machine();
+        self.mode(plugin.clone(), PluginMode::Off);
+        self.some_machine_goes_on();
+        self.mode(plugin.clone(), PluginMode::On);
+        self.machine();
+        let other = label(self.dice.roll(12));
+        self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
+            plugin: plugin.clone(),
+            set: set(&[other]),
+            unset: Vec::new(),
+        }));
         self.machine();
         self.goes(plugin);
     }

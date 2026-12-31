@@ -28,12 +28,14 @@ mod log;
 mod metered;
 #[path = "plugins/paths.rs"]
 mod paths;
+#[path = "plugins/services.rs"]
+mod services;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use prost::encoding::{DecodeContext, decode_key, skip_field};
 
-use log::{COUNTS, RULES};
+use log::{COUNTS, RULES, SERVICE, SPREADS};
 use metered::{Amount, Count};
 use paths::{PATHS, Path, along, along_from, start};
 use virtax_cluster::apply::{Outcome, apply_to};
@@ -216,13 +218,15 @@ fn noted(state: &State) -> BTreeMap<String, (u64, u64)> {
 }
 
 /// Follows the log of `seed`. What its meter says at the end is what a count
-/// beside it comes to, from the log's own times, whatever else the plugins of
-/// the log do meanwhile.
+/// beside it comes to, from the log's own times, and what the one that keeps
+/// machines apart says after every change is where they are then, whatever else
+/// the plugins of the log do meanwhile.
 fn seen(seed: u64) -> Seen {
     let mut seen = Seen::default();
     let mut state = start(RULES, seed);
     let id = String::from(COUNTS);
     let meter = |state: &State| state.table::<Plugins>().get(&id).cloned();
+    let spreads = String::from(SPREADS);
     let mut count: Option<Count> = None;
     for change in log::generated(seed, STEPS) {
         let kind = kind(&change);
@@ -269,7 +273,15 @@ fn seen(seed: u64) -> Seen {
             Some(count) => count.goes_on(&state),
             None => count = meter(&state).map(|_| Count::of(&state)),
         }
+        if let Some(spread) = state.table::<Plugins>().get(&spreads) {
+            assert_eq!(spread.health, [], "{seed}: it is told of everything");
+            let there = services::there(&state, SERVICE);
+            let says = services::says_in_short(&state, SPREADS);
+            assert_eq!(says, services::in_short(&there), "{seed}: {change:?}");
+        }
     }
+    let there = services::there(&state, SERVICE);
+    assert_eq!(services::says(&state, SPREADS), there, "{seed}");
     let meter = meter(&state).expect("a meter counts to the end");
     assert_eq!(meter.health, [], "and was told of everything");
     // Two days from the last change on, in which some machines run.
@@ -452,7 +464,7 @@ fn plugins_that_are_off_do_nothing() {
             let outcome = apply_to(&mut with, change);
             assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
         }
-        assert_eq!(with.table::<Plugins>().len(), 4);
+        assert_eq!(with.table::<Plugins>().len(), 5);
         let changes = log::asked(seed, generator::generated(seed, STEPS, RULES));
         do_the_same((without, changes.clone()), (with, changes), &OF_THE_PLUGINS);
     });
