@@ -39,11 +39,12 @@ NAMED, STUCK = LAB / "stuck.json", threading.RLock()
 
 class Refused(Exception):
     """A call of vx that failed. `kind` is vx's word for it, such as forbidden,
-    exhausted or unavailable."""
+    exhausted or unavailable, and `why` what it says besides the reason."""
 
     def __init__(self, said):
         super().__init__(said.get("reason") or str(said))
         self.kind = said.get("failure", "")
+        self.why = said.get("why") or ""
 
 
 def surroundings(at):

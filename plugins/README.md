@@ -302,7 +302,7 @@ plugins/lab/down LAB                              # takes all of it away
 
 ### For hours
 
-`MINUTES=30 plugins/lab/here soak` keeps such a cluster busy with all five plugins on, while the program of one node after the other is killed. [`soak`](lab/soak) has six callers make machines, end them, change labels and settings and ask the plugins, as fast as the cluster answers. All the while nobody may be told anything but what they asked for, a refusal that has its reason, or to ask again; no team may have more than its limit; and what is protected has to be there. At the end every node has to keep the same state, row by row, and none may have grown without end. [`soak.yml`](../.github/workflows/soak.yml) does it for five hours, twice.
+`MINUTES=30 plugins/lab/here soak` keeps such a cluster busy with all five plugins on, while the program of one node after the other is killed, the next one once the last is back. [`soak`](lab/soak) has six callers make machines, end them, change labels and settings and ask the plugins, as fast as the cluster answers. All the while nobody may be told anything but what they asked for, a refusal that has its reason, or to ask again; no team may have more than its limit; and what is protected has to be there. At the end every node has to keep the same state, row by row, and none may have grown without end. [`soak.yml`](../.github/workflows/soak.yml) does it for five hours, twice.
 
 ## What it costs
 

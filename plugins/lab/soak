@@ -22,8 +22,10 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,13 @@ from lab import disks, ends, install, leader, machines, plugins, remove, say, ta
 MINUTES = float((sys.argv[1:] or [os.environ.get("MINUTES", 10)])[0])
 TEAMS = {"support": 3, "search": 5, "payments": 8}
 CALLERS, KILL_EVERY, LOOK_EVERY = 6, 45, 30
+# How long a node may take to be back, in seconds. The programs here are not
+# optimised, and on GitHub's machines one took close to two minutes to read
+# what it keeps.
+BACK_WITHIN = 300
+# Where each node is, and the port on which it hears the other nodes.
+AT = dict(line.split() for line in (LAB / "nodes").read_text().splitlines())
+HEARS = 7402
 TINY = ("--cpus", 1, "--memory", "128M")
 # What a caller may be told of a plugin, by the word that vx has for it.
 REASONS = (
@@ -46,13 +55,15 @@ AGAIN = {"unavailable", "late"}
 # What passes by itself. A worker that was starting a machine when somebody
 # stopped it says first that it runs and then that it has stopped, and it has
 # the machine's disk open for a moment more.
-SOON = (
-    "the machine cannot do this in the phase it is in",
-    "a worker has not let the disk go yet",
-)
+SOON = {
+    "machine removed": "the machine cannot do this in the phase it is in",
+    "disk removed": "a worker has not let the disk go yet",
+}
 
 counts = collections.Counter()
 wrong = []
+began = time.monotonic()
+back = []
 over = threading.Event()
 noted = threading.Lock()
 
@@ -65,7 +76,7 @@ def note(what, how=1):
 def broken(why):
     with noted:
         if len(wrong) < 20:
-            say(f"WRONG: {why}")
+            say(f"WRONG after {(time.monotonic() - began) / 60:.1f} min: {why}")
         wrong.append(why)
 
 
@@ -94,6 +105,16 @@ class Node:
         self.process = None
         self.pid = int((LAB / f"{name}.pid").read_text())
         self.call = [LAB / "bin/virtax-control", "--config"] if name in CONTROLS else [LAB / "bin/stand_in"]
+        # Held while the program is killed or started, so that nobody takes
+        # one that was killed for one that ended by itself.
+        self.changes = threading.Lock()
+
+    def ended(self):
+        """What the program said last, when it ended and nobody killed it."""
+        if runs(self.pid):
+            return None
+        last = (LAB / f"{self.name}.log").read_bytes()[-1500:].decode(errors="replace")
+        return " / ".join(re.sub(r"\x1b\[[0-9;]*m", "", last).splitlines()[-4:]) or "nothing"
 
     def kill(self):
         os.kill(self.pid, signal.SIGKILL)
@@ -108,6 +129,14 @@ class Node:
             self.process = subprocess.Popen([*self.call, LAB / f"{self.name}.toml"], stdout=log, stderr=log)
         self.pid = self.process.pid
         (LAB / f"{self.name}.pid").write_text(f"{self.pid}\n")
+
+    def back(self):
+        """Whether it has read what it keeps and hears the other nodes again."""
+        try:
+            socket.create_connection((AT[self.name], HEARS), timeout=1).close()
+            return True
+        except OSError:
+            return False
 
     def memory(self):
         """MiB that the program has in memory, or none while it is gone."""
@@ -132,19 +161,25 @@ def asks(what, *words):
     """Asks until there is an answer, through another control node when one has
     none. Gives the answer, or None for a refusal that has its reason. It gives
     False when an earlier try may have done it, and only its answer was lost."""
-    first, lost = random.randrange(len(CONTROLS)), False
-    for tried in range(240):
+    turn, lost, last = random.randrange(len(CONTROLS)), False, None
+    tries, asked = 240, time.monotonic()
+    while tries and time.monotonic() - asked < BACK_WITHIN + 60:
+        turn += 1
+        tries -= 1
         try:
-            answer = vx(*words, at=CONTROLS[(first + tried) % len(CONTROLS)], seconds=20)
+            answer = vx(*words, at=CONTROLS[turn % len(CONTROLS)], seconds=20)
             note(what)
             return answer
         except Refused as refused:
+            last = f"{refused.kind}: {refused} {refused.why}".rstrip()
             if refused.kind in AGAIN:
                 note("asked again")
                 lost = True
                 time.sleep(0.25)
                 continue
-            if what == "machine removed" and any(soon in str(refused) for soon in SOON):
+            if what in SOON and SOON[what] in str(refused):
+                # Only its worker can say that it has, and that may be away.
+                tries += 1
                 note("asked again, as it was stopping still")
                 time.sleep(0.25)
                 continue
@@ -159,9 +194,9 @@ def asks(what, *words):
                 note("asked again, as that node was behind")
                 time.sleep(0.25)
                 continue
-            broken(f"{what}: {refused.kind}: {refused} ({' '.join(map(str, words))})")
+            broken(f"{what}: {last} ({' '.join(map(str, words))})")
             return None
-    broken(f"{what}: no answer from any control node in a minute")
+    broken(f"{what}: not done after {time.monotonic() - asked:.0f} s of asking, the last time: {last} ({' '.join(map(str, words))})")
     return None
 
 
@@ -202,41 +237,72 @@ def caller(number, copied):
             if disk:
                 made = makes(disk["id"], "--label", f"team={team}", "--label", f"service={service}")
                 if made:
-                    mine.append((made, team))
+                    mine.append((made, disk["id"], team))
         elif did < 0.9 and mine:
-            machine, _ = mine.popleft()
+            machine, disk, _ = mine.popleft()
             asks("machine stopped", "machine", "stop", machine, "--force")
             for _ in range(100):
                 there = asks("machine looked at", "machine", "get", machine)
                 if not there or there.get("phase") in ("stopped", "failed"):
                     break
                 time.sleep(0.3)
-            asks("machine removed", "machine", "remove", machine, "--disks", "all")
+            # One after the other: `--disks all` does the same, and when the
+            # disk is held a moment more it ends with that, and the machine is
+            # gone already.
+            asks("machine removed", "machine", "remove", machine)
+            asks("disk removed", "disk", "remove", disk)
         elif did < 0.93 and mine:
             # The labels it is given take the place of all it has.
-            machine, of = mine[0]
+            machine, _, of = mine[0]
             asks("label changed", "machine", "update", machine, "--label", f"team={of}", "--label", f"service={service}")
         elif did < 0.96:
             asks("limit set", "plugin", "set", "quota", f"team.{team}.machines={TEAMS[team]}")
         else:
             plugin, call = chance.choice((("quota", "usage"), ("meter", "usage"), ("spread", "services")))
             asks("plugin asked", "plugin", "call", plugin, call)
-    for machine, _ in mine:
+    for machine, *_ in mine:
         remove(machine)
 
 
 def kills(nodes):
-    """Kills one node after the other, never two at once, as three control
-    nodes can do without one."""
+    """Kills one node after the other, and the next one only once the last is
+    back: three control nodes can do without one of them, and two workers
+    without one, but not without two. A worker that has not been heard for
+    half a minute is dead to the cluster, and with both of them dead no
+    machine can be made, which is right and no fault to be found."""
     while not over.wait(KILL_EVERY * random.uniform(0.6, 1.4)):
         node = random.choice(nodes)
         leads = node.name == leader([name for name in CONTROLS if name != node.name])
-        node.kill()
-        note("control node killed" if node.name in CONTROLS else "worker killed")
-        if leads:
-            note("of them, the one that led")
-        over.wait(random.uniform(1, 12))
-        node.start()
+        with node.changes:
+            node.kill()
+            note("control node killed" if node.name in CONTROLS else "worker killed")
+            if leads:
+                note("of them, the one that led")
+            over.wait(random.uniform(1, 12))
+            node.start()
+        started = time.monotonic()
+        while not node.back():
+            if time.monotonic() - started > BACK_WITHIN:
+                broken(f"{node.name} is not back {BACK_WITHIN} s after it was started again")
+                break
+            if over.wait(0.2):
+                break
+        else:
+            back.append(time.monotonic() - started)
+
+
+def restarts(nodes):
+    """Starts a program again that ended though nobody killed it, as systemd
+    does on a server. That it ended is wrong all the same."""
+    while not over.wait(1):
+        for node in nodes:
+            if node.changes.acquire(blocking=False):
+                try:
+                    if last := node.ended():
+                        broken(f"{node.name} ended by itself. It said last: {last}")
+                        node.start()
+                finally:
+                    node.changes.release()
 
 
 def looks(nodes, protected):
@@ -276,7 +342,7 @@ say(f"{', '.join(sorted(plugins()))} are on. {CALLERS} callers for {MINUTES:g} m
 
 began = time.monotonic()
 threads = [threading.Thread(target=caller, args=(number, of), daemon=True) for number in range(CALLERS)]
-threads.append(threading.Thread(target=kills, args=(nodes,), daemon=True))
+threads += [threading.Thread(target=does, args=(nodes,), daemon=True) for does in (kills, restarts)]
 for thread in threads:
     thread.start()
 told = 0
@@ -362,11 +428,17 @@ page = table(
 )
 say("")
 page += "\n\n" + table(["what", "how often"], *([what, f"{many:,}"] for what, many in sorted(counts.items(), key=lambda one: -one[1])))
+if back:
+    how_long = f"A node that was killed was back {sorted(back)[len(back) // 2]:.1f} s after it was started again, and after {max(back):.1f} s at most."
+    say("", how_long)
+    page += f"\n\n{how_long}"
 if MINUTES >= 30:
     for name in NODES:
         if memory[1][name] > memory[0][name] * 1.5 + 32:
             broken(f"{name} grew from {memory[0][name]:.0f} to {memory[1][name]:.0f} MiB")
 killed = counts["control node killed"] + counts["worker killed"]
+# How often each kind of it came, as only the first ones are shown in full.
+kinds = [f"- {many} times: {why}" for why, many in collections.Counter(re.sub(r"after \d+ s of|(dsk|mch)_\w+| \(.*", "", why) for why in wrong).most_common(20)]
 changes = next(iter(places)) if len(places) == 1 else None
 ends(
     "soak",
@@ -374,5 +446,5 @@ ends(
     f"in {MINUTES:g} minute{'s' * (MINUTES != 1)} {counts['machine made']:,} machines were made and removed with all five plugins on, while a node was "
     f"killed {'once' if killed == 1 else f'{killed} times'}. Of {sum(counts.values()):,} answers {len(wrong)} were wrong, and after {changes or 0:,} changes "
     f"the {len(NODES)} nodes {'keep the same state, row by row' if not differ else 'do not keep the same state'}",
-    page + ("\n\n" + "\n".join(f"- {why}" for why in wrong[:20]) if wrong else ""),
+    page + ("\n\n" + "\n".join([*kinds, "", *(f"- {why}" for why in wrong[:20])]) if wrong else ""),
 )
