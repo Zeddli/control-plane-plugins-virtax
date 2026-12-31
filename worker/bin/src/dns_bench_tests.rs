@@ -4,7 +4,6 @@
 //! that says figures and judges nothing: run alone, as root, on each build
 //! compared.
 
-use std::future::Future;
 use std::process::Command;
 
 use super::*;
@@ -37,23 +36,18 @@ impl Cluster for Held {
 
     fn register(&self, _change: crate::state::Change) {}
 
-    fn decide(
-        &self,
-        _change: crate::state::Change,
-    ) -> impl Future<Output = Result<(), String>> + Send {
-        async { Ok(()) }
+    async fn decide(&self, _change: crate::state::Change) -> Result<(), String> {
+        Ok(())
     }
 
-    fn grant(
+    async fn grant(
         &self,
         _layer: &crate::state::AnyLayer,
-    ) -> impl Future<Output = Result<crate::state::Placed, crate::state::Refused>> + Send {
-        async { Err(crate::state::Refused::NoSuchMachine("none".into())) }
+    ) -> Result<crate::state::Placed, crate::state::Refused> {
+        Err(crate::state::Refused::NoSuchMachine("none".into()))
     }
 
-    fn usage(&self, _usage: virtax_cluster::Usage) -> impl Future<Output = ()> + Send {
-        async {}
-    }
+    async fn usage(&self, _usage: virtax_cluster::Usage) {}
 
     fn directory(&self) -> Directory {
         Directory::new(&self.agreed, "worker-0")
