@@ -68,7 +68,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Arrival::Overtaken(now) => println!("someone wanted it {} meanwhile", now.wanted),
     }
 
-    operated.stop().force().wait().await?;
+    // Removed once it has stopped: while it stops, it refuses to be removed.
+    match operated.stop().force().wait().await? {
+        Arrival::Arrived(_) => {}
+        other => return Err(format!("the machine did not stop: {other:?}").into()),
+    }
     operated.remove().await?;
     watching.await?;
     client.disk(&boot).remove().await?;

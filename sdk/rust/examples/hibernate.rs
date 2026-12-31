@@ -32,8 +32,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     match sleeper.hibernate().wait().await? {
         Arrival::Arrived(_) => println!("{} sleeps, using no worker", machine.id),
-        Arrival::CalledOff { why, .. } => println!("it runs on, because {why}"),
-        Arrival::Overtaken(now) => println!("someone wanted it {} meanwhile", now.wanted),
+        Arrival::CalledOff { why, .. } => return Err(format!("it runs on, because {why}").into()),
+        Arrival::Overtaken(now) => {
+            return Err(format!("someone wanted it {} meanwhile", now.wanted).into());
+        }
     }
 
     let point = sleeper.capture().name("taken while asleep").await?;
@@ -51,7 +53,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(other) => return Err(other.into()),
     }
 
-    sleeper.stop().force().wait().await?;
+    // Removed once it has stopped: while it stops, it refuses to be removed.
+    match sleeper.stop().force().wait().await? {
+        Arrival::Arrived(_) => {}
+        other => return Err(format!("the machine did not stop: {other:?}").into()),
+    }
     sleeper.remove().await?;
     client.point(&point).remove().await?;
     client.disk(&boot).remove().await?;
