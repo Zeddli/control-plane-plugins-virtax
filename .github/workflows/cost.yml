@@ -12,7 +12,7 @@ name: Cost
 on:
   workflow_dispatch:
   push:
-    branches: [lockstep]
+    branches: [lockstep, next]
     paths-ignore:
       - "**.md"
       - "plugins/lab/**"

@@ -9,7 +9,7 @@ name: Lab
 on:
   workflow_dispatch:
   push:
-    branches: [lockstep]
+    branches: [lockstep, next]
     paths-ignore: ["**.md", ".github/workflows/agree.yml", ".github/workflows/cost.yml", ".github/workflows/check.yml"]
 
 # A push waits for the run of the one before it, which goes on to its end.
