@@ -6,8 +6,11 @@
 # other node, with the plugins in it, but only says that a machine runs.
 #
 # usage: plugins/lab/here [DEMO...]
-#   DEMO   quota, spread, guard or shadow, shown one after the other. Without
-#          one a shell opens in which vx speaks to the cluster.
+#   DEMO   quota, spread, guard or shadow, shown one after the other, or soak,
+#          which keeps the cluster busy for MINUTES. Without one a shell opens
+#          in which vx speaks to the cluster.
+#
+# With KEEP=FOLDER what the nodes and the demos said is left there.
 #
 # It wants Linux, Rust, a C compiler and Python 3, and builds what is not
 # built yet. When the shell or the last demo ends, the cluster is taken away.
@@ -15,8 +18,8 @@ set -euo pipefail
 
 for demo in "$@"; do
     case $demo in
-    quota | spread | guard | shadow) ;;
-    *) echo "usage: plugins/lab/here [quota|spread|guard|shadow]..." >&2; exit 2 ;;
+    quota | spread | guard | shadow | soak) ;;
+    *) echo "usage: plugins/lab/here [quota|spread|guard|shadow|soak]..." >&2; exit 2 ;;
     esac
 done
 cd "$(dirname "$0")/../.."
@@ -26,14 +29,22 @@ cd "$(dirname "$0")/../.."
 export CARGO_PROFILE_DEV_DEBUG=0
 cargo build --locked --target-dir target -p virtax-control -p virtax-cli \
     --bin virtax-control --bin vx --example stand_in
+# What holds the states against each other that the nodes keep.
+[[ " $* " != *" soak "* ]] ||
+    cargo build --locked --target-dir target -p virtax-cluster --features keeper-rig --example kept_state --example same
 (cd plugins/examples && cargo build --locked --target-dir target --release --target wasm32v1-none)
 
 lab=$(mktemp -d)
 away() {
+    if [ -n "${KEEP:-}" ]; then
+        mkdir -p "$KEEP"
+        cp "$lab"/*.log "$lab"/*.json "$KEEP/" || true
+    fi
     # Nothing of it is kept, so nothing has to end in order. What bash has to
-    # say of programs that were killed is no news here.
+    # say of programs that were killed is no news here. A node that `soak` has
+    # started again is no job of this shell, but its number is there.
     exec 2>/dev/null
-    kill -KILL $(jobs -p) || true
+    kill -KILL $(jobs -p) $(cat "$lab"/*.pid) || true
     wait || true
     rm -rf "$lab"
 }
@@ -52,7 +63,7 @@ soon() {
 }
 
 mkdir "$lab/bin" "$lab/.virtax-state"
-ln -s "$PWD"/target/debug/{vx,virtax-control,examples/stand_in} "$lab/bin/"
+ln -s "$PWD"/target/debug/{vx,virtax-control,examples/stand_in,examples/kept_state,examples/same} "$lab/bin/"
 export PATH="$lab/bin:$PATH" LAB="$lab" MODULES="$PWD/plugins/examples/target/wasm32v1-none/release"
 
 echo "ctl-0 127.77.0.10

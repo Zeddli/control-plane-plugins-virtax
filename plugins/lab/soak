@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""soak: a cluster with all five plugins on is kept busy for as long as it is
+told to. Several teams make machines, stop and remove them, change labels, ask
+the plugins and change their settings, each through whichever control node
+comes next. Every now and then the program of a node is killed with SIGKILL, a
+control node's as well as a worker's, and started again some seconds later.
+
+All the while it has to hold that nobody is answered anything but what they
+asked for, a refusal of a plugin that has a reason for it, or that they should
+ask again; that no team has more than its limit, whichever node one asks; and
+that what is protected is there. At the end every node has to keep the same
+state, row by row, and none may have grown without end.
+
+usage: LAB=... plugins/lab/soak [MINUTES]
+  LAB       a cluster that plugins/lab/here started, which has a program for
+            each node here, and stand-ins for workers
+  MINUTES   10, unless it is given here or as MINUTES=...
+"""
+
+import collections
+import json
+import os
+import pathlib
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from lab import CONTROLS, IDLE, LAB, NODES, Refused
+from lab import disks, ends, install, leader, machines, plugins, remove, say, table, until, vx
+
+MINUTES = float((sys.argv[1:] or [os.environ.get("MINUTES", 10)])[0])
+TEAMS = {"red": 3, "green": 5, "blue": 8}
+CALLERS, KILL_EVERY, LOOK_EVERY = 6, 45, 30
+TINY = ("--cpus", 1, "--memory", "128M")
+# What a caller may be told of a plugin, by the word that vx has for it.
+REASONS = (
+    "the plugin quota refused it: team",
+    "the plugin guard refused it:",
+)
+AGAIN = {"unavailable", "late"}
+# What passes by itself. A worker that was starting a machine when somebody
+# stopped it says first that it runs and then that it has stopped, and it has
+# the machine's disk open for a moment more.
+SOON = (
+    "the machine cannot do this in the phase it is in",
+    "a worker has not let the disk go yet",
+)
+
+counts = collections.Counter()
+wrong = []
+over = threading.Event()
+noted = threading.Lock()
+
+
+def note(what, how=1):
+    with noted:
+        counts[what] += how
+
+
+def broken(why):
+    with noted:
+        if len(wrong) < 20:
+            say(f"WRONG: {why}")
+        wrong.append(why)
+
+
+def kept_by(name):
+    """The state that a node keeps, whose program is not running: what the
+    copy of it says of itself."""
+    keeps = LAB / name / "control" if name in CONTROLS else LAB / name
+    with tempfile.TemporaryDirectory() as copy:
+        shutil.copytree(keeps / "state.rows", f"{copy}/state.rows")
+        done = subprocess.run([LAB / "bin/kept_state", copy, LAB / f"{name}.state"], capture_output=True, text=True)
+    return json.loads(done.stdout) if done.returncode == 0 else {"applied": None, "why": done.stderr.strip()}
+
+
+def runs(pid):
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+class Node:
+    """The program of a node, which this can kill and start again."""
+
+    def __init__(self, name):
+        self.name = name
+        self.process = None
+        self.pid = int((LAB / f"{name}.pid").read_text())
+        self.call = [LAB / "bin/virtax-control", "--config"] if name in CONTROLS else [LAB / "bin/stand_in"]
+
+    def kill(self):
+        os.kill(self.pid, signal.SIGKILL)
+        if self.process:
+            self.process.wait()
+        # The first ones are not this program's to wait for.
+        while runs(self.pid):
+            time.sleep(0.01)
+
+    def start(self):
+        with open(LAB / f"{self.name}.log", "ab") as log:
+            self.process = subprocess.Popen([*self.call, LAB / f"{self.name}.toml"], stdout=log, stderr=log)
+        self.pid = self.process.pid
+        (LAB / f"{self.name}.pid").write_text(f"{self.pid}\n")
+
+    def memory(self):
+        """MiB that the program has in memory, or none while it is gone."""
+        try:
+            text = pathlib.Path(f"/proc/{self.pid}/status").read_text()
+        except FileNotFoundError:
+            return None
+        return next((int(line.split()[1]) / 1024 for line in text.splitlines() if line.startswith("VmRSS")), None)
+
+    def keeps(self):
+        """MiB of files the node keeps."""
+        kept = 0
+        for path in (LAB / self.name).rglob("*"):
+            try:
+                kept += path.stat().st_blocks * 512
+            except FileNotFoundError:
+                pass
+        return kept / 2**20
+
+
+def asks(what, *words):
+    """Asks until there is an answer, through another control node when one has
+    none. Gives the answer, or None for a refusal that has its reason. It gives
+    False when an earlier try may have done it, and only its answer was lost."""
+    first, lost = random.randrange(len(CONTROLS)), False
+    for tried in range(240):
+        try:
+            answer = vx(*words, at=CONTROLS[(first + tried) % len(CONTROLS)], seconds=20)
+            note(what)
+            return answer
+        except Refused as refused:
+            if refused.kind in AGAIN:
+                note("asked again")
+                lost = True
+                time.sleep(0.25)
+                continue
+            if what == "machine removed" and any(soon in str(refused) for soon in SOON):
+                note("asked again, as it was stopping still")
+                time.sleep(0.25)
+                continue
+            if any(reason in str(refused) for reason in REASONS):
+                note(f"{what}: refused by a plugin")
+                return False if lost else None
+            if lost and refused.kind in ("missing", "conflict"):
+                return False
+            broken(f"{what}: {refused.kind}: {refused} ({' '.join(map(str, words))})")
+            return None
+    broken(f"{what}: no answer from any control node in a minute")
+    return None
+
+
+def makes(disk, *labels):
+    """A machine that starts from this disk, or None when a plugin refused it."""
+    made = asks("machine made", "machine", "create", disk, *labels, *TINY, *IDLE)
+    if made is False:
+        there = asks("machines looked through", "machine", "list")["machines"]
+        made = next((one for one in there if disk in json.dumps(one)), None)
+        if made:
+            note("machine made, though the answer was lost")
+    return made and made["id"]
+
+
+def caller(number, copied):
+    """One of those that make machines and end them, all day long."""
+    chance = random.Random(number)
+    mine = collections.deque()
+    while not over.is_set():
+        team = chance.choice(list(TEAMS))
+        service = chance.choice(("web", "queue", "batch"))
+        did = chance.random()
+        if did < 0.5:
+            disk = asks("disk copied", "disk", "copy", copied)
+            if disk:
+                made = makes(disk["id"], "--label", f"team={team}", "--label", f"service={service}")
+                if made:
+                    mine.append((made, team))
+                else:
+                    asks("disk removed", "disk", "remove", disk["id"])
+        elif did < 0.9 and mine:
+            machine, _ = mine.popleft()
+            asks("machine stopped", "machine", "stop", machine, "--force")
+            for _ in range(100):
+                there = asks("machine looked at", "machine", "get", machine)
+                if not there or there.get("phase") in ("stopped", "failed"):
+                    break
+                time.sleep(0.3)
+            asks("machine removed", "machine", "remove", machine, "--disks", "all")
+        elif did < 0.93 and mine:
+            # The labels it is given take the place of all it has.
+            machine, of = mine[0]
+            asks("label changed", "machine", "update", machine, "--label", f"team={of}", "--label", f"service={service}")
+        elif did < 0.96:
+            asks("limit set", "plugin", "set", "quota", f"team.{team}.machines={TEAMS[team]}")
+        else:
+            plugin, call = chance.choice((("quota", "usage"), ("meter", "usage"), ("spread", "services")))
+            asks("plugin asked", "plugin", "call", plugin, call)
+    for machine, _ in mine:
+        remove(machine)
+
+
+def kills(nodes):
+    """Kills one node after the other, never two at once, as three control
+    nodes can do without one."""
+    while not over.wait(KILL_EVERY * random.uniform(0.6, 1.4)):
+        node = random.choice(nodes)
+        leads = node.name == leader([name for name in CONTROLS if name != node.name])
+        node.kill()
+        note("control node killed" if node.name in CONTROLS else "worker killed")
+        if leads:
+            note("of them, the one that led")
+        over.wait(random.uniform(1, 12))
+        node.start()
+
+
+def looks(nodes, protected):
+    """Looks at every control node for what always has to hold."""
+    for at in CONTROLS:
+        try:
+            there = machines(at=at)
+            says = vx("plugin", "list", at=at)["plugins"]
+        except Refused:
+            continue
+        wanted = collections.Counter(one["labels"].get("team") for one in there if one.get("wanted") == "running")
+        for team, limit in TEAMS.items():
+            if wanted[team] > limit:
+                broken(f"team {team} has {wanted[team]} machines on {at}, and may have {limit}")
+        if protected not in {one["id"] for one in there}:
+            broken(f"the protected machine is gone on {at}")
+        if off := [one["name"] for one in says if not one["enabled"]]:
+            broken(f"{off} is off on {at}")
+        note("looks")
+    return {node.name: (node.memory(), node.keeps()) for node in nodes}
+
+
+for plugin, *settings in (
+    ("quota", "default.machines=1", *(f"team.{team}.machines={limit}" for team, limit in TEAMS.items())),
+    ("meter",),
+    ("spread",),
+    ("guard",),
+    ("near",),
+):
+    install(plugin, *settings)
+[of] = disks(1)
+[boot] = disks(1, of)
+protected = vx("machine", "create", boot, "--label", "protected=yes", "--label", "team=ops", *TINY, *IDLE)["id"]
+nodes = [Node(name) for name in NODES]
+sizes = [looks(nodes, protected)]
+say(f"{', '.join(sorted(plugins()))} are on. {CALLERS} callers for {MINUTES:g} minutes, and a node is killed every {KILL_EVERY} s or so.")
+
+began = time.monotonic()
+threads = [threading.Thread(target=caller, args=(number, of), daemon=True) for number in range(CALLERS)]
+threads.append(threading.Thread(target=kills, args=(nodes,), daemon=True))
+for thread in threads:
+    thread.start()
+told = 0
+while (ran := time.monotonic() - began) < MINUTES * 60:
+    time.sleep(LOOK_EVERY if MINUTES > 5 else 5)
+    sizes.append(looks(nodes, protected))
+    if ran - told > 300:
+        told = ran
+        most = max((memory for memory, _ in sizes[-1].values() if memory), default=0)
+        say(f"  {ran / 60:4.0f} min: {counts['machine made']} machines made, {counts['asked again']} asked again, {most:.0f} MiB at most, {len(wrong)} wrong")
+over.set()
+for thread in threads:
+    thread.join(timeout=600)
+    if thread.is_alive():
+        broken("a caller or the killing does not come to its end")
+
+# Quiet again, every node has all of it, and says the same.
+def answers(at):
+    return json.dumps(
+        [
+            sorted((one["id"], one.get("wanted"), sorted(one["labels"].items())) for one in machines(at=at)),
+            sorted(disk["id"] for disk in vx("disk", "list", at=at)["disks"]),
+            *(vx("plugin", "call", *asked, at=at)["rows"] for asked in (("quota", "usage"), ("spread", "services"))),
+            [(one["name"], one["version"], one["enabled"]) for one in vx("plugin", "list", at=at)["plugins"]],
+        ]
+    )
+
+
+def agree():
+    try:
+        return len({answers(at) for at in CONTROLS}) == 1
+    except Refused:
+        return False
+
+
+until("every control node says the same", agree, seconds=120)
+left = [one for one in machines() if one["id"] != protected]
+if left:
+    broken(f"{len(left)} machines were left behind")
+try:
+    vx("machine", "stop", protected, "--force", "--wait")
+    vx("machine", "remove", protected, "--disks", "all")
+    broken("the protected machine could be removed")
+except Refused as refused:
+    if REASONS[1] not in str(refused):
+        broken(f"the protected machine: {refused}")
+
+# What each keeps, held against the others' once all have stopped at the same
+# place in the log. One that was stopped later may have a change more.
+for tried in range(10):
+    for node in nodes:
+        node.kill()
+    states = {node.name: kept_by(node.name) for node in nodes}
+    for node in nodes:
+        node.start()
+    until("the cluster answers again", leader)
+    places = {one["applied"] for one in states.values()}
+    if len(places) == 1 and None not in places:
+        break
+    time.sleep(5)
+else:
+    broken(f"the nodes keep no state of the same place in the log: {states}")
+first, *others = NODES
+differ = [
+    name
+    for name in others
+    if subprocess.run([LAB / "bin/same", LAB / f"{first}.state", LAB / f"{name}.state"], capture_output=True).returncode
+]
+if differ:
+    broken(f"{', '.join(differ)} keep another state than {first}")
+
+# A program may not grow with the time it runs. Half of that is held against
+# the other half, since each begins small, and again after it was killed.
+def most(which, of):
+    return {name: max((size[name][which] for size in of if size[name][which]), default=0.0) for name in NODES}
+
+
+half = len(sizes) // 2
+memory, kept = (most(0, sizes[:half]), most(0, sizes[half:])), (most(1, sizes[:half]), most(1, sizes[half:]))
+page = table(
+    ["node", "memory in the first half", "in the second", "files in the first half", "in the second"],
+    *([name, *(f"{amount[name]:.0f} MiB" for amount in (*memory, *kept))] for name in NODES),
+)
+say("")
+page += "\n\n" + table(["what", "how often"], *([what, f"{many:,}"] for what, many in sorted(counts.items(), key=lambda one: -one[1])))
+if MINUTES >= 30:
+    for name in NODES:
+        if memory[1][name] > memory[0][name] * 1.5 + 32:
+            broken(f"{name} grew from {memory[0][name]:.0f} to {memory[1][name]:.0f} MiB")
+killed = counts["control node killed"] + counts["worker killed"]
+changes = next(iter(places)) if len(places) == 1 else None
+ends(
+    "soak",
+    not wrong and changes and counts["machine made"] and killed,
+    f"in {MINUTES:g} minute{'s' * (MINUTES != 1)} {counts['machine made']:,} machines were made and removed with all five plugins on, while a node was "
+    f"killed {'once' if killed == 1 else f'{killed} times'}. Of {sum(counts.values()):,} answers {len(wrong)} were wrong, and after {changes or 0:,} changes "
+    f"the {len(NODES)} nodes {'keep the same state, row by row' if not differ else 'do not keep the same state'}",
+    page + ("\n\n" + "\n".join(f"- {why}" for why in wrong[:20]) if wrong else ""),
+)
