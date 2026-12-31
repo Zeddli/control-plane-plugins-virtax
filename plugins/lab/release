@@ -7,7 +7,8 @@
 #
 # usage: plugins/lab/release PROGRAMS OUT
 #   PROGRAMS   a folder with this build's virtax-control, virtax-worker,
-#              virtax-ingress, vx and metered
+#              virtax-ingress, vx and metered. `own` makes virtax's release as
+#              it is, with nothing of this build, to hold ours against
 #   OUT        gets releases/0.1.28-lockstep, to be served over HTTP, and bin:
 #              vx, metered and, of virtax's own, virtax-install and the control
 #              program, as virtax-control-stock
@@ -17,6 +18,7 @@ programs=${1:?usage: plugins/lab/release PROGRAMS OUT}
 out=${2:?usage: plugins/lab/release PROGRAMS OUT}
 official=0.1.28
 version=$official-lockstep
+[ "$programs" != own ] || version=$official
 from=${VIRTAX_RELEASES:-https://storage.googleapis.com/virtax-releases}/releases/$official
 installer=virtax-install-linux-x86_64
 server=virtax-server-linux-x86_64.tar.gz
@@ -42,6 +44,17 @@ fetched "$installer" "$scratch"
 fetched virtax-guest-x86_64.tar.gz "$release"
 fetched "$(sed -n 's/.*"host_module_deb": *"\([^"]*\)".*/\1/p' "$scratch/manifest.json")" "$release"
 install -m 0755 "$scratch/$installer" "$out/bin/virtax-install"
+
+if [ "$programs" = own ]; then
+    fetched vx-linux-x86_64.tar.gz "$scratch"
+    mkdir "$scratch/vx"
+    tar -xzf "$scratch/vx-linux-x86_64.tar.gz" -C "$scratch/vx"
+    install -m 0755 "$(find "$scratch/vx" -type f -name vx)" "$out/bin/vx"
+    cp "$scratch/SHA256SUMS" "$scratch/manifest.json" "$scratch/$server" "$release/"
+    echo "release $version, as virtax made it"
+    exit 0
+fi
+
 install -m 0755 "$programs/vx" "$programs/metered" "$out/bin/"
 
 tar -xzf "$scratch/$server" -C "$scratch/server"

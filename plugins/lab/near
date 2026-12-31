@@ -8,17 +8,22 @@ counts is how many workers had to load it, how much memory the workers hold in
 the end, and how long each start took. Each round has a point of its own, whose
 memory no worker holds when the round begins.
 
-usage: LAB=... plugins/lab/near
+usage: LAB=... plugins/lab/near [--own]
+  --own   on a cluster of virtax's own release (plugins/lab/release own), which
+          knows no plugins: the round without one, and nothing else. It says
+          what of the times is virtax's.
 """
 
 import json
 import re
 import struct
+import sys
 import time
 
 from lab import LAB, SMALL, WORKERS
 from lab import clear, disks, ends, events_of, inside, install, plugins, point_of, say, ssh, table, until, vx
 
+OWN = sys.argv[1:] == ["--own"]
 MACHINES = 10
 # What the machine a point is taken of has written to its memory, in MiB: bytes
 # that nobody can guess, so each of them has to be loaded.
@@ -108,12 +113,20 @@ def told(name, found):
 
 
 clear()
-if "near" in plugins():
+if not OWN and "near" in plugins():
     vx("plugin", "remove", "near")
 say(f"{MACHINES} machines from one point, whose machine had written {WRITTEN} MiB to its memory. How long each took:", "")
 alone = round_of()
 rows = [told("without the plugin", alone)]
 clear()
+if OWN:
+    took = ", ".join(f"{took:.2f}" for took in sorted(took for _, took, _ in alone[0]))
+    ends(
+        "own",
+        rows[0][2] == f"{len(WORKERS)} workers",
+        f"on virtax's own release the {MACHINES} starts took {took} s, and the machines take {rows[0][3]}",
+        table(["", "machines", "point loaded by", "memory held", "all ten starts"], ("virtax's own release", *rows[0][1:])),
+    )
 install("near")
 near = round_of()
 rows.append(told("with the plugin near", near))

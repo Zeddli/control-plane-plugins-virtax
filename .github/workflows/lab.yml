@@ -249,6 +249,20 @@ jobs:
           FAILED: ${{ job.status == 'failure' && 'yes' || '' }}
         run: plugins/lab/logs said
 
+      # What of these times is virtax's: the same ten starts on its own
+      # release, on the same computer. No demo hangs on it.
+      - name: The same starts on virtax's own release
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          plugins/lab/down "$LAB"
+          { plugins/lab/release own "$RUNNER_TEMP/own" && plugins/lab/up "$RUNNER_TEMP/own" "$LAB"; } 2>&1 | tee said/own.up
+          script -qefc "plugins/lab/near --own" -O said/own -T said/own.timing
+        env:
+          UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.processor.outputs.fits }}
         with:
