@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""stock: virtax's own 0.1.25, which knows nothing of plugins, meets a cluster
-that has them. First somebody runs virtax's installer to put 0.1.25 on this
+"""stock: virtax's own 0.1.28, which knows nothing of plugins, meets a cluster
+that has them. First somebody runs virtax's installer to put 0.1.28 on this
 cluster: it has to refuse, and to say why. Then one of the three control nodes
-is given the program of 0.1.25 by hand. That program could not apply the log as
+is given the program of 0.1.28 by hand. That program could not apply the log as
 the others do: it has to leave the node's state alone and say so, while the
 others go on. With this build back the node has to catch up.
 
@@ -24,10 +24,10 @@ SAYS = re.compile(
 
 
 def installed():
-    """How virtax's own installer ends when it is to put its own 0.1.25 on
+    """How virtax's own installer ends when it is to put its own 0.1.28 on
     this cluster, and what it says is wrong."""
     cluster = (LAB / "cluster.toml").read_text()
-    asked = re.sub(r"\[release\]\n(.+\n)+", '[release]\nversion = "0.1.25"\n', cluster, count=1)
+    asked = re.sub(r"\[release\]\n(.+\n)+", '[release]\nversion = "0.1.28"\n', cluster, count=1)
     # The installer looks at this one first, and refuses it as it cannot read
     # what this cluster's release knows. An operator's file rarely has it.
     asked = re.sub(r"raise_after = .*\n", "", asked)
@@ -69,7 +69,7 @@ clear()
 if "quota" not in plugins():
     install("quota")
 
-say("virtax's own installer is to put its own 0.1.25 on this cluster. It says:")
+say("virtax's own installer is to put its own 0.1.28 on this cluster. It says:")
 code, installer = installed()
 say(*(f"  {line}" for line in installer.splitlines()), f"  and ends with {code}.", "")
 
@@ -79,7 +79,7 @@ node = next(name for name in CONTROLS if name != until("a node leads", leader))
 others = [name for name in CONTROLS if name != node]
 ours = ssh(node, f"cat {PROGRAM}")
 since = int(ssh(node, "date +%s"))
-say(f"{node} is given the program of virtax's own 0.1.25 by hand. It says:")
+say(f"{node} is given the program of virtax's own 0.1.28 by hand. It says:")
 try:
     runs(node, (LAB / "bin/virtax-control-stock").read_bytes())
     said = until(f"{node} says that it cannot follow", lambda: refusal(node, since))
@@ -98,7 +98,7 @@ applies, agreed = known.groups() if known else ("?", "?")
 ends(
     "stock",
     without and code != 0 and known,
-    f"virtax's own 0.1.25 applies rules {applies}, and this cluster has agreed on {agreed}. Its installer refuses to "
+    f"virtax's own 0.1.28 applies rules {applies}, and this cluster has agreed on {agreed}. Its installer refuses to "
     "put it here; given to a control node by hand, it refuses to open the node's state and says why, while the others "
     "go on; and with this build back that node catches up",
     f"```\n{installer}\n```\n\n> {said.group(0)}",

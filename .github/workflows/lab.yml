@@ -48,7 +48,7 @@ jobs:
       PACKAGES: ${{ matrix.packages }}
       PROGRAMS: ${{ matrix.programs }}
       # What vx and the control program say they are.
-      VIRTAX_RELEASE: 0.1.25-lockstep
+      VIRTAX_RELEASE: 0.1.28-lockstep
       VIRTAX_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
