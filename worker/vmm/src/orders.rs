@@ -1808,7 +1808,7 @@ impl vmm_server::Vmm for Orders {
         let first = said.message().await?.ok_or_else(|| {
             Status::invalid_argument("a call names its method in its first message")
         })?;
-        let own = crate::call::on_its_own(&first.method);
+        let own = crate::call::kind(&first.method);
         let (run, channel) = self
             .blocking(move |shared| {
                 let mut holding = lock(&shared.holding);
@@ -1825,13 +1825,19 @@ impl vmm_server::Vmm for Orders {
                 let (connector, paused) = (vm.connector(), vm.paused());
                 let channel = held
                     .connections
-                    .of(own, run, || crate::call::channel(connector, paused));
+                    .held(own, run, || crate::call::channel(connector, paused));
                 Ok((run, channel))
             })
             .await?;
+        let (channel, permits) = channel;
         let said = tokio_stream::once(Ok(first)).chain(said);
-        let called = crate::call::call_with_parent(channel, said, parent).await;
+        // A call past the connection's most waits for one to end, here,
+        // with the holding let go: it holds only its own task.
+        let called = crate::call::call_held(channel, permits, said, parent).await;
+        // A call that waited for a connection let go before it was made is
+        // no break of the connection the next call opens (call::let_go).
         if let Err(status) = &called
+            && !crate::call::let_go(status)
             && broken(status)
         {
             let status = status.clone();
@@ -1841,7 +1847,7 @@ impl vmm_server::Vmm for Orders {
                     if let Holding::Busy(held) = &mut *holding
                         && held.connections.broke(own, run)
                     {
-                        tracing::info!(%status, ended = own, "the connection to init failed; the next call opens a new one");
+                        tracing::info!(%status, connection = ?own, "the connection to init failed; the next call opens a new one");
                     }
                     Ok(())
                 })
