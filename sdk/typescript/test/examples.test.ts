@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { connect, failed, GiB, VirtaxError, type Client, type DiskId, type Egress, type Machine, type NetState, type Network, type OciMachine, type OciPoint } from "virtax";
-import { control, type Control } from "../src/testing/control.js";
+import type { Control } from "../src/testing/control.js";
+import { phasesTakingTime } from "./phases-take-time.js";
 import { program, tool } from "../examples/access.js";
 import { windows } from "../examples/efi.js";
 import { bootACopy, fork, forkAll } from "../examples/fork.js";
@@ -20,7 +21,7 @@ let network: Network;
 const fixtures = `${import.meta.dir}/../../../control/bin/tests/fixtures`;
 
 beforeEach(async () => {
-  cluster = await control({ phasesTake: 30 });
+  cluster = await phasesTakingTime(30);
   client = await connect({ endpoint: "api.virtax.example", apiKey: "key-1" });
   network = await client.network.create({ name: "examples" });
 });
