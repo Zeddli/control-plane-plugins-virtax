@@ -1,9 +1,9 @@
 //! What plugins cost: how many machines a cluster of three real control nodes
 //! makes in a second, and how long the slowest of them take, with no plugin,
-//! with each of the examples, and with all three. All the machines are one
-//! team's, so that `quota` has as many to count, and `meter` to add up, as
-//! there can be. They share no memory: `near` looks at every worker and has no
-//! opinion.
+//! with each of the examples, and with all five. All the machines are one
+//! team's, so that `quota` has as many to count, `meter` to add up and `spread`
+//! to keep apart as there can be. They share no memory: `near` looks at every
+//! worker and has no opinion.
 //!
 //! A computer that others use as well is now fast and now slow. So every kind
 //! of cluster has its turn in each round, and only figures of one run are to
@@ -19,12 +19,11 @@ mod common;
 #[path = "plugins/nodes.rs"]
 mod nodes;
 
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lockstep_built::{METER, NEAR, QUOTA};
+use lockstep_built::{GUARD, METER, NEAR, QUOTA, SPREAD};
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 
@@ -35,13 +34,33 @@ const CREATES: usize = 1_000;
 /// through one of the control nodes.
 const CLIENTS: usize = 16;
 
-const KINDS: [(&str, &[&[u8]]); 5] = [
+const KINDS: [(&str, &[&[u8]]); 7] = [
     ("no plugin", &[]),
     ("near", &[NEAR]),
     ("quota", &[QUOTA]),
     ("meter", &[METER]),
-    ("all three", &[NEAR, QUOTA, METER]),
+    ("spread", &[SPREAD]),
+    ("guard", &[GUARD]),
+    ("all five", &[SPREAD, NEAR, QUOTA, METER, GUARD]),
 ];
+
+/// The settings `module` needs. In a `match` each of its bytes would be a case
+/// of its own to the compiler, which takes gigabytes for that.
+fn settings(module: &[u8]) -> &'static [(&'static str, &'static str)] {
+    if module == QUOTA {
+        // As many limits as the team can have: it comes to that of its
+        // machines with the last one.
+        &[
+            ("team.blue.machines", "1000"),
+            ("team.blue.cpus", "1000000"),
+            ("team.blue.memory", "64TiB"),
+        ]
+    } else if module == SPREAD {
+        &[("label", "team")]
+    } else {
+        &[]
+    }
+}
 
 /// One create: when it was asked for, after the first of its cluster, and how
 /// long it took.
@@ -103,20 +122,9 @@ async fn creates(plugins: &[&[u8]]) -> (Duration, Vec<Took>) {
         cluster.has_worker(worker).await;
     }
     for plugin in plugins {
-        // As many limits as the team can have: it comes to that of its
-        // machines with the last one.
-        let limits = match *plugin == QUOTA {
-            true => HashMap::from(
-                [
-                    ("machines", "1000"),
-                    ("cpus", "1000000"),
-                    ("memory", "64TiB"),
-                ]
-                .map(|(what, most)| (format!("team.blue.{what}"), most.to_owned())),
-            ),
-            false => HashMap::new(),
-        };
-        cluster.has(0, plugin, limits).await;
+        let settings = settings(plugin).iter();
+        let settings = settings.map(|(key, value)| (String::from(*key), String::from(*value)));
+        cluster.has(0, plugin, settings.collect()).await;
     }
     let mut disks = cluster.disks(CREATES + 1).await;
     let one_more = disks.pop().expect("a disk");
@@ -155,5 +163,14 @@ async fn creates(plugins: &[&[u8]]) -> (Duration, Vec<Took>) {
     let used = cluster.call(0, ("meter", "usage"), &[]).await;
     let counted = used.is_ok_and(|teams| teams.len() == 1);
     assert_eq!(counted, plugins.contains(&METER));
+    let services = cluster.call(0, ("spread", "services"), &[]).await;
+    let apart = services.is_ok_and(|services| {
+        let value = |of: &str| {
+            let mut values = services[0].iter().filter(|(name, _)| name == of);
+            values.next().map(|(_, value)| value.as_str())
+        };
+        (value("service"), value("workers")) == (Some("blue"), Some("4"))
+    });
+    assert_eq!(apart, plugins.contains(&SPREAD));
     (whole, all)
 }

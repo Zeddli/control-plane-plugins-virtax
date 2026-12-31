@@ -1,8 +1,8 @@
 //! What plugins add to the work of a node: how long it takes one to apply the
 //! making of a machine, with no plugin, with each of the examples, and with
-//! all three. The machines start from one point, so that `near` has something
+//! all five. The machines start from one point, so that `near` has something
 //! to decide, and are all one team's, so that `quota` has as many to count,
-//! and `meter` to add up, as there can be.
+//! `meter` to add up and `spread` to keep apart as there can be.
 //!
 //! cargo run --release -p virtax-cluster --example cost
 
@@ -21,7 +21,7 @@ mod log;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use lockstep_built::{METER, NEAR, QUOTA};
+use lockstep_built::{GUARD, METER, NEAR, QUOTA, SPREAD};
 use virtax_cluster::apply::{Outcome, apply_noting};
 use virtax_cluster::asked::{Envelope, enclosed};
 use virtax_cluster::proto::{self, Change, change::Change as Kind};
@@ -31,12 +31,14 @@ use virtax_machine::proto as model;
 const MACHINES: usize = 1_000;
 const ROUNDS: usize = 4;
 
-const KINDS: [(&str, &[&[u8]]); 5] = [
+const KINDS: [(&str, &[&[u8]]); 7] = [
     ("no plugin", &[]),
     ("near", &[NEAR]),
     ("quota", &[QUOTA]),
     ("meter", &[METER]),
-    ("all three", &[NEAR, QUOTA, METER]),
+    ("spread", &[SPREAD]),
+    ("guard", &[GUARD]),
+    ("all five", &[SPREAD, NEAR, QUOTA, METER, GUARD]),
 ];
 
 /// As many limits as the team can have: it comes to that of its machines with
@@ -95,7 +97,7 @@ fn creates(plugins: &[&[u8]]) -> Vec<Duration> {
     }
     assert_eq!(all.len(), MACHINES);
     let has = |module: &[u8]| plugins.contains(&module);
-    did_their_work(&state, has(NEAR), has(METER));
+    did_their_work(&state, has);
     for mut change in one_more {
         made_for_the_team(&mut change);
         let outcome = apply_noting(&mut state, change).outcome;
@@ -107,7 +109,7 @@ fn creates(plugins: &[&[u8]]) -> Vec<Duration> {
 
 /// Holds that the plugins did what they are there for: a figure of one that
 /// was never asked would say nothing.
-fn did_their_work(state: &State, near: bool, meter: bool) {
+fn did_their_work(state: &State, has: impl Fn(&[u8]) -> bool) {
     for plugin in state.table::<Plugins>().in_order() {
         assert!(plugin.health.is_empty(), "{plugin:?}");
     }
@@ -116,9 +118,13 @@ fn did_their_work(state: &State, near: bool, meter: bool) {
         *on.entry(machine.on.clone()).or_insert(0) += 1;
     }
     let fullest = on.values().max().copied().unwrap_or(0);
-    assert_eq!(fullest > MACHINES * 2 / 3, near, "{on:?}");
+    match (has(SPREAD), has(NEAR)) {
+        // The first of those that choose a worker is asked first.
+        (true, _) => assert!(fullest <= MACHINES.div_ceil(on.len()) + 1, "{on:?}"),
+        (false, near) => assert_eq!(fullest > MACHINES * 2 / 3, near, "{on:?}"),
+    }
     let rows = state.table::<PluginRows>().len();
-    assert_eq!(rows > 0, meter, "{rows}");
+    assert_eq!(rows > 0, has(METER) || has(SPREAD), "{rows}");
 }
 
 /// Makes the machine the team's, if the change makes one of those that start
@@ -156,12 +162,20 @@ fn applied(state: &mut State, clock: &mut u64, change: Change) -> Duration {
     took
 }
 
+/// The settings `module` needs. In a `match` each of its bytes would be a case
+/// of its own to the compiler, which takes gigabytes for that.
+fn settings(module: &[u8]) -> &'static [(&'static str, &'static str)] {
+    if module == QUOTA {
+        &LIMITS
+    } else if module == SPREAD {
+        &[("label", "team")]
+    } else {
+        &[]
+    }
+}
+
 fn install(at: usize, module: &[u8]) -> Change {
-    let limits = match module == QUOTA {
-        true => &LIMITS[..],
-        false => &[],
-    };
-    let settings = limits
+    let settings = settings(module)
         .iter()
         .map(|(key, value)| proto::PluginSetting {
             key: (*key).to_owned(),

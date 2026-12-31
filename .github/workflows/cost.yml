@@ -1,6 +1,6 @@
 # What Lockstep's plugins cost: how many machines three real control nodes make
 # in a second, and what a plugin adds to a node's own work, with no plugin,
-# with each of the examples (plugins/) and with all three. All of it is
+# with each of the examples (plugins/) and with all five. All of it is
 # measured on one computer, by turns, as others use that computer too: compare
 # the figures of one try, not of two.
 #
