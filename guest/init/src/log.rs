@@ -246,7 +246,7 @@ mod tests {
 
     /// A character across the edge of a line's text goes on whole as the
     /// next line's first, never kept as the replacement character (public
-    /// 3177, vf-console's case).
+    /// 3177: 16,383 bytes of text, then a character of two).
     #[tokio::test]
     async fn a_character_across_a_line_s_edge_goes_on_whole_as_the_next() {
         let mut raw = vec![b'a'; LONGEST - 1];
@@ -260,7 +260,7 @@ mod tests {
     /// A character that comes in two reads, the first ending a line's 16 KiB
     /// of text but for that character, is waited for and kept whole on its
     /// line: a line no longer than 16 KiB of text never goes on as the next
-    /// (vf-console's case).
+    /// (16,382 bytes of text, then a character of two across two reads).
     #[tokio::test]
     async fn a_character_split_across_two_reads_is_waited_for_and_kept_on_its_line() {
         use std::io::Write as _;
