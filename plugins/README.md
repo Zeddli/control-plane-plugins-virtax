@@ -34,6 +34,8 @@ cargo run -p virtax-cli -- plugin check --file plugins/examples/target/wasm32v1-
 
 Every node of the cluster has to run this build, and `vx` has to be this build's. A machine says whose it is with a label, such as `--label team=blue`.
 
+**Use a cluster made for this: there is no way back.** A cluster that is there already takes up the rules for plugins by itself, an hour after the last of its nodes has this build (`raise_after`). From then on no release of virtax's own can join it or take it over. We have only ever started new clusters with this build, and moved none to it.
+
 ```bash
 vx plugin install --file near.wasm
 vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
@@ -50,6 +52,8 @@ error: the plugin quota refused it: team blue would have 3 machines, and may hav
 ```
 
 It refuses a machine without the label, too: that would be nobody's.
+
+A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off.
 
 ### Asking a plugin
 

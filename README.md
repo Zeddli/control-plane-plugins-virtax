@@ -31,7 +31,7 @@ To build the examples and check one on your own computer, with Rust and a C comp
 cargo run -p virtax-cli -- plugin check --file plugins/examples/target/wasm32v1-none/release/quota.wasm
 ```
 
-On a cluster that runs this build on every node, with this build's `vx`:
+On a cluster that runs this build on every node, with this build's `vx`. Make a new cluster for it: [there is no way back](plugins/README.md#using-them) to virtax's own releases.
 
 ```bash
 vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
