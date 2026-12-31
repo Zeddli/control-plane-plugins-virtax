@@ -634,8 +634,8 @@ async fn a_proof_left_in_place_is_taken_away_once_the_order_is_seen_through() {
 }
 
 /// An order kept past half an hour, then asked of an authority that is only
-/// busy (503 rateLimited, then 500 serverInternal): each such try fails and
-/// keeps the order, and the next one sees that same order through. No second
+/// busy (503 rateLimited, 500 serverInternal, 429 rateLimited, a 408): each
+/// such try fails and keeps the order, and the next one sees that same order through. No second
 /// order is made while the first may still be answered.
 #[tokio::test(start_paused = true)]
 async fn an_order_asked_of_a_busy_authority_is_kept_and_seen_through_later() {
@@ -658,7 +658,12 @@ async fn an_order_asked_of_a_busy_authority_is_kept_and_seen_through_later() {
         .err()
         .expect("not answered within half an hour");
     assert!(why.contains("half an hour"), "{why}");
-    for (status, kind) in [(503, "rateLimited"), (500, "serverInternal")] {
+    for (status, kind) in [
+        (503, "rateLimited"),
+        (500, "serverInternal"),
+        (429, "rateLimited"),
+        (408, "malformed"),
+    ] {
         tokio::time::sleep(Duration::from_secs(3600)).await;
         fake.authority().problems.push_back((status, kind));
         let why = try_it().await.err().expect("the authority is busy");
@@ -674,12 +679,19 @@ async fn an_order_asked_of_a_busy_authority_is_kept_and_seen_through_later() {
     for_its_key(&got);
 }
 
-/// An order the authority says it no longer has (404), or one this account
-/// may not ask of (403 unauthorized), is forgotten: the try fails, and the
-/// next one makes one new order.
+/// An order the authority refuses to answer for is forgotten: one it no
+/// longer has (404, 410), one this account may not ask of (403
+/// unauthorized; 400 accountDoesNotExist), and any other refusal (400
+/// malformed): the try fails, and the next one makes one new order.
 #[tokio::test(start_paused = true)]
 async fn an_order_the_authority_no_longer_has_is_forgotten_and_one_new_is_made() {
-    for (status, kind) in [(404, "malformed"), (403, "unauthorized")] {
+    for (status, kind) in [
+        (404, "malformed"),
+        (410, "malformed"),
+        (403, "unauthorized"),
+        (400, "accountDoesNotExist"),
+        (400, "malformed"),
+    ] {
         let fake = Fake::new(Duration::from_secs(45 * 60));
         let (account, _) = bound(&fake, &mac()).await.unwrap();
         let kept = Kept::default();
@@ -715,4 +727,39 @@ async fn an_order_the_authority_no_longer_has_is_forgotten_and_one_new_is_made()
         );
         for_its_key(&got);
     }
+}
+
+/// An order kept seven days and more is forgotten at the first problem its
+/// authority answers, even one that would keep a younger order (503
+/// rateLimited): the try fails, and the next one makes one new order.
+#[tokio::test(start_paused = true)]
+async fn an_order_kept_a_week_is_forgotten_at_any_problem() {
+    let fake = Fake::new(Duration::from_secs(45 * 60));
+    let (account, _) = bound(&fake, &mac()).await.unwrap();
+    let kept = Kept::default();
+    let (at, hostnames) = (directory(), names());
+    let try_it = || {
+        see_through(
+            &kept,
+            &account,
+            &at,
+            "own-app",
+            &hostnames,
+            Challenge::Dns01,
+        )
+    };
+    let _ = try_it()
+        .await
+        .err()
+        .expect("not answered within half an hour");
+    let mut aged = kept.ordered("own-app").expect("kept");
+    aged.at -= 8 * 86_400;
+    kept.order("own-app", Some(aged)).await.expect("kept older");
+    fake.authority().problems.push_back((503, "rateLimited"));
+    let why = try_it().await.err().expect("the order is a week old");
+    assert!(kept.ordered("own-app").is_none(), "forgotten: {why}");
+    fake.authority().processing = Duration::ZERO;
+    let got = try_it().await.expect("one new order is issued");
+    assert_eq!(fake.authority().orders.len(), 2, "exactly one new order");
+    for_its_key(&got);
 }

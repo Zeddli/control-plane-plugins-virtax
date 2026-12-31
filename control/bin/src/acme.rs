@@ -77,19 +77,33 @@ fn said(problem: &Problem) -> String {
     words
 }
 
-/// Whether `problem`, answered to an ask of an order kept, says the order
-/// is gone for this account: it is not there (404), or it is not this
-/// account's to ask (403, unauthorized; or the account itself is no longer
-/// there). Anything else, a busy or failing authority (rateLimited,
-/// serverInternal, a 5xx, a 429), may still answer for it later: the order
-/// is kept, so that no second one is made while the first may still be.
-fn gone(problem: &Problem) -> bool {
+/// How long an order is kept at most: one older than this is forgotten at
+/// the first problem its authority answers about it, whatever the problem.
+const KEPT_AT_MOST: Duration = Duration::from_secs(7 * 86_400);
+
+/// Whether `problem`, answered to an ask of an order kept since `at`, makes
+/// the cluster forget the order. A busy or failing authority (any 5xx, a 429
+/// such as rateLimited, a 408), or one whose answer names no status but a
+/// passing trouble (rateLimited, serverInternal, badNonce), may still answer
+/// for it later: the order is kept, so that no second one is made while the
+/// first may still be. Any other refusal forgets it (404 and 410 that it is
+/// gone; 403 unauthorized that it is not this account's; any other 4xx,
+/// malformed or accountDoesNotExist among them), and so does any problem
+/// once the order is seven days old.
+fn gone(problem: &Problem, at: i64) -> bool {
+    if since(at) >= KEPT_AT_MOST {
+        return true;
+    }
     let kind = problem
         .r#type
         .as_deref()
         .and_then(|kind| kind.strip_prefix("urn:ietf:params:acme:error:"));
-    matches!(problem.status, Some(404 | 410))
-        || matches!(kind, Some("unauthorized" | "accountDoesNotExist"))
+    match problem.status {
+        Some(408 | 429) => false,
+        Some(400..=499) => true,
+        Some(_) => false,
+        None => !matches!(kind, Some("rateLimited" | "serverInternal" | "badNonce")),
+    }
 }
 
 fn words(error: Error) -> String {
@@ -505,7 +519,7 @@ async fn seen_through<K: Keeper>(
                 );
                 (order, ordered)
             }
-            Err(Error::Api(problem)) if gone(&problem) => {
+            Err(Error::Api(problem)) if gone(&problem, ordered.at) => {
                 keeper.order(certificate, None).await?;
                 return Err(format!(
                     "the authority no longer has the order made earlier: {}",
