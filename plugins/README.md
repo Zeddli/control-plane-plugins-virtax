@@ -298,7 +298,7 @@ plugins/lab/down LAB                              # takes all of it away
 
 ### Without KVM
 
-[`plugins/lab/here`](lab/here) starts a cluster on any Linux computer with Rust, a C compiler and Python 3, without root. Its three control nodes are real programs of this build. Its two workers are [stand-ins](../control/bin/examples/stand_in.rs): each is a member like any other, with the state and the plugins, but it only says that a machine runs. A shell opens in which `vx` speaks to the cluster, and `exit` takes it away. With names of demos, such as `plugins/lab/here quota spread guard shadow`, it shows those.
+[`plugins/lab/here`](lab/here) starts a cluster on a Linux computer that has rustup, a C compiler and Python 3, without root. Its three control nodes are real programs of this build. Its two workers are [stand-ins](../control/bin/examples/stand_in.rs): each is a member like any other, with the state and the plugins, but it only says that a machine runs. A shell opens in which `vx` speaks to the cluster, and `exit` takes it away. With names of demos, such as `plugins/lab/here quota spread guard shadow`, it shows those. `lab.yml` has it do so on a new Ubuntu of GitHub's whenever code is pushed.
 
 ## What it costs
 

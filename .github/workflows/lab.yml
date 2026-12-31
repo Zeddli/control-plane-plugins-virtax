@@ -147,6 +147,30 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # What README.md tells to try first, on a computer that has nothing of this
+  # build yet: one command, without KVM and without root.
+  here:
+    name: The cluster without KVM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build it, and show four demos
+        run: |
+          set -o pipefail
+          plugins/lab/here quota spread guard shadow 2>&1 | tee here
+
+      - name: Say how it went
+        if: ${{ !cancelled() }}
+        run: |
+          built=$(sed -n 's/.*`dev` profile.* in //p' here)
+          echo "::notice title=here::built in ${built:-an unknown time} on $(nproc) processors, and $(grep -c '^PASS' here) of 4 demos held"
+
   # virtax's machines hang while they start on the AMD processors that some
   # runners have, inside a virtual machine inside another. A runner cannot be
   # asked for by its processor, so there are many tries, and one on AMD ends

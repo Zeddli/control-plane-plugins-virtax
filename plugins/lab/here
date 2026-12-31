@@ -30,8 +30,11 @@ cargo build --locked --target-dir target -p virtax-control -p virtax-cli \
 
 lab=$(mktemp -d)
 away() {
-    # Nothing of it is kept, so nothing has to end in order.
-    { kill -KILL $(jobs -p) && wait; } 2>/dev/null || true
+    # Nothing of it is kept, so nothing has to end in order. What bash has to
+    # say of programs that were killed is no news here.
+    exec 2>/dev/null
+    kill -KILL $(jobs -p) || true
+    wait || true
     rm -rf "$lab"
 }
 trap away EXIT
