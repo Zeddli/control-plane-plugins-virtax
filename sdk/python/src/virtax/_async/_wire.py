@@ -35,6 +35,9 @@ Item = TypeVar("Item")
 
 LEADER_WAIT = 10.0
 """How long a call refused because no control node leads is made again before the caller is given that failure."""
+ANSWERED_WITHIN = 60.0
+"""How long a call whose answer is due at once is given for it, and an upload from the last piece it sent: past it the
+call fails as its connection lost (ConnectionLost) and is given up. A call that waits by design has no such bound."""
 FIRST_PAUSE = 0.2
 LONGEST_PAUSE = 1.0
 FOLLOWED_WITHIN = 1.0
@@ -46,12 +49,14 @@ _LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 
 @dataclass(frozen=True)
 class Method(Generic[Request, Answer]):
-    """One operation of the control API: its service, its name and the messages it takes and answers."""
+    """One operation of the control API: its service, its name and the messages it takes and answers; `waits` for one
+    that answers once something has happened, however long that takes, and so has no bound of its own."""
 
     service: str
     name: str
     request: type[Request]
     answer: type[Answer]
+    waits: bool = False
 
     @property
     def path(self) -> str:
@@ -240,14 +245,28 @@ class AsyncWire:
             return raised(ConnectionLost(), f"the connection to {at} broke before it answered")
         return _status.failure_of(error.code(), error.details() or "", trailers)
 
+    def unanswered(self, within: float) -> VirtaxError:
+        """A call not answered within WITHIN seconds, given up: failed as its connection lost, as `failed` does."""
+        if self._outside is None:
+            self._move_on()
+        at = "a control node" if self._outside is None else f"the API at {self._outside}"
+        return raised(ConnectionLost(), f"{at} did not answer within {within:g} s, and the call was given up")
+
     async def unary(self, method: Method[Request, Answer], request: Request) -> Answer:
         """The one call METHOD is, answered."""
         await self._open()
         waiting = _Waiting()
+        within = None if method.waits else ANSWERED_WITHIN
         while True:
             channel = await self._ready(waiting)
             try:
-                return await channel.unary(method.path, request, method.serialize, method.deserialize, self._metadata)
+                return await channel.unary(
+                    method.path, request, method.serialize, method.deserialize, self._metadata, within
+                )
+            except io.Unanswered:
+                failure = self.unanswered(ANSWERED_WITHIN)
+                await self.found_again()
+                raise failure from None
             except io.RpcError as error:
                 pause = waiting.again(error)
                 if pause is not None and not self._closed:
@@ -274,7 +293,13 @@ class AsyncWire:
                 raise
 
         try:
-            return await channel.upload(method.path, sent(), method.serialize, method.deserialize, self._metadata)
+            return await channel.upload(
+                method.path, sent(), method.serialize, method.deserialize, self._metadata, ANSWERED_WITHIN
+            )
+        except io.Unanswered:
+            failure = self.unanswered(ANSWERED_WITHIN)
+            await self.found_again()
+            raise failure from None
         except io.RpcError as error:
             if kept:
                 raise kept[0] from None
@@ -296,9 +321,12 @@ class AsyncWire:
         request: Request,
         convert: Callable[[Answer], Item],
         within: float | None = None,
+        *,
+        due: bool = False,
     ) -> AsyncStream[Item]:
         """A call that answers a stream, given once the API has answered it: its refusal is this call's failure.
-        With WITHIN, a stream the API has not started within that many seconds fails, TimedOut, and is called off."""
+        With WITHIN, a stream the API has not started within that many seconds fails, TimedOut, and is called off.
+        DUE, for a stream whose answer is due at once: each of its items is due within the bound."""
         await self._open()
         waiting = _Waiting()
         while True:
@@ -315,7 +343,7 @@ class AsyncWire:
             if not started:
                 streaming.cancel()
                 raise raised(TimedOut(), f"the cluster's {method.name.lower()} did not start within {within:g} s")
-            return AsyncStream(self, streaming, convert)
+            return AsyncStream(self, streaming, convert, ANSWERED_WITHIN if due else None)
 
     async def duplex(
         self,
@@ -355,8 +383,15 @@ class AsyncStream(Generic[Item]):
     """What a call answers as a stream: each item as it comes, until the API ends it. Leaving a `with` block over
     it, or closing it, ends the call."""
 
-    def __init__(self, wire: AsyncWire, streaming: io.Streaming[Answer], convert: Callable[[Answer], Item]) -> None:
+    def __init__(
+        self,
+        wire: AsyncWire,
+        streaming: io.Streaming[Answer],
+        convert: Callable[[Answer], Item],
+        within: float | None = None,
+    ) -> None:
         self._wire = wire
+        self._within = within
         self._streaming: io.Streaming[Message] = streaming  # type: ignore[assignment]
         self._convert: Callable[[Message], Item] = convert  # type: ignore[assignment]
         self._ended = False
@@ -368,7 +403,12 @@ class AsyncStream(Generic[Item]):
         if self._ended:
             raise StopAsyncIteration
         try:
-            item = await self._streaming.next()
+            item = await self._streaming.next(self._within)
+        except io.Unanswered:
+            self._ended = True
+            failure = self._wire.unanswered(self._within or ANSWERED_WITHIN)
+            await self._wire.found_again()
+            raise failure from None
         except io.RpcError as error:
             self._ended = True
             failure = self._wire.failed(error)

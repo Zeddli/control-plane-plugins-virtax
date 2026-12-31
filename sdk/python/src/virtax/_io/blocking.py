@@ -12,6 +12,7 @@ from typing import Generic, TypeVar, cast
 import grpc
 
 from .aio import OPTIONS, PINGED, _addresses, _certificate
+from .aio import Unanswered as Unanswered
 
 Request = TypeVar("Request")
 Answer = TypeVar("Answer")
@@ -48,9 +49,17 @@ class Channel:
         serialize: Callable[[Request], bytes],
         deserialize: Callable[[bytes], Answer],
         metadata: Metadata,
+        within: float | None = None,
     ) -> Answer:
         call = self._channel.unary_unary(path, request_serializer=serialize, response_deserializer=deserialize)
-        return call(request, metadata=metadata)
+        if within is None:
+            return call(request, metadata=metadata)
+        answering = call.future(request, metadata=metadata)
+        try:
+            return answering.result(timeout=within)
+        except grpc.FutureTimeoutError:
+            answering.cancel()
+            raise Unanswered from None
 
     def upload(
         self,
@@ -59,9 +68,20 @@ class Channel:
         serialize: Callable[[Request], bytes],
         deserialize: Callable[[bytes], Answer],
         metadata: Metadata,
+        within: float | None = None,
     ) -> Answer:
         call = self._channel.stream_unary(path, request_serializer=serialize, response_deserializer=deserialize)
-        return call(requests, metadata=metadata)
+        if within is None:
+            return call(requests, metadata=metadata)
+        since = _Since()
+        answering = call.future(since.counted(requests), metadata=metadata)
+        while True:
+            try:
+                return answering.result(timeout=since.left(within))
+            except grpc.FutureTimeoutError:
+                if since.over(within):
+                    answering.cancel()
+                    raise Unanswered from None
 
     def stream(
         self,
@@ -98,6 +118,54 @@ class Channel:
         self._channel.close()
 
 
+class _Since:
+    """When an upload's last request was handed on, or its requests ended: None while the caller's next is awaited."""
+
+    def __init__(self) -> None:
+        self.at: float | None = None
+
+    def left(self, within: float) -> float:
+        if self.at is None:
+            return within
+        return max(self.at + within - time.monotonic(), 0.0)
+
+    def over(self, within: float) -> bool:
+        return self.at is not None and time.monotonic() - self.at >= within
+
+    def counted(self, requests: Iterator[Request]) -> Iterator[Request]:
+        for request in requests:
+            self.at = time.monotonic()
+            yield request
+            self.at = None
+        self.at = time.monotonic()
+
+
+class _GivenUp:
+    """Cancels CALL once WITHIN seconds have passed, unless settled first; settled, whether it had."""
+
+    def __init__(self, call: grpc.Call, within: float) -> None:
+        self._call = call
+        self._lock = threading.Lock()
+        self._ended = False
+        self._fired = False
+        self._timer = threading.Timer(within, self._give_up)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _give_up(self) -> None:
+        with self._lock:
+            if self._ended:
+                return
+            self._fired = True
+        self._call.cancel()
+
+    def settled(self) -> bool:
+        self._timer.cancel()
+        with self._lock:
+            self._ended = True
+            return self._fired
+
+
 class Streaming(Generic[Answer]):
     """A call that answers a stream: started once the API has answered it, read item by item until it ends."""
 
@@ -107,11 +175,24 @@ class Streaming(Generic[Answer]):
     def started(self, within: float | None) -> bool:
         return _started(self._call, within)
 
-    def next(self) -> Answer | None:
+    def next(self, within: float | None = None) -> Answer | None:
+        if within is None:
+            try:
+                return next(cast(Iterator[Answer], self._call))
+            except StopIteration:
+                return None
+        given_up = _GivenUp(cast(grpc.Call, self._call), within)
         try:
-            return next(cast(Iterator[Answer], self._call))
+            item = next(cast(Iterator[Answer], self._call))
         except StopIteration:
-            return None
+            item = None
+        except grpc.RpcError:
+            if given_up.settled():
+                raise Unanswered from None
+            raise
+        if given_up.settled():
+            raise Unanswered
+        return item
 
     def cancel(self) -> None:
         cast(grpc.Call, self._call).cancel()

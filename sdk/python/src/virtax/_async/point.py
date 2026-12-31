@@ -18,7 +18,7 @@ _POINT = "virtax.control.point.Point"
 GET = Method(_POINT, "Get", point_pb2.GetRequest, model_pb2.Point)
 LIST = Method(_POINT, "List", point_pb2.ListRequest, point_pb2.ListAnswer)
 UPDATE = Method(_POINT, "Update", point_pb2.UpdateRequest, model_pb2.Point)
-READY = Method(_POINT, "Ready", point_pb2.ReadyRequest, model_pb2.Point)
+READY = Method(_POINT, "Ready", point_pb2.ReadyRequest, model_pb2.Point, waits=True)
 REMOVE = Method(_POINT, "Remove", point_pb2.RemoveRequest, point_pb2.RemoveAnswer)
 PIN = Method(_POINT, "Pin", point_pb2.PinRequest, model_pb2.Point)
 UNPIN = Method(_POINT, "Unpin", point_pb2.UnpinRequest, model_pb2.Point)

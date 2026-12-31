@@ -23,7 +23,7 @@ ISSUE = Method(_CERTIFICATE, "Issue", certificate_pb2.IssueRequest, ingress_pb2.
 GET = Method(_CERTIFICATE, "Get", certificate_pb2.GetRequest, ingress_pb2.Certificate)
 LIST = Method(_CERTIFICATE, "List", certificate_pb2.ListRequest, certificate_pb2.ListAnswer)
 UPDATE = Method(_CERTIFICATE, "Update", certificate_pb2.UpdateRequest, ingress_pb2.Certificate)
-READY = Method(_CERTIFICATE, "Ready", certificate_pb2.ReadyRequest, ingress_pb2.Certificate)
+READY = Method(_CERTIFICATE, "Ready", certificate_pb2.ReadyRequest, ingress_pb2.Certificate, waits=True)
 RENEW = Method(_CERTIFICATE, "Renew", certificate_pb2.RenewRequest, ingress_pb2.Certificate)
 REMOVE = Method(_CERTIFICATE, "Remove", certificate_pb2.RemoveRequest, certificate_pb2.RemoveAnswer)
 

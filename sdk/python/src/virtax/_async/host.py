@@ -26,7 +26,7 @@ POINT = Method(_HOST, "Point", host_pb2.PointRequest, ingress_pb2.Host)
 CERTIFY = Method(_HOST, "Certify", host_pb2.CertifyRequest, ingress_pb2.Host)
 ALLOW = Method(_HOST, "Allow", host_pb2.AllowRequest, ingress_pb2.Host)
 PROXY_PROTOCOL = Method(_HOST, "ProxyProtocol", host_pb2.ProxyProtocolRequest, ingress_pb2.Host)
-READY = Method(_HOST, "Ready", host_pb2.ReadyRequest, ingress_pb2.Host)
+READY = Method(_HOST, "Ready", host_pb2.ReadyRequest, ingress_pb2.Host, waits=True)
 REMOVE = Method(_HOST, "Remove", host_pb2.RemoveRequest, host_pb2.RemoveAnswer)
 
 HostRef = Host | str
