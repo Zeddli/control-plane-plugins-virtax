@@ -1605,11 +1605,10 @@ fn strays_of_a_held_layer_are_given_back_only_once_it_is_resumed() {
     thread::sleep(Duration::from_millis(300));
     assert!(!given_back(since), "not given back while held");
     engine.resume(&volume).expect("resumed");
-    let until = Instant::now() + Duration::from_secs(5);
-    while !given_back(since) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(given_back(since), "given back once resumed");
+    assert!(
+        given_back(since),
+        "given back as it is resumed, before the layer goes on"
+    );
     model.check(&disk);
 }
 

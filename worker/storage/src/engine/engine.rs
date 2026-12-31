@@ -2728,27 +2728,21 @@ impl Engine {
         };
         // Judged at the open, they may be stale by the resume: a place given
         // back since and granted to this worker again for the layer looks
-        // the same in the record. Judged again, off the resume's answer:
-        // held here for the layer by the record now, no header of it in the
-        // pool now, and none the live layer has.
-        let shared = Arc::clone(&self.shared);
-        let volume = volume.clone();
-        let spawned = self.shared.spawn(format!("virtax-strays-{layer}"), move || {
-            let strays = still_strays(&shared, &layer, live.as_deref(), &strays);
-            if strays.is_empty() {
-                return;
-            }
-            tracing::warn!(%volume, %layer, places = ?strays, "places granted to a held layer hold no header of it; it is resumed here, so they are given back");
-            shared.tell(Told::GivenBack {
-                layer: AnyLayer::Disk(layer),
-                segments: strays,
-            });
-        });
-        if !spawned {
-            tracing::info!(
-                "the strays of a resumed layer are not judged again: the engine stops; they stay held"
-            );
+        // the same in the record. Judged again before the layer is resumed,
+        // while it asks for nothing: no grant of it can come between this
+        // judging and its tell, as one answered after its layer goes on
+        // reads as a stray until its header is written. Held here for the
+        // layer by the record now, no header of it in the pool now, none the
+        // live layer has.
+        let strays = still_strays(&self.shared, &layer, live.as_deref(), &strays);
+        if strays.is_empty() {
+            return;
         }
+        tracing::warn!(%volume, %layer, places = ?strays, "places granted to a held layer hold no header of it; it is resumed here, so they are given back");
+        self.shared.tell(Told::GivenBack {
+            layer: AnyLayer::Disk(layer),
+            segments: strays,
+        });
     }
 
     /// Forgets the strays kept for `volume`'s held live layer: it is given up

@@ -715,6 +715,9 @@ impl Engine {
             return Ok(());
         };
         let live = disk.chain().live.clone();
+        // Before the layer goes on: released, it asks for no place, so no
+        // grant of it meets the strays' give-back.
+        self.give_back_held_strays(volume, live.clone());
         if let Some(live) = &live {
             // Taken back by the worker it came from, with no one having
             // written it since: what lies past its end is no one's.
@@ -722,7 +725,6 @@ impl Engine {
             live.resume();
             tracing::info!(%volume, live = %live.name, "a released volume is taken back and goes on here");
         }
-        self.give_back_held_strays(volume, live);
         Ok(())
     }
 
