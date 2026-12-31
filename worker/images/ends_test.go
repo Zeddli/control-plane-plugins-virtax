@@ -2,26 +2,36 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
-// A blob's 200 answer is noted whole when it ends by its length or its last
-// chunk, also behind a redirect; one ended by its connection's close, and a
-// redirect's own body, are not.
+// blobNamed is a digest of its own for each of the test's blobs.
+func blobNamed(name string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(name)))
+}
+
+// A blob's 200 answer is noted whole, under the digest the registry's own
+// path names, when it ends by its length or its last chunk, also behind a
+// redirect to a store whose own path holds "/blobs/"; one ended by its
+// connection's close, and a redirect's own body, are not.
 func TestABlobsAnswerIsNotedWholeOnlyWhenItsFramingSaysSo(t *testing.T) {
+	const store = "/docker/registry/v2/blobs/sha256/ab/abcd/data"
+	blob := func(name string) string { return "/v2/r/blobs/" + blobNamed(name) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v2/r/blobs/sha256:length":
+		case blob("length"), store:
 			w.Header().Set("Content-Length", "5")
 			_, _ = w.Write([]byte("hello"))
-		case "/v2/r/blobs/sha256:chunked":
+		case blob("chunked"):
 			_, _ = w.Write([]byte("hel"))
 			w.(http.Flusher).Flush()
 			_, _ = w.Write([]byte("lo"))
-		case "/v2/r/blobs/sha256:closing":
+		case blob("closing"):
 			hijacked, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -29,25 +39,22 @@ func TestABlobsAnswerIsNotedWholeOnlyWhenItsFramingSaysSo(t *testing.T) {
 			}
 			_, _ = hijacked.Write([]byte("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello"))
 			hijacked.Close()
-		case "/v2/r/blobs/sha256:moved":
-			http.Redirect(w, r, "/store/moved", http.StatusTemporaryRedirect)
-		case "/v2/r/blobs/sha256:movedclosing":
-			http.Redirect(w, r, "/v2/r/blobs/sha256:closing", http.StatusTemporaryRedirect)
-		case "/store/moved":
-			w.Header().Set("Content-Length", "5")
-			_, _ = w.Write([]byte("hello"))
+		case blob("in a store"):
+			http.Redirect(w, r, store, http.StatusTemporaryRedirect)
+		case blob("moved to one closing"):
+			http.Redirect(w, r, blob("closing"), http.StatusTemporaryRedirect)
 		}
 	}))
 	defer server.Close()
-	for blob, whole := range map[string]bool{
-		"sha256:length":       true,
-		"sha256:chunked":      true,
-		"sha256:closing":      false,
-		"sha256:moved":        true,
-		"sha256:movedclosing": false,
+	for name, whole := range map[string]bool{
+		"length":               true,
+		"chunked":              true,
+		"closing":              false,
+		"in a store":           true,
+		"moved to one closing": false,
 	} {
 		noted := &ends{}
-		request, err := http.NewRequestWithContext(withEnds(context.Background(), noted), http.MethodGet, server.URL+"/v2/r/blobs/"+blob, nil)
+		request, err := http.NewRequestWithContext(withEnds(context.Background(), noted), http.MethodGet, server.URL+blob(name), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,11 +63,11 @@ func TestABlobsAnswerIsNotedWholeOnlyWhenItsFramingSaysSo(t *testing.T) {
 			t.Fatal(err)
 		}
 		if body, err := io.ReadAll(answer.Body); err != nil || string(body) != "hello" {
-			t.Fatalf("%s: %q, %v", blob, body, err)
+			t.Fatalf("%s: %q, %v", name, body, err)
 		}
 		answer.Body.Close()
-		if noted.endedWhole(blob) != whole {
-			t.Errorf("%s: noted whole %v, want %v", blob, noted.endedWhole(blob), whole)
+		if noted.endedWhole(blobNamed(name)) != whole {
+			t.Errorf("%s: noted whole %v, want %v", name, noted.endedWhole(blobNamed(name)), whole)
 		}
 	}
 }

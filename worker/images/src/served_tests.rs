@@ -900,8 +900,14 @@ const PRESIGNED: &str = "?X-Amz-Credential=CREDSECRET&X-Amz-Signature=SIGSECRET"
 /// a blob on it.
 fn a_store(store: Store) -> String {
     let listener = TcpListener::bind((host_address(), 0)).expect("a port");
+    // A store's own path, in distribution's layout for S3, GCS and Azure
+    // where it ends short: it holds "/blobs/" too.
+    let path = match store {
+        Store::EndsShort => "/docker/registry/v2/blobs/sha256/ab/abcd/data",
+        _ => "/bucket/blob",
+    };
     let url = format!(
-        "http://{}/bucket/blob{PRESIGNED}",
+        "http://{}{path}{PRESIGNED}",
         listener.local_addr().expect("an address")
     );
     if let Store::Refuses = store {

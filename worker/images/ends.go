@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
 // ends notes which blobs' answers ended as their own framing says an answer
@@ -71,22 +73,29 @@ func (n notingEnds) RoundTrip(request *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-// blobOf is the digest of the blob request asks for, from its path or, for
-// a request a redirect made, from the path of the request redirected: none
-// when it asks for no blob.
+// blobOf is the digest of the blob request asks for, as the registry's own
+// path names it (/v2/<name>/blobs/<algorithm>:<hex>): for a request a
+// redirect made, the path of the first request of its chain, never a
+// store's own (distribution's stores lay theirs out as
+// /docker/registry/v2/blobs/sha256/ab/<hex>/data). None when that request
+// asks for no blob, or names no digest that parses.
 func blobOf(request *http.Request) string {
-	for asked := request; asked != nil; {
-		if asked.URL != nil {
-			if _, digest, ok := strings.Cut(asked.URL.Path, "/blobs/"); ok && digest != "" {
-				return digest
-			}
-		}
-		if asked.Response == nil {
-			return ""
-		}
-		asked = asked.Response.Request
+	first := request
+	for first.Response != nil && first.Response.Request != nil {
+		first = first.Response.Request
 	}
-	return ""
+	if first.URL == nil {
+		return ""
+	}
+	at := strings.LastIndex(first.URL.Path, "/blobs/")
+	if at < 0 {
+		return ""
+	}
+	digest, err := v1.NewHash(first.URL.Path[at+len("/blobs/"):])
+	if err != nil {
+		return ""
+	}
+	return digest.String()
 }
 
 type endNoting struct {
