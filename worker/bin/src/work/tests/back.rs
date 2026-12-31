@@ -139,6 +139,45 @@ async fn a_machine_held_in_smm_with_a_hypervisor_is_moved_without_it_once_the_pa
     }
     let machine = &handed.state.machines[&MachineId::from(name)];
     assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
+    let said: Vec<String> = super::RUN_SAID
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, said)| said.clone())
+        .collect();
+    assert!(
+        !said.is_empty()
+            && said
+                .iter()
+                .all(|said| said.contains("moved without that hypervisor")),
+        "the worker it moved to is told why its hypervisor is gone: {said:?}"
+    );
+}
+
+/// A machine that restarts itself between the asks of a move (VMXON, an SMI
+/// to itself, a spin, a reset, again) has the patience run on: a restart of
+/// the machine's own is no new run of it, and the next ask past the
+/// patience saves it without its hypervisor as for any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_held_in_smm_that_restarts_itself_between_the_asks_is_moved_once_the_patience_is_past()
+ {
+    let name = "prepared-in-smm-restarted";
+    let handed = hand_over_ending(name, Some(built()), "worker-1").await;
+    let asked: Vec<bool> = super::SAVED_IN_SMM
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, without)| *without)
+        .collect();
+    assert_eq!(
+        asked,
+        vec![false, true],
+        "refused once, then asked without its hypervisor though it restarted"
+    );
+    let machine = &handed.state.machines[&MachineId::from(name)];
+    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
 }
 
 /// A machine wanted hibernated by the time it is brought back is hibernated

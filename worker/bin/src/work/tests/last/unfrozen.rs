@@ -72,6 +72,7 @@ async fn a_machine_whose_rounds_froze_nothing_runs_on_its_pages_as_last_sent() {
     coming
         .client
         .run(crate::proto::RunRequest {
+            said: String::new(),
             machine: "m".into(),
             at: 1,
             ..Default::default()
@@ -162,6 +163,7 @@ async fn a_round_0_layer_the_regions_name_is_not_waited_for_and_the_machine_is_r
     coming
         .client
         .run(crate::proto::RunRequest {
+            said: String::new(),
             machine: "m".into(),
             at: 1,
             ..Default::default()

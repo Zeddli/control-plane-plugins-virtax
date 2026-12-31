@@ -71,6 +71,7 @@ impl Coming {
         self.agreed(Phase::Running);
         self.client
             .run(crate::proto::RunRequest {
+                said: String::new(),
                 machine: "m".into(),
                 at: 1,
                 ..Default::default()

@@ -96,6 +96,8 @@ static CANNOT_RUN_SINCE: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap:
 /// Each save asked of a machine in system management mode, and whether it
 /// was asked without its hypervisor.
 pub(super) static SAVED_IN_SMM: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// What each run told the worker a machine moved to was said of how it moved.
+pub(super) static RUN_SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// The still copies the fake worker-1 was told are gone, as forgets.
 static FORGOTTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -342,8 +344,12 @@ impl crate::proto::workers_server::Workers for TakesPages {
         let crate::proto::RunRequest {
             machine,
             sends_again,
+            said,
             ..
         } = request.into_inner();
+        if !said.is_empty() {
+            RUN_SAID.lock().unwrap().push((machine.clone(), said));
+        }
         if machine.contains("stalls-again") && STALLED_AT.lock().unwrap().contains_key(&machine) {
             // Once its last sent again stalled, it answers no call either.
             std::future::pending::<()>().await;
@@ -1869,6 +1875,11 @@ impl Vmm for FakeVmm {
             let without = asked.get_ref().without_hypervisor;
             SAVED_IN_SMM.lock().unwrap().push((id.clone(), without));
             if !without {
+                // One that restarts itself once its save is refused, so
+                // that a look sees its boots change before the next ask.
+                if id.contains("-restarted") {
+                    self.0.lock().unwrap().boots += 1;
+                }
                 return Err(virtax_program::failure(
                     tonic::Code::FailedPrecondition,
                     "the machine's state cannot be saved: its processors are in system management mode while it runs a hypervisor of its own, which KVM cannot be given back whole: it cannot be saved with that hypervisor; stop it, which boots it from its disks",
@@ -6227,6 +6238,7 @@ async fn a_moving_machine_s_call_is_refused_once_the_worker_stops() {
             asked: crate::peers::Asked::Run {
                 machine: "m".into(),
                 sends_again: false,
+                said: String::new(),
                 ran,
             },
             answer,
@@ -9356,4 +9368,29 @@ fn not_taken(register: &str) -> Status {
             register: register.to_owned(),
         },
     )
+}
+
+/// What the worker a machine moved from said of how it moved is said on it
+/// here once it has arrived, not while it arrives (the cluster takes words
+/// said then off it as the arrival ends), and once.
+#[test]
+fn what_a_machine_moved_without_its_hypervisor_was_said_of_is_said_here_once_it_has_arrived() {
+    let id = MachineId::from("arrived-without-its-hypervisor");
+    let arrived = Mutex::new(BTreeMap::from([(
+        id.clone(),
+        String::from("it was moved without that hypervisor"),
+    )]));
+    super::says_how_it_arrived(&arrived, true, &id);
+    assert_eq!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm),
+        None,
+        "not while it arrives"
+    );
+    super::says_how_it_arrived(&arrived, false, &id);
+    assert_eq!(
+        crate::waiting::reason(&id, crate::waiting::Source::InSmm).as_deref(),
+        Some("it was moved without that hypervisor")
+    );
+    assert!(lock(&arrived).is_empty(), "said once");
+    crate::waiting::over(&id, crate::waiting::Source::InSmm);
 }

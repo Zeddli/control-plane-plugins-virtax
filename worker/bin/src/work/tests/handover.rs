@@ -729,7 +729,13 @@ pub(super) async fn hand_over_shaped(
                 };
                 if called_off {
                     asked_again = true;
-                    tokio::time::sleep(crate::work::IN_SMM_PATIENCE).await;
+                    // One that restarts itself between the asks is asked
+                    // again only once a look has seen it restart.
+                    tokio::time::sleep(match name.contains("-restarted") {
+                        true => crate::work::TICK + crate::work::IN_SMM_PATIENCE,
+                        false => crate::work::IN_SMM_PATIENCE,
+                    })
+                    .await;
                     local
                         .change(|state| {
                             if let Some(m) = state.machines.get_mut(&MachineId::from(name)) {

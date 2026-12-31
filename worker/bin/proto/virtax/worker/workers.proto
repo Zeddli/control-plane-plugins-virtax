@@ -290,6 +290,12 @@ message RunRequest {
   // sent of it is no longer here. Only to such a worker is that told (as
   // NOT_FOUND); any other is refused as not run yet, as before.
   bool sends_again = 3;
+  // What the worker the machine moved from says on it of how it moved: that
+  // it was saved without the hypervisor it ran itself (its processors held
+  // in system management mode). This worker says it on the machine once it
+  // has arrived, until its next whole save. Empty where there is nothing to
+  // say, and from a worker that does not say.
+  string said = 4;
 }
 
 message RunAnswer {

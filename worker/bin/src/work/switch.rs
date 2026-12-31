@@ -498,10 +498,18 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
-        let asked = running.save_asked(id, true);
+        let (asked, without) = running.save_asked(id, true);
         let state = match running.orders.save(asked).await {
             Ok(state) => {
-                running.saved_whole(id);
+                match &without {
+                    None => {
+                        running.saved_whole(id);
+                        lock(&self.shared.left_without).remove(id);
+                    }
+                    Some(said) => {
+                        lock(&self.shared.left_without).insert(id.clone(), said.clone());
+                    }
+                }
                 state.into_inner()
             }
             Err(status) => return Err(running.save_refused(id, status)),
@@ -958,7 +966,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
-        let asked = running.save_asked(id, true);
+        let (asked, _) = running.save_asked(id, true);
         let saved = match tokio::time::timeout(left(), running.orders.save(asked)).await {
             Ok(Ok(saved)) => Ok(saved),
             Ok(Err(status)) => Err(running.save_refused(id, status)),
@@ -1065,12 +1073,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 tracing::warn!(%id, %to, "the worker the machine moved to cannot be told to run it");
                 return None;
             };
+            let said = lock(&self.shared.left_without)
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
             let told = tokio::time::timeout(
                 TELLING_RUN,
                 peer.run(crate::proto::RunRequest {
                     machine: id.0.clone(),
                     at,
                     sends_again: true,
+                    said,
                 }),
             )
             .await;
