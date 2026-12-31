@@ -4,6 +4,7 @@
 use lockstep_types::names;
 use sha2::{Digest as _, Sha256};
 use wasmi::{ExternType, FuncType, Module, ValType};
+use wasmparser::{ElementItems, Parser, Payload};
 
 use crate::ask::Import;
 use crate::call::{Cluster, May};
@@ -81,6 +82,7 @@ impl Plugin {
                 false => "it is no WebAssembly module",
             })));
         }
+        bounded(bytes)?;
         let module = Module::new(&engine::engine(), bytes)
             .map_err(|error| unfit("it is no module this cluster can run", &error))?;
         let imports = imports(&module)?;
@@ -130,6 +132,48 @@ fn unfit(what: &str, error: &wasmi::Error) -> Unfit {
             refused(format!("{what}: {}", words.join(" ")))
         }
     }
+}
+
+/// Refuses a module that has a node work for it beside its fuel: while it is
+/// compiled, and as it is started anew for every call. What cannot be read is
+/// left to the engine, which says why.
+fn bounded(bytes: &[u8]) -> Result<(), Unfit> {
+    let holds = |has: u64, what: &str, most: usize| match usize::try_from(has) {
+        Ok(has) if has <= most => Ok(()),
+        _ => Err(refused(format!(
+            "it has {has} {what}, and a module may have {most}"
+        ))),
+    };
+    let (mut entries, mut locals) = (0_u64, 0_u64);
+    for part in Parser::new(0).parse_all(bytes) {
+        match part {
+            Ok(Payload::ImportSection(imports)) => {
+                holds(imports.count().into(), "imports", limits::IMPORTS)?;
+            }
+            Ok(Payload::ExportSection(exports)) => {
+                holds(exports.count().into(), "exports", limits::EXPORTS)?;
+            }
+            Ok(Payload::ElementSection(elements)) => {
+                for element in elements.into_iter().map_while(Result::ok) {
+                    entries += u64::from(match element.items {
+                        ElementItems::Functions(functions) => functions.count(),
+                        ElementItems::Expressions(_, functions) => functions.count(),
+                    });
+                }
+                holds(entries, "entries for its table", limits::TABLE)?;
+            }
+            Ok(Payload::CodeSectionEntry(function)) => {
+                let of_a_type = function.get_locals_reader().into_iter().flatten();
+                for (many, _) in of_a_type.map_while(Result::ok) {
+                    locals += u64::from(many);
+                }
+                holds(locals, "local variables", limits::LOCALS)?;
+            }
+            Ok(_) => {}
+            Err(_) => return Ok(()),
+        }
+    }
+    Ok(())
 }
 
 fn imports(module: &Module) -> Result<Vec<Import>, Unfit> {

@@ -11,8 +11,21 @@ pub const MODULE: usize = 1 << 20;
 /// The memory of a module, which it has from its start to its end.
 pub const MEMORY: usize = 4 << 20;
 
-/// The entries of a module's one table, which its indirect calls go through.
+/// The entries of a module's one table, which its indirect calls go through,
+/// and of all it puts there when it is started.
 pub const TABLE: usize = 10_000;
+
+/// What a module may import, and export. The engine puts both together anew
+/// for every call, before the plugin's first instruction and so beside its
+/// fuel: with 120,000 exports a module took tens of milliseconds to do
+/// nothing.
+pub const IMPORTS: usize = 100;
+pub const EXPORTS: usize = 100;
+
+/// The local variables of all the functions of a module together. A function
+/// says in a few bytes that it has tens of thousands, and a node that
+/// compiles it goes through each.
+pub const LOCALS: usize = 1_000_000;
 
 /// How deep a plugin's calls go, by count and by the stack they take, which
 /// is set aside before the first: a plugin that goes deeper is stopped at the

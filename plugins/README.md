@@ -137,12 +137,13 @@ Should every node stop at the same change, each says its log position. Start all
 
 ## Limits
 
-A million units of fuel are about a millisecond.
+A million units of fuel are about a millisecond. Before each call a plugin is started anew, which uses no fuel and takes less than half a millisecond: that is what the limits on imports, exports and the like are for.
 
 | | At most |
 | --- | --- |
 | Plugins in a cluster | 16 |
 | A module, and its memory while it runs | 1 MiB, 4 MiB |
+| Its imports, exports, table entries and local variables | 100, 100, 10,000 and 1,000,000 |
 | Settings of a plugin | 2,000, or 256 KiB |
 | Rows of a plugin | 20,000, or 8 MiB |
 | Fuel for one `place` | 2 million |

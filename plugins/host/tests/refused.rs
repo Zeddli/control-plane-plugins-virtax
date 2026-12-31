@@ -275,6 +275,59 @@ fn a_module_exports_the_hooks_it_names_and_no_other() {
     .plugin();
 }
 
+/// What a node does for a module beside its fuel, when it compiles it and
+/// before every call, is little.
+#[test]
+fn a_module_that_has_a_node_work_beside_its_fuel_is_refused() {
+    let imports = |many: usize| Written {
+        imports: r#"(import "virtax" "log" (func (param i32 i32 i32)))"#
+            .repeat(many)
+            .leak(),
+        ..Written::default()
+    };
+    says(
+        &imports(101),
+        "it has 101 imports, and a module may have 100",
+    );
+    let _ = imports(100).plugin();
+    let more = |more: String| Written {
+        more,
+        ..Written::default()
+    };
+    // Three are exported already: its memory, and two functions.
+    let exports = |many: usize| {
+        let one = |at| format!(r#"(export "e{at}" (memory 0))"#);
+        more((3..many).map(one).collect())
+    };
+    says(
+        &exports(101),
+        "it has 101 exports, and a module may have 100",
+    );
+    let _ = exports(100).plugin();
+    // The same hundred entries of a table, again and again.
+    let entries = |times: usize| {
+        let hundred = format!("(elem (i32.const 0) {})", "$f ".repeat(100));
+        more(format!(
+            "(table 100 100 funcref) (func $f) {}",
+            hundred.repeat(times)
+        ))
+    };
+    says(
+        &entries(101),
+        "it has 10100 entries for its table, and a module may have 10000",
+    );
+    let _ = entries(100).plugin();
+    let locals = |functions: usize| {
+        let function = format!("(func (local {}))", "i32 ".repeat(25_000));
+        more(function.repeat(functions))
+    };
+    says(
+        &locals(41),
+        "it has 1025000 local variables, and a module may have 1000000",
+    );
+    let _ = locals(40).plugin();
+}
+
 /// A module that is well formed and could never be started is found when it
 /// is installed: by every node, and before anybody waits for its answer.
 #[test]

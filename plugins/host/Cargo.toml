@@ -25,6 +25,8 @@ thiserror.workspace = true
 # not done, every instruction leaves something on the stack, and a plugin that
 # runs for long ends the whole program: on all nodes, at the same change.
 wasmi = { workspace = true, features = ["std", "validate", "portable-dispatch"] }
+# The version the engine reads modules with, for what is counted before it does.
+wasmparser.workspace = true
 
 [dev-dependencies]
 wat.workspace = true
