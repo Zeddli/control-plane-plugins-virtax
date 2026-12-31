@@ -48,6 +48,24 @@ impl Caller {
     }
 }
 
+/// Whether `caller` may change the cluster's plugins, `named` being those the
+/// configuration names for it (`plugins_changed_by`): an API key by its id,
+/// or a person, with whatever they call. When it names none, the operator.
+pub fn may_change_plugins(caller: &Caller, named: Option<&[String]>) -> bool {
+    let key = match &caller.with {
+        With::Key(key) => Some(key),
+        With::Session(_) => None,
+    };
+    match named {
+        // Only a key can be the operator's, whatever a provider calls the
+        // people who sign in with it.
+        None => key.is_some() && caller.person == OPERATOR,
+        Some(named) => named
+            .iter()
+            .any(|id| Some(id) == key || *id == caller.person),
+    }
+}
+
 pub fn hash(proof: &str) -> Vec<u8> {
     Sha256::digest(proof.as_bytes()).to_vec()
 }
@@ -340,6 +358,38 @@ mod tests {
         );
         let none = keyed(&[("key-b", "bea", Some(1)), ("key-a", "ann", Some(2))]);
         assert_eq!(signed_in_with(&none), None);
+    }
+
+    /// The operator's keys may when the configuration names nobody, and those
+    /// it names alone when it does: a key by its id, and a person by theirs,
+    /// with a session and with a key.
+    #[test]
+    fn plugins_are_changed_by_the_operator_or_by_whom_the_configuration_names() {
+        let caller = |person: &str, with: With| Caller {
+            person: String::from(person),
+            with,
+        };
+        let key = |id: &str| With::Key(String::from(id));
+        let session = || With::Session(hash("vxs"));
+        let named = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).into()).collect() };
+
+        let mine = caller(OPERATOR, key("key_mine"));
+        let service = caller(OPERATOR, key("key_service"));
+        let ada = [caller("ada", key("key_ada")), caller("ada", session())];
+        assert!(may_change_plugins(&mine, None) && may_change_plugins(&service, None));
+        for ada in &ada {
+            assert!(!may_change_plugins(ada, None));
+        }
+        // Whoever a provider of sign-ins calls that has no key of it.
+        assert!(!may_change_plugins(&caller(OPERATOR, session()), None));
+
+        let of = named(&["key_mine", "ada"]);
+        assert!(may_change_plugins(&mine, Some(&of)));
+        assert!(!may_change_plugins(&service, Some(&of)));
+        assert!(ada.iter().all(|ada| may_change_plugins(ada, Some(&of))));
+        for nobody in [&mine, &ada[0], &ada[1]] {
+            assert!(!may_change_plugins(nobody, Some(&[])));
+        }
     }
 
     #[tokio::test]

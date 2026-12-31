@@ -143,6 +143,9 @@ pub(crate) const USAGE_REPORTS: &str = "common.usage_reports";
 /// The key of every node's configuration that lets a registry's token endpoint be on any host.
 pub(crate) const REGISTRY_TOKEN_HOSTS: &str = "common.registry_token_hosts";
 
+/// The key of a control node's configuration that names who may change the cluster's plugins.
+pub(crate) const PLUGINS_CHANGED_BY: &str = "common.plugins_changed_by";
+
 /// The key of a worker's configuration that gives its host's endpoint in a fabric.
 pub(crate) const OWN_EVPN: &str = "own.evpn";
 
@@ -203,6 +206,13 @@ pub(crate) fn strict_keys(spec: &ClusterSpec) -> Vec<Strict> {
             knows: REGISTRY_TOKEN_HOSTS,
             sets: "cluster sets registry_token_hosts = \"any\"",
             key: "registry_token_hosts",
+        });
+    }
+    if spec.cluster.plugins_changed_by.is_some() {
+        keys.push(Strict {
+            knows: PLUGINS_CHANGED_BY,
+            sets: "cluster sets plugins_changed_by",
+            key: "plugins_changed_by",
         });
     }
     if spec.worker.iter().any(|node| node.evpn.is_some()) {

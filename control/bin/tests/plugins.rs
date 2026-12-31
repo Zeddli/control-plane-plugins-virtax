@@ -14,17 +14,22 @@ mod nodes;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lockstep_built::{METER, NEAR, QUOTA};
+use sha2::{Digest, Sha256};
 use tokio::task::JoinSet;
 use tonic::{Code, Status};
 use virtax_cluster::apply::apply_to;
 use virtax_cluster::asked;
-use virtax_cluster::proto::{Applies, CannotFollow, PluginRefused, change};
+use virtax_cluster::proto::{
+    Applies, CannotFollow, Person, PluginRefused, StartSession, change, change::Change,
+};
 use virtax_cluster::state::{Plugins as KeptPlugins, State};
+use virtax_control_api::access::access_client::AccessClient;
 use virtax_control_api::machine::machine_client::MachineClient;
-use virtax_control_api::{machine, plugin};
+use virtax_control_api::proof::Proof;
+use virtax_control_api::{access, machine, plugin};
 
 use nodes::{Cluster, NODES, detail, until};
 
@@ -34,12 +39,13 @@ const AT_ONCE: usize = 100;
 const LIMIT: usize = 10;
 const RUNS: usize = 20;
 
-/// The rules virtax's own 0.1.28 says its nodes can apply: it knows nothing
+/// The rules virtax's own 0.1.29 says its nodes can apply: it knows nothing
 /// of plugins.
-const VIRTAX_S_OWN: Applies = Applies { from: 5, to: 15 };
+const VIRTAX_S_OWN: Applies = Applies { from: 5, to: 16 };
 
 const PLUGIN_REFUSED: &str = "type.googleapis.com/virtax.cluster.PluginRefused";
 const CANNOT_FOLLOW: &str = "type.googleapis.com/virtax.cluster.CannotFollow";
+const NEEDS_OPERATOR: &str = "type.googleapis.com/virtax.control.plugin.NeedsOperator";
 
 /// What the plugin `quota` refused a machine with.
 #[track_caller]
@@ -266,6 +272,190 @@ async fn what_an_operator_changes_about_a_plugin_holds_for_the_next_machine() {
         .await
         .expect_err("it is gone");
     assert_eq!(missing.code(), Code::NotFound);
+}
+
+/// Every call that changes a plugin, or what one keeps, each with how it ends
+/// for whoever has this proof, through a node of its own.
+async fn changes_as(cluster: &Cluster, proof: &Proof) -> Vec<(&'static str, Result<(), Status>)> {
+    let named = || String::from("meter");
+    let through = |at: usize| cluster.plugins_as(at % usize::from(NODES), proof);
+    let install = plugin::InstallRequest {
+        layer: String::from("control"),
+        module: NEAR.to_vec(),
+        ..Default::default()
+    };
+    let configure = plugin::ConfigureRequest {
+        plugin: named(),
+        config: HashMap::from([(String::from("label"), String::from("owner"))]),
+        unset: Vec::new(),
+    };
+    let upgrade = plugin::UpgradeRequest {
+        plugin: named(),
+        module: METER.to_vec(),
+    };
+    let update = plugin::UpdateRequest {
+        plugin: named(),
+        described: None,
+    };
+    let forget = plugin::CallRequest {
+        plugin: named(),
+        call: String::from("forget"),
+        args: vec![plugin::Value {
+            name: String::from("before"),
+            value: String::from("2026-01-01"),
+        }],
+    };
+    let (shadow, enable) = (
+        plugin::ShadowRequest { plugin: named() },
+        plugin::EnableRequest { plugin: named() },
+    );
+    let disable = plugin::DisableRequest { plugin: named() };
+    let remove = plugin::RemoveRequest { plugin: named() };
+    vec![
+        (
+            "install",
+            ask!(through(0), install, install).await.map(drop),
+        ),
+        (
+            "configure",
+            ask!(through(1), configure, configure).await.map(drop),
+        ),
+        (
+            "upgrade",
+            ask!(through(2), upgrade, upgrade).await.map(drop),
+        ),
+        ("update", ask!(through(0), update, update).await.map(drop)),
+        ("shadow", ask!(through(1), shadow, shadow).await.map(drop)),
+        ("enable", ask!(through(2), enable, enable).await.map(drop)),
+        ("command", ask!(through(0), call, forget).await.map(drop)),
+        (
+            "disable",
+            ask!(through(1), disable, disable).await.map(drop),
+        ),
+        ("remove", ask!(through(2), remove, remove).await.map(drop)),
+    ]
+}
+
+/// Whoever has this proof may look at the plugins and ask them, and is
+/// refused each change of one.
+async fn may_only_ask(cluster: &Cluster, proof: &Proof) {
+    let before = listed(cluster, proof).await;
+    for (change, ends) in changes_as(cluster, proof).await {
+        let refused = ends.expect_err(change);
+        assert_eq!(
+            refused.code(),
+            Code::PermissionDenied,
+            "{change}: {refused:?}"
+        );
+        assert_eq!(
+            refused.message(),
+            "only the operator, or whoever the configuration names for it, can change the cluster's plugins",
+            "{change}"
+        );
+        let typed: Option<plugin::NeedsOperator> = detail(&refused, NEEDS_OPERATOR);
+        assert!(typed.is_some(), "{change}: {refused:?}");
+    }
+    assert_eq!(listed(cluster, proof).await, before, "nothing came of it");
+    let usage = plugin::CallRequest {
+        plugin: String::from("meter"),
+        call: String::from("usage"),
+        args: Vec::new(),
+    };
+    ask!(cluster.plugins_as(1, proof), call, usage)
+        .await
+        .expect("a query is for everyone");
+}
+
+async fn listed(cluster: &Cluster, proof: &Proof) -> Vec<plugin::PluginSeen> {
+    let every = plugin::ListRequest::default();
+    ask!(cluster.plugins_as(0, proof), list, every)
+        .await
+        .expect("everyone may look")
+        .plugins
+}
+
+/// Somebody the cluster's provider let in, signed in, and with a key made
+/// then: both prove who they are, as a program or a console would.
+async fn signed_in(cluster: &Cluster, person: &str) -> [Proof; 2] {
+    let who = Person {
+        id: person.to_owned(),
+        email: format!("{person}@example.com"),
+        name: None,
+    };
+    let session = format!("vxs_{person}");
+    let until_then = SystemTime::now() + Duration::from_secs(600);
+    cluster
+        .agrees(Change::StartSession(StartSession {
+            person: Some(who),
+            hash: Sha256::digest(session.as_bytes()).to_vec(),
+            until: Some(until_then.into()),
+        }))
+        .await;
+    let session = Proof::new(&session).expect("a call can carry it");
+    let keys = AccessClient::with_interceptor(cluster.apis[0].clone(), session.clone());
+    let made = until("the node knows the session", || {
+        let mut keys = keys.clone();
+        async move {
+            keys.create_key(access::CreateKeyRequest::default())
+                .await
+                .ok()
+        }
+    })
+    .await
+    .into_inner();
+    let key = Proof::new(&made.secret).expect("a call can carry it");
+    for proof in [&session, &key] {
+        for through in 0..usize::from(NODES) {
+            until("every node knows who it is", || {
+                let mut asking = cluster.plugins_as(through, proof);
+                async move { asking.list(plugin::ListRequest::default()).await.ok() }
+            })
+            .await;
+        }
+    }
+    [session, key]
+}
+
+/// A plugin decides for everyone, so a limit that whoever it holds back can
+/// turn off is none: people who sign in, and their programs, may not.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_operator_changes_plugins_and_gives_them_commands() {
+    let cluster = Cluster::started().await;
+    cluster.has(0, METER, HashMap::new()).await;
+    for proof in signed_in(&cluster, "ada").await {
+        may_only_ask(&cluster, &proof).await;
+    }
+    // Nor somebody a provider calls by the operator's name.
+    for proof in signed_in(&cluster, "operator").await.iter().take(1) {
+        may_only_ask(&cluster, proof).await;
+    }
+    for (change, ends) in changes_as(&cluster, &cluster.proof).await {
+        ends.unwrap_or_else(|refused| panic!("{change}: {refused:?}"));
+    }
+}
+
+/// Where the configuration names who may, the operator's other keys may not:
+/// the key of a service that makes machines all day is not one that turns a
+/// limit off.
+#[tokio::test(flavor = "multi_thread")]
+async fn whom_the_configuration_names_alone_changes_plugins() {
+    let cluster = Cluster::started_with("plugins_changed_by = [\"ada\"]").await;
+    let [session, key] = signed_in(&cluster, "ada").await;
+    let install = plugin::InstallRequest {
+        layer: String::from("control"),
+        module: METER.to_vec(),
+        ..Default::default()
+    };
+    ask!(cluster.plugins_as(0, &session), install, install)
+        .await
+        .expect("it is one of those named");
+    may_only_ask(&cluster, &cluster.proof).await;
+    for proof in signed_in(&cluster, "bob").await {
+        may_only_ask(&cluster, &proof).await;
+    }
+    for (change, ends) in changes_as(&cluster, &key).await {
+        ends.unwrap_or_else(|refused| panic!("{change}: {refused:?}"));
+    }
 }
 
 /// The time now, as the log has it.

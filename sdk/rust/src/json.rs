@@ -526,7 +526,10 @@ impl Serialize for Error {
                 Exhausted::PoolFull | Exhausted::TooManyWaiting | Exhausted::Other { .. },
             )
             | Self::Forbidden(
-                Forbidden::Unproven | Forbidden::NeedsPerson | Forbidden::Other { .. },
+                Forbidden::Unproven
+                | Forbidden::NeedsPerson
+                | Forbidden::NeedsOperator
+                | Forbidden::Other { .. },
             )
             | Self::Unavailable(Unavailable::NoProvider | Unavailable::IssuerNotHttps)
             | Self::Unavailable(

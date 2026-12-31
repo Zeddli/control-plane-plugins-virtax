@@ -1708,3 +1708,48 @@ fn one_file_written_two_ways_is_one_file() {
     ))
     .expect("two files");
 }
+
+/// plugins_changed_by reaches every control node's `[common]` as the cluster file says it, one that names
+/// nobody too, and none when it is left out. No other node is given it, so that a change of it drains no worker.
+#[test]
+fn who_may_change_plugins_is_rendered_into_every_control_node_as_given() {
+    let nodes = controls(3);
+    let taken = |cluster: &str| -> Vec<Option<Vec<String>>> {
+        rendered(&format!("{cluster}\n{nodes}"))
+            .controls
+            .iter()
+            .map(|control| {
+                let config: Configuration =
+                    toml::from_str(&control.control_toml).expect("a node takes its file");
+                config.common.plugins_changed_by
+            })
+            .collect()
+    };
+    let named = Some(vec!["key_1".to_owned(), "ada".to_owned()]);
+    assert_eq!(
+        taken("[cluster]\nplugins_changed_by = [\"key_1\", \"ada\"]\n"),
+        vec![named; 3]
+    );
+    assert_eq!(
+        taken("[cluster]\nplugins_changed_by = []\n"),
+        vec![Some(Vec::new()); 3]
+    );
+    assert_eq!(taken(""), vec![None; 3]);
+
+    let example = |line: &str| {
+        let of = include_str!("../cluster.example.toml");
+        let with = of.replacen("# plugins_changed_by = [\"key_…\"]", line, 1);
+        assert!(line.starts_with('#') || with != of, "the example names it");
+        rendered(&with)
+    };
+    let (with, without) = (
+        example("plugins_changed_by = [\"key_1\"] #"),
+        example("# plugins_changed_by = [\"key_…\"]"),
+    );
+    assert!(!with.workers.is_empty() && !with.ingress.is_empty());
+    let names = |files: String| files.contains("plugins_changed_by");
+    assert!((with.controls.iter()).all(|node| names(node.control_toml.clone())));
+    assert!(!(with.workers.iter()).any(|node| names(node.worker_toml.clone())));
+    assert!(!(with.ingress.iter()).any(|node| names(node.ingress_toml.clone())));
+    assert!(!(without.controls.iter()).any(|node| names(node.control_toml.clone())));
+}

@@ -1,7 +1,7 @@
 use crate::spec::ClusterSpec;
 use crate::up::{
-    ANSWERS, Known, LARGEST_SEGMENT, RAISE_AFTER, REGISTRY_TOKEN_HOSTS, ReleaseManifest, Strict,
-    USAGE_REPORTS, sets_answers, strict_keys, strict_refusals, unknown_to,
+    ANSWERS, Known, LARGEST_SEGMENT, PLUGINS_CHANGED_BY, RAISE_AFTER, REGISTRY_TOKEN_HOSTS,
+    ReleaseManifest, Strict, USAGE_REPORTS, sets_answers, strict_keys, strict_refusals, unknown_to,
 };
 
 const EXAMPLE: &str = include_str!("../cluster.example.toml");
@@ -188,7 +188,7 @@ fn only_a_cluster_file_with_a_range_that_says_answers_sets_them() {
 fn the_release_build_says_its_nodes_know_answers() {
     let build = include_str!("../../release/manifest");
     assert!(build.contains(
-        r#""knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen", "common.registry_token_hosts"]"#
+        r#""knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen", "common.registry_token_hosts", "common.plugins_changed_by"]"#
     ));
 }
 
@@ -344,4 +344,51 @@ fn registry_token_hosts_any_needs_every_node_on_a_release_that_knows_the_key() {
     );
     let spec = ClusterSpec::parse(&own).expect("the cluster file may say own-domain");
     assert!(strict_keys(&spec).is_empty(), "own-domain asks nothing");
+}
+
+/// plugins_changed_by is a key virtax's own nodes refuse: a cluster that goes over from virtax's own
+/// release gets this one first, and says who may change plugins after that.
+#[test]
+fn who_may_change_plugins_is_said_once_every_node_knows_the_key() {
+    let named = EXAMPLE.replacen(
+        "# plugins_changed_by = [\"key_…\"]",
+        "plugins_changed_by = [\"key_1\"]\n#",
+        1,
+    );
+    assert_ne!(named, EXAMPLE, "the example names the key");
+    let spec = ClusterSpec::parse(&named).expect("the cluster file may name who");
+    let keys = strict_keys(&spec);
+    assert_eq!(
+        keys.iter().map(|key| key.knows).collect::<Vec<_>>(),
+        [PLUGINS_CHANGED_BY]
+    );
+    let on = |release: &str| {
+        [(
+            "ctl-0".to_owned(),
+            "ubuntu@192.0.2.10".to_owned(),
+            Some(release.to_owned()),
+        )]
+    };
+    let known = Known::from([
+        (
+            "0.1.29".to_owned(),
+            Ok(manifest("0.1.29", &known_by_0_1_14())),
+        ),
+        (
+            "0.1.29-lockstep.1".to_owned(),
+            Ok(manifest("0.1.29-lockstep.1", &[PLUGINS_CHANGED_BY])),
+        ),
+    ]);
+    let refused = strict_refusals(&keys, &on("0.1.29"), "0.1.29-lockstep.1", &known);
+    assert_eq!(refused.len(), 1);
+    assert!(
+        refused[0].contains(
+            "Install release 0.1.29-lockstep.1 on every node without plugins_changed_by first"
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        strict_refusals(&keys, &on("0.1.29-lockstep.1"), "0.1.29-lockstep.2", &known).is_empty(),
+        "a node on a release that knows the key"
+    );
 }

@@ -55,6 +55,13 @@ pub fn render_all(spec: &ClusterSpec, state: &ClusterState) -> Result<RenderedCl
     {
         control_common.insert("reserved".to_owned(), reserved);
     }
+    // Only control nodes go by it: a worker that was given it would be drained for every change of it.
+    if let Some(named) = &spec.cluster.plugins_changed_by {
+        control_common.insert(
+            "plugins_changed_by".to_owned(),
+            toml::Value::Array(named.iter().cloned().map(toml::Value::String).collect()),
+        );
+    }
     let mut controls = Vec::with_capacity(spec.control.len());
     for node in &spec.control {
         let control_toml = render_node_toml(&control_common, own_for_control(node)?)?;

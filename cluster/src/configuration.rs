@@ -539,6 +539,13 @@ pub struct Common {
     /// registry's own challenge, either way.
     #[serde(default)]
     pub registry_token_hosts: RegistryTokenHosts,
+    /// Who may change the cluster's plugins (`plugins/`), by the ids of their
+    /// API keys or their own: install and upgrade them, set them, turn them
+    /// on and off, remove them, and give them commands. When not given,
+    /// whoever has a key of the operator's, which only a control node makes;
+    /// nobody at all when it names nobody. Each control node holds the calls
+    /// it answers to it, and the log says who asked.
+    pub plugins_changed_by: Option<Vec<String>>,
 }
 
 /// What the configuration says of where a registry's token endpoint may be.

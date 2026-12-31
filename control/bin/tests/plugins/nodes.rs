@@ -45,7 +45,7 @@ pub type Up = NodesClient<
 >;
 pub type Plugins = PluginClient<tonic::service::interceptor::InterceptedService<Channel, Proof>>;
 
-fn configure(directory: &Path, addresses: &[Ipv4Addr], at: usize) -> PathBuf {
+fn configure(directory: &Path, addresses: &[Ipv4Addr], at: usize, common: &str) -> PathBuf {
     let controls: Vec<String> = addresses
         .iter()
         .enumerate()
@@ -60,6 +60,7 @@ fn configure(directory: &Path, addresses: &[Ipv4Addr], at: usize) -> PathBuf {
             controls = [{controls}]
             kek = "kek"
             node_key = "node-key"
+            {common}
 
             [own]
             name = "ctl-{at}"
@@ -174,13 +175,18 @@ pub struct Cluster {
 
 impl Cluster {
     pub async fn started() -> Arc<Self> {
+        Self::started_with("").await
+    }
+
+    /// With this in the part of the configuration that all nodes have.
+    pub async fn started_with(common: &str) -> Arc<Self> {
         let directory = tempfile::tempdir().expect("a directory");
         let [_, b, c, _] = loopback().octets();
         let addresses: Vec<Ipv4Addr> = (0..NODES)
             .map(|index| Ipv4Addr::new(127, b, c, 10 + index))
             .collect();
         let configs: Vec<PathBuf> = (0..addresses.len())
-            .map(|at| configure(directory.path(), &addresses, at))
+            .map(|at| configure(directory.path(), &addresses, at, common))
             .collect();
         let nodes = configs.iter().map(|config| Some(Node::start(config)));
         let nodes = Mutex::new(nodes.collect());
@@ -273,7 +279,35 @@ impl Cluster {
     }
 
     pub fn plugins(&self, through: usize) -> Plugins {
-        PluginClient::with_interceptor(self.apis[through].clone(), self.proof.clone())
+        self.plugins_as(through, &self.proof)
+    }
+
+    /// The plugins, asked by whoever has this proof.
+    pub fn plugins_as(&self, through: usize, proof: &Proof) -> Plugins {
+        PluginClient::with_interceptor(self.apis[through].clone(), proof.clone())
+    }
+
+    /// A control node agrees on this change of its own, as it does on what a
+    /// provider of sign-ins says.
+    pub async fn agrees(&self, change: change::Change) {
+        let request = ProposeRequest {
+            from: String::from("ctl-0"),
+            change: Some(Change {
+                change: Some(change),
+            }),
+            caller: None,
+            trace: None,
+        };
+        // The one that leads takes it, and which that is may change.
+        until("the change is agreed", || async {
+            for up in &self.up {
+                if let Ok(agreed) = up.clone().propose(request.clone()).await {
+                    return Some(agreed);
+                }
+            }
+            None
+        })
+        .await;
     }
 
     /// Installs quota with these settings through the node `through`, once

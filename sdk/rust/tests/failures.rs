@@ -1138,6 +1138,15 @@ fn all_others() -> Vec<Sent> {
             is: |e| matches!(e, Error::Forbidden(Forbidden::NeedsPerson)),
         },
         Sent {
+            code: Code::PermissionDenied,
+            sentence: "only the operator, or whoever the configuration names for it, can change the cluster's plugins",
+            name: "virtax.control.plugin.NeedsOperator",
+            detail: api::plugin::NeedsOperator {}.encode_to_vec(),
+            shown: &[],
+            class: Class::Forbidden,
+            is: |e| matches!(e, Error::Forbidden(Forbidden::NeedsOperator)),
+        },
+        Sent {
             code: Code::Unavailable,
             sentence: "the change may or may not have been made",
             name: "virtax.cluster.OutcomeUnknown",

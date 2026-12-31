@@ -362,10 +362,10 @@ async fn a_query_is_answered_here_and_a_command_goes_to_the_log() {
     let node = Lagging::level(cluster());
     has(&node, install(METER, &[])).await;
     let proposed = proposals(&node);
-    let usage = called(&node, &[], call("usage", &[("exact", "yes")])).await;
+    let usage = called(&node, &[], call("usage", &[("exact", "yes")]), Ok(())).await;
     assert_eq!(usage.expect("an answer").rows, [], "nothing ran yet");
     let before = [("before", "2026-12-30")];
-    let forget = called(&node, &[], call("forget", &before)).await;
+    let forget = called(&node, &[], call("forget", &before), Ok(())).await;
     let [forgot] = &forget.expect("an answer").rows[..] else {
         panic!("one row says what it did");
     };
@@ -383,7 +383,9 @@ async fn a_query_is_answered_here_and_a_command_goes_to_the_log() {
             "\"today\" is no day such as 2026-12-30",
         ),
     ] {
-        let refused = called(&node, &[], asked).await.expect_err("refused");
+        let refused = called(&node, &[], asked, Ok(()))
+            .await
+            .expect_err("refused");
         assert_eq!(refused.code(), Code::InvalidArgument);
         assert_eq!(
             refused.message(),
@@ -399,7 +401,11 @@ async fn a_call_nothing_can_answer_says_why() {
     let node = Lagging::level(cluster());
     has(&node, install(METER, &[])).await;
     let proposed = proposals(&node);
-    let refused = async |asked| called(&node, &[], asked).await.expect_err("refused");
+    let refused = async |asked| {
+        called(&node, &[], asked, Ok(()))
+            .await
+            .expect_err("refused")
+    };
 
     let missing = refused(call("usaeg", &[])).await;
     assert_eq!(missing.code(), Code::NotFound);
@@ -453,7 +459,7 @@ async fn a_query_that_gets_no_turn_ends_in_time() {
     has(&node, install(METER, &[])).await;
     let all = u32::try_from(at_once()).expect("a few");
     let taken = QUERIES.acquire_many(all).await;
-    let late = called(&node, &[], call("usage", &[])).await;
+    let late = called(&node, &[], call("usage", &[]), Ok(())).await;
     assert_eq!(late.expect_err("no turn").code(), Code::DeadlineExceeded);
     drop(taken);
 }
@@ -474,7 +480,7 @@ async fn until_the_rules_have_plugins_a_change_says_what_they_wait_for() {
         })
         .await
         .expect_err("not yet"),
-        called(&node, &controls, call("usage", &[]))
+        called(&node, &controls, call("usage", &[]), Ok(()))
             .await
             .expect_err("not yet"),
     ];

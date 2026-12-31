@@ -124,6 +124,7 @@ export type Failure = { readonly message: string } & (
   | { class: "exhausted"; code: "too-many-waiting" }
   | { class: "forbidden"; code: "unproven" }
   | { class: "forbidden"; code: "needs-person" }
+  | { class: "forbidden"; code: "needs-operator" }
   | { class: "forbidden"; code: "not-admitted"; email: string }
   | { class: "unavailable"; code: "no-leader" }
   | { class: "invalid"; code: "not-taken"; why: Rejection }

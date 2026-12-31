@@ -1686,6 +1686,9 @@ pub enum Forbidden {
     Unproven,
     /// Only a person who is signed in can do this, not an API key.
     NeedsPerson,
+    /// Only the operator, or whoever the configuration names for it, can change the cluster's plugins and give them
+    /// commands. Everyone may look at them and ask them.
+    NeedsOperator,
     /// The machine's user may not do this here.
     Denied {
         /// The path, as bytes.
@@ -1734,6 +1737,9 @@ impl Forbidden {
             Self::NeedsPerson { .. } => {
                 "only a person who is signed in can do this, not an API key"
             }
+            Self::NeedsOperator => {
+                "only the operator, or whoever the configuration names for it, can change the cluster's plugins"
+            }
             Self::Denied { .. } => "the machine's user may not do this here",
             Self::NotAdmitted { .. } => {
                 "the provider vouches for this person, and the configuration does not let them in"
@@ -1751,7 +1757,7 @@ impl fmt::Display for Forbidden {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unproven => Said::new(self.reason()),
-            Self::NeedsPerson => Said::new(self.reason()),
+            Self::NeedsPerson | Self::NeedsOperator => Said::new(self.reason()),
             Self::Denied { path } => {
                 Said::new(self.reason()).field("path", String::from_utf8_lossy(path))
             }
@@ -2493,6 +2499,7 @@ fn known(class: Class, name: &str, bytes: &[u8], sentence: &str) -> Option<Error
         "virtax.cluster.PoolFull" => Error::Exhausted(Exhausted::PoolFull),
         "virtax.control.access.Unproven" => Error::Forbidden(Forbidden::Unproven),
         "virtax.control.access.NeedsPerson" => Error::Forbidden(Forbidden::NeedsPerson),
+        "virtax.control.plugin.NeedsOperator" => Error::Forbidden(Forbidden::NeedsOperator),
         "virtax.cluster.NoLeader" => Error::Unavailable(Unavailable::NoLeader),
         "virtax.cluster.OutcomeUnknown" => {
             let it: cluster::OutcomeUnknown = decoded(bytes)?;

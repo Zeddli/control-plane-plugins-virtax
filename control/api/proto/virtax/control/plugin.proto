@@ -199,3 +199,9 @@ message CallAnswer {
 message NoSuchLayer {
   string layer = 1;
 }
+
+// A plugin decides for everyone, so not everyone who may call the API may
+// change one, or give it a command: only the operator, with a key made on a
+// control node, or, where the cluster's configuration names who may
+// (plugins_changed_by), they alone. Everyone may look at plugins and ask them.
+message NeedsOperator {}

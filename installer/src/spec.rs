@@ -108,6 +108,10 @@ pub struct ClusterConfig {
     /// registrable domain; "any" takes whatever host the registry names, which lets a registry have
     /// its credential sent where it chooses. Written into every node's configuration only as "any"
     pub registry_token_hosts: Option<RegistryTokenHosts>,
+    /// Who may change the cluster's plugins and give them commands, by the ids of API keys (`vx key list`,
+    /// `virtax-control keys`) or of people; when left out, whoever has a key of the operator's. Written into every
+    /// control node's configuration as given
+    pub plugins_changed_by: Option<Vec<String>>,
     /// What the endpoints of the cluster's hosts in an EVPN fabric have in common (`[cluster.evpn]`),
     /// and what of the fabric no network may name
     pub evpn: Option<ClusterEvpn>,

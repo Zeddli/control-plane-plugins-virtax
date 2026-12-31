@@ -75,6 +75,9 @@ name_servers = ["1.1.1.1", "8.8.8.8"]
 #                                  # keeps a credential for: "own-domain", the registry's own host or another host of
 #                                  # its registrable domain; "any" takes whatever host the registry names, which lets a
 #                                  # registry have its credential sent where it chooses (default: "own-domain")
+# plugins_changed_by = ["key_…"]   # who may install, set, turn off and remove plugins, and give them commands, by the
+#                                  # ids of API keys (`vx key list`, or `virtax-control keys` on a control node) or of
+#                                  # people; [] is nobody (default: whoever has a key made on a control node)
 
 # Public IP ranges that Virtax allocates when users expose VMs via the CLI (`vx`),
 # web console, or TypeScript SDK:

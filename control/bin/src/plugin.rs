@@ -19,13 +19,15 @@ use virtax_cluster::state::{Plugins, State};
 use virtax_control_api::plugin::plugin_server::Plugin as Service;
 use virtax_control_api::plugin::{
     CallAnswer, CallRequest, CallSeen, ConfigureRequest, DisableRequest, EnableRequest, GetRequest,
-    HookSeen, InstallRequest, ListAnswer, ListRequest, Mode, NoSuchLayer, PluginSeen, RemoveAnswer,
-    RemoveRequest, Row, ShadowRequest, ShadowSeen, UpdateRequest, UpgradeRequest, Value,
+    HookSeen, InstallRequest, ListAnswer, ListRequest, Mode, NeedsOperator, NoSuchLayer,
+    PluginSeen, RemoveAnswer, RemoveRequest, Row, ShadowRequest, ShadowSeen, UpdateRequest,
+    UpgradeRequest, Value,
 };
 use virtax_machine::proto::{Described, Labels, Tags};
 
 use crate::api::{Agrees, Api, Kind, new_id, rules_not_agreed};
 use crate::failure;
+use crate::gate;
 use crate::given::Given;
 use crate::things::matches;
 
@@ -36,6 +38,21 @@ fn no_such_plugin(plugin: &str) -> Status {
     failure::refused(&NoSuchPlugin {
         plugin: plugin.to_owned(),
     })
+}
+
+/// Refuses whoever may not change plugins, `named` being those the
+/// configuration names for it: a plugin decides for everyone who calls the
+/// API, so not everyone who does decides about plugins.
+fn may_change<T>(request: &Request<T>, named: Option<&[String]>) -> Result<(), Status> {
+    match gate::may_change_plugins(&gate::of(request)?, named) {
+        true => Ok(()),
+        false => Err(failure::failure(
+            Code::PermissionDenied,
+            "only the operator, or whoever the configuration names for it, can change the cluster's plugins",
+            "virtax.control.plugin.NeedsOperator",
+            &NeedsOperator {},
+        )),
+    }
 }
 
 /// The plugin of this id, or else of this name.
@@ -236,11 +253,13 @@ fn at_once() -> usize {
 const QUERY: Duration = Duration::from_secs(2);
 
 /// Calls a plugin. Whether it is asked here, for a query, or by every node at
-/// a place in the log, for a command, is the plugin's to say.
+/// a place in the log, for a command, is the plugin's to say. A command
+/// changes what the plugin keeps, and only those give one who `may`.
 pub(crate) async fn called(
     agrees: &impl Agrees,
     controls: &[String],
     request: CallRequest,
+    may: Result<(), Status>,
 ) -> Result<CallAnswer, Status> {
     request.given()?;
     let state = agrees.state();
@@ -266,6 +285,7 @@ pub(crate) async fn called(
         // is for the plugin to say of the cluster as it is at the command's
         // place in the log, which may be ahead of this node.
         true => {
+            may?;
             drop(state);
             agrees.propose(Change::CallPlugin(call)).await?
         }
@@ -317,6 +337,15 @@ pub(crate) fn listed(state: &State, request: &ListRequest) -> Vec<PluginSeen> {
 }
 
 impl Api {
+    /// The request, of somebody who may change plugins ([`may_change`]).
+    fn changing<T>(&self, request: Request<T>) -> Result<T, Status> {
+        may_change(
+            &request,
+            self.cluster.common().plugins_changed_by.as_deref(),
+        )?;
+        Ok(request.into_inner())
+    }
+
     async fn plugin_changed(
         &self,
         named: &str,
@@ -334,7 +363,7 @@ impl Service for Api {
         &self,
         request: Request<InstallRequest>,
     ) -> Result<Response<PluginSeen>, Status> {
-        installed(self, &self.control_names(), request.into_inner())
+        installed(self, &self.control_names(), self.changing(request)?)
             .await
             .map(Response::new)
     }
@@ -355,7 +384,7 @@ impl Service for Api {
         &self,
         request: Request<UpdateRequest>,
     ) -> Result<Response<PluginSeen>, Status> {
-        let UpdateRequest { plugin, described } = request.into_inner().checked()?;
+        let UpdateRequest { plugin, described } = self.changing(request)?.checked()?;
         self.plugin_changed(&plugin, |plugin| {
             Change::UpdatePlugin(UpdatePlugin { plugin, described })
         })
@@ -366,7 +395,7 @@ impl Service for Api {
         &self,
         request: Request<UpgradeRequest>,
     ) -> Result<Response<PluginSeen>, Status> {
-        let UpgradeRequest { plugin, module } = request.into_inner().checked()?;
+        let UpgradeRequest { plugin, module } = self.changing(request)?.checked()?;
         self.plugin_changed(&plugin, |plugin| {
             Change::UpgradePlugin(UpgradePlugin { plugin, module })
         })
@@ -381,7 +410,7 @@ impl Service for Api {
             plugin,
             config,
             unset,
-        } = request.into_inner().checked()?;
+        } = self.changing(request)?.checked()?;
         self.plugin_changed(&plugin, |plugin| {
             Change::ConfigurePlugin(ConfigurePlugin {
                 plugin,
@@ -396,7 +425,7 @@ impl Service for Api {
         &self,
         request: Request<EnableRequest>,
     ) -> Result<Response<PluginSeen>, Status> {
-        let request = request.into_inner().checked()?;
+        let request = self.changing(request)?.checked()?;
         self.plugin_changed(&request.plugin, |plugin| turned(plugin, PluginMode::On))
             .await
     }
@@ -405,7 +434,7 @@ impl Service for Api {
         &self,
         request: Request<ShadowRequest>,
     ) -> Result<Response<PluginSeen>, Status> {
-        let request = request.into_inner().checked()?;
+        let request = self.changing(request)?.checked()?;
         self.plugin_changed(&request.plugin, |plugin| turned(plugin, PluginMode::Shadow))
             .await
     }
@@ -414,7 +443,7 @@ impl Service for Api {
         &self,
         request: Request<DisableRequest>,
     ) -> Result<Response<PluginSeen>, Status> {
-        let request = request.into_inner().checked()?;
+        let request = self.changing(request)?.checked()?;
         self.plugin_changed(&request.plugin, |plugin| turned(plugin, PluginMode::Off))
             .await
     }
@@ -423,7 +452,7 @@ impl Service for Api {
         &self,
         request: Request<RemoveRequest>,
     ) -> Result<Response<RemoveAnswer>, Status> {
-        let request = request.into_inner().checked()?;
+        let request = self.changing(request)?.checked()?;
         changed::<Removed>(self, &self.control_names(), &request.plugin, |plugin| {
             Change::RemovePlugin(RemovePlugin { plugin })
         })
@@ -436,7 +465,9 @@ impl Service for Api {
     }
 
     async fn call(&self, request: Request<CallRequest>) -> Result<Response<CallAnswer>, Status> {
-        called(self, &self.control_names(), request.into_inner())
+        let named = self.cluster.common().plugins_changed_by.as_deref();
+        let may = may_change(&request, named);
+        called(self, &self.control_names(), request.into_inner(), may)
             .await
             .map(Response::new)
     }
