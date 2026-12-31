@@ -325,6 +325,8 @@ type Views = Mutex<Option<view::Follower>>;
 /// together with every place the view has something in.
 struct Free {
     agreed: Arc<Agreed>,
+    /// How far the log had come in `agreed`.
+    position: virtax_cluster::Position,
     view: Arc<State>,
     taken: Places,
     free: u64,
@@ -349,6 +351,11 @@ struct Granted {
     /// pick until the grant is answered, refused or left unsure.
     making: BTreeMap<AnyLayer, BTreeSet<(PoolVolumeName, u64)>>,
     checked: Option<Arc<Agreed>>,
+    /// Where in the log the cluster agreed the grant of each of `places`
+    /// whose grant it agreed: once the agreed state checked against has come
+    /// that far, it holds the place or has freed it since, and the place is
+    /// no longer this worker's to keep out of the free places.
+    agreed_at: BTreeMap<(PoolVolumeName, u64), virtax_cluster::Position>,
     /// Only to be fast: how many of `places` are free in the agreed state
     /// checked against, and the position every place below which is taken
     /// in it or granted. Both are asserted against what they are made from
@@ -359,7 +366,8 @@ struct Granted {
 
 /// What became of a grant proposed to the cluster.
 enum Fate {
-    Agreed,
+    /// Agreed, at this position of the log.
+    Agreed(virtax_cluster::Position),
     Refused(String),
     /// An answer was lost on some try: the cluster may or may not have made it.
     Unsure(String),
@@ -830,7 +838,7 @@ impl Real {
     /// The free places as [`Self::free`] has them, and whether they were
     /// counted again from the agreed state for this call.
     fn free_counted(&self) -> (Arc<Free>, bool) {
-        let (_, agreed, lineage) = self.cluster.repository().agreed_followed();
+        let (position, agreed, lineage) = self.cluster.repository().agreed_followed();
         let mut free = self
             .free
             .lock()
@@ -860,6 +868,7 @@ impl Real {
         let free_count = view.free_places(&self.node, &|on, at| taken.holds(on, at));
         let made = Arc::new(Free {
             agreed,
+            position,
             view,
             taken,
             free: free_count,
@@ -1763,6 +1772,20 @@ fn checked_against(granted: &mut Granted, free: &Free) {
         return;
     }
     keep_until_agreed(&mut granted.places, &free.agreed);
+    // A place whose grant the agreed state has come past is held there or
+    // was freed since: a place granted, agreed and freed again before this
+    // worker granted again was never seen held, and was kept out of the
+    // free places for good.
+    let agreed_at = &granted.agreed_at;
+    granted.places.retain(|on, at| {
+        agreed_at
+            .get(&(on.clone(), at))
+            .is_none_or(|agreed| *agreed > free.position)
+    });
+    let places = &granted.places;
+    granted
+        .agreed_at
+        .retain(|(on, at), _| places.holds(on, *at));
     let places = &granted.places;
     granted.to.retain(|_, layer| {
         layer.retain(|(on, at)| places.holds(on, *at));
@@ -1899,6 +1922,20 @@ fn after_refusal(
 }
 
 impl Real {
+    /// How many places this worker keeps out of the free places as its own
+    /// grants not yet held by the agreed state.
+    #[cfg(test)]
+    pub(crate) fn granted_kept(&self) -> usize {
+        self.granted
+            .lock()
+            .expect("the grants are not poisoned")
+            .places
+            .0
+            .values()
+            .map(BTreeSet::len)
+            .sum()
+    }
+
     /// Proposes `reported` at once, outside this worker's reports in order, and
     /// waits until the cluster has taken or refused it: an ask for room must not
     /// wait behind the grants it is asked for.
@@ -1975,7 +2012,7 @@ impl Real {
                         Some(virtax_cluster::apply::Outcome::Refused(refusal)) => {
                             Fate::Refused(refusal.reason)
                         }
-                        Some(virtax_cluster::apply::Outcome::Done(_)) | None => Fate::Agreed,
+                        Some(virtax_cluster::apply::Outcome::Done(_)) | None => Fate::Agreed(at),
                     };
                 }
                 Err(error) => {
@@ -2316,8 +2353,17 @@ impl Real {
                 #[cfg(not(test))]
                 let left_unsure = false;
                 let unsure = matches!(fate, Fate::Unsure(_));
+                if let Fate::Agreed(at) = fate
+                    && !left_unsure
+                {
+                    self.granted
+                        .lock()
+                        .expect("the grants are not poisoned")
+                        .agreed_at
+                        .insert((placed.on.clone(), placed.at), at);
+                }
                 let why = match fate {
-                    Fate::Agreed => None,
+                    Fate::Agreed(_) => None,
                     Fate::Refused(why) | Fate::Unsure(why) => Some(why),
                 };
                 if let Some(why) = why
