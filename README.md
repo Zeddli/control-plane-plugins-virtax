@@ -1,10 +1,19 @@
 # Control-plane plugins for virtax
 
-**This is a changed copy of [virtax v0.1.28](https://github.com/boxd-sh/virtax/tree/v0.1.28), not virtax's own repository.** It is a hackathon entry. Working name: Lockstep.
+**Small programs that take part in what a virtax cluster decides.** Each is one WebAssembly file, installed with one command. From then on it runs on every node, inside the cluster's replicated state: it chooses the worker for a machine, refuses a change, counts what is used or answers calls. There is no service beside the cluster that could be down, late or out of step.
 
-virtax [works on](#what-we-are-working-on-next) plugins for placement, custom API endpoints and metering next. This entry has all three, for its control plane.
+This is a hackathon entry, working name Lockstep. It is a changed copy of [virtax v0.1.28](https://github.com/boxd-sh/virtax/tree/v0.1.28), not virtax's own repository.
 
-A plugin is one small WebAssembly file that takes part in virtax's control plane. It chooses the worker for a machine, may refuse a change to a machine, a disk or a point, is told of every change that was made, keeps rows of its own, and answers calls. It runs inside the replicated state, on every node, and every node that applies the same log comes to the same state.
+[What it does](#what-it-does) · [How to run it](#how-to-run-it) · [What is new](#what-is-new) · [Why it is hard](#why-it-is-hard) · [How it is built](#how-it-is-built) · [Business value](#business-value-for-virtaxs-ecosystem) · [Limits and licenses](#limits-and-licenses)
+
+## What it does
+
+virtax [works on](#what-we-are-working-on-next) plugins for placement, custom API endpoints and metering next. This entry has all three, for its control plane. virtax now asks a plugin
+
+- **where a machine goes:** it chooses one of the workers that have room;
+- **whether a change may be made** to a machine, a disk or a point: it may refuse, and says why;
+- **to note every change that was made**, in rows of its own, which are replicated like the rest of the state;
+- **whatever somebody calls it for**, with `vx plugin call` or from a program: an API endpoint of its own.
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
@@ -18,22 +27,38 @@ Five come with it. This is what they did on 18 real clusters, each started anew,
 | [`meter`](plugins/examples/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 116 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
 | [`guard`](plugins/examples/guard/src/lib.rs) keeps what has the label `protected` from being removed | A script that removes every machine with its disks | Without a plugin nothing is left. With `guard` **the database and its disk stay**, and the script is told why |
 
-- **A node of virtax's own 0.1.28 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
-- **What it costs:** on GitHub's computers a node needs 256 to 403 µs to make a machine. Each of the five plugins adds 12 to 45 % to that with an AMD processor, and 36 to 130 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
-- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.28, and virtax's own tests of all that is changed here pass. [What was run](plugins/README.md#virtaxs-own-tests).
-- **A plugin can be tried first.** In shadow it is asked like any other, and its answers do not count: `vx plugin get` says [what it would have refused](plugins/README.md#trying-one).
-- **Programs use them, too:** `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate.
-- **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage).
-- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.28` (`git diff v0.1.28`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+## How to run it
 
-To build the examples and check one on your own computer, with Rust and a C compiler and no cluster:
+**On your own computer, with no KVM and no root.** You need Linux (WSL 2 will do), Rust from [rustup](https://rustup.rs), a C compiler and Python 3:
 
 ```bash
-(cd plugins/examples && cargo build --release --target wasm32v1-none)
-cargo run -p virtax-cli -- plugin check --file plugins/examples/target/wasm32v1-none/release/quota.wasm
+git clone https://github.com/Zeddli/control-plane-plugins-virtax.git
+cd control-plane-plugins-virtax
+plugins/lab/here
 ```
 
-On a cluster that runs this build on every node, with this build's `vx`. Make a new cluster for it: [there is no way back](plugins/README.md#using-them) to virtax's own releases.
+It builds first. That took two and a half minutes on eight threads of our computer, once everything was downloaded, and takes 3 GB of disk. Then it starts five nodes of this build and opens a shell in which `vx` speaks to them. The three control nodes are real ones. The two workers are [stand-ins](control/bin/examples/stand_in.rs): each keeps the replicated state and runs the plugins like any other node, but only says that a machine runs. Try this there:
+
+```bash
+vx plugin install --file quota.wasm --set team.blue.machines=2
+machine --label team=blue       # makes a disk, and a machine that starts from it
+machine --label team=blue
+machine --label team=blue       # refused: team blue would have 3 machines, and may have 2
+VIRTAX_API=127.77.0.12 vx plugin call quota usage     # another node says the same
+kill -9 $(cat $LAB/ctl-1.pid)   # the other nodes go on, and so does the limit
+```
+
+`exit` takes all of it away. `plugins/lab/here quota spread guard shadow` shows four of the demos in place of the shell, in about half a minute.
+
+**With real machines**, as in the table above:
+
+| With | Do this | It shows |
+| --- | --- | --- |
+| A browser | Open [this run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917191993) | What each of the eight demos found on 18 clusters and, if you are signed in to GitHub, all that it printed |
+| An account on GitHub | Fork this repository, turn on its Actions, and start [Lab](.github/workflows/lab.yml) with "Run workflow" | The same on new clusters, in about half an hour |
+| Ubuntu on an Intel processor, with KVM and 14 GiB of memory | [`release`](plugins/lab/release), [`up`](plugins/lab/up), then a demo such as [`near`](plugins/lab/near), and [`down`](plugins/lab/down), all in `plugins/lab` | virtax's own installer puts this build on five virtual machines, for every demo and for your own commands |
+
+**On a cluster of yours** every node has to run this build, and `vx` has to be this build's. Make a new cluster for it: [there is no way back](plugins/README.md#using-them) to virtax's own releases.
 
 ```bash
 vx plugin install --file quota.wasm --set team.blue.machines=10 --set team.blue.memory=64GiB
@@ -46,15 +71,74 @@ vx plugin call meter usage from=2026-12-30
 
 A machine then needs a label that says whose it is, such as `--label team=blue`: `quota` refuses one without. And what has the label `protected=yes` is not removed before it is taken off.
 
-[plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
-
-To run the tests of the plugins, which [plugins/README.md](plugins/README.md#what-shows-that-it-holds) says more of:
+**The tests** need no more than Rust and a C compiler. [plugins/README.md](plugins/README.md#what-shows-that-it-holds) says what each of them shows:
 
 ```bash
 cargo test -p lockstep-host
 cargo test -p virtax-cluster --test plugins --test plugins_nodes --test plugins_planted
 cargo test -p virtax-control --test plugins --test plugins_crash
 ```
+
+## What is new
+
+virtax 0.1.28 has nothing of this:
+
+| New | Where |
+| --- | --- |
+| A host that runs a plugin in the middle of applying a change: it is stopped after so many instructions, never after so much time, and in the same way on every node | [`plugins/host`](plugins/host) |
+| The places where virtax asks plugins, and their settings, rows and failures as part of the replicated state | [`cluster/src/apply/plugin`](cluster/src/apply/plugin) |
+| The time of each change, written in the log and the same for every node | [`cluster/src/asked.rs`](cluster/src/asked.rs) |
+| Shadow: a plugin is asked on the running cluster, its answers do not count, and `vx plugin get` says [what it would have refused](plugins/README.md#trying-one) | [`cluster/src/apply/plugin.rs`](cluster/src/apply/plugin.rs) |
+| Rules of the cluster that keep a node without plugins out, and `--plugins-off-from`, which gets a cluster going again when a plugin stops all of it | [`cluster/src/rules.rs`](cluster/src/rules.rs) |
+| `vx plugin …`, a plugin service in the control API, `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate | [`cli/src/plugin.rs`](cli/src/plugin.rs), [`plugin.proto`](control/api/proto/virtax/control/plugin.proto) |
+| A crate to write plugins with. [A whole one](plugins/README.md#writing-one) is fifteen lines, and is tested on a cluster made up in memory | [`plugins/sdk`](plugins/sdk/src/lib.rs) |
+| Five plugins, and a lab that starts real clusters and shows each of them | [`plugins/examples`](plugins/examples), [`plugins/lab`](plugins/lab) |
+
+## Why it is hard
+
+The nodes of a virtax cluster agree on one log, and each applies it by itself. That works only while all of them come to the same state. A plugin is somebody else's program in the middle of that.
+
+- **It has to come to the same everywhere**, on x86-64 and arm64, in every build, and when a node that was down goes through the log again. So a plugin has no clock, no network, no random numbers and no floating point, is shown everything in one order, and runs in one interpreter that every node has.
+- **It has to fail the same everywhere.** An endless loop, too much memory or a senseless answer ends in the same way on every node, and what the plugin wrote meanwhile does not count. Trouble that only one node has must never pass for an answer: that node stops, says so, and catches up once it is started again.
+- **Bills need the time, and the clocks of the nodes differ.** So the leader writes its time in the log with each change. It never goes back, not even when the next leader's clock is behind.
+- **While a cluster is upgraded its nodes have two builds.** One that knows no plugins would go its own way without a word. Here it cannot join, and cannot open the state either.
+- **Every change waits for it**, as changes are applied one after the other. So each question to a plugin has a limit, and so have all questions at one change together.
+- **A check beside the cluster comes too late.** Between the count and the create there is room for another create, and that is how most of the 100 callers in the table above got through. A limit holds only where the change itself is made.
+
+## How it is built
+
+It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 230 are changed or gone: `git diff v0.1.28` shows everything. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
+
+This is what shows that it holds. GitHub tries it again whenever code is pushed.
+
+- **Every way to a state leads to the same one.** Logs of thousands of changes, in which plugins are installed, changed, fail and are removed, are applied on x86-64 and arm64, by an optimised build and by one with its checks: [the same state](plugins/README.md#what-shows-that-it-holds) after each of 60,205 changes.
+- **A limit holds however many ask at once:** 100 creates through three control nodes, 20 times, and 10 machines each time.
+- **An install is on every node or on none**, though the leader is killed in the middle of it, 50 times.
+- **No module harms a node.** Programs put together at random are refused, or come to the same every time. 200,000 were tried once, and 800 are at every run.
+- **The tests would notice.** What keeps the nodes the same is taken away, one thing at a time, and each time they fail.
+- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.28, and virtax's own tests of all that is changed here pass: with ours 4,638. [What was run](plugins/README.md#virtaxs-own-tests).
+- **A node of virtax's own 0.1.28 stays out.** Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
+- **What it costs:** on GitHub's computers a node needs 256 to 403 µs to make a machine. Each of the five plugins adds 12 to 45 % to that with an AMD processor, and 36 to 130 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
+
+## Business value for virtax's ecosystem
+
+virtax is built to be built on, usually for a product with many customers. It knows no customers, no limits and no bills itself, so each product has to add them. With plugins they have a place inside the cluster.
+
+| Who | What they gain |
+| --- | --- |
+| Whoever builds a product on virtax | What a product with many customers needs first is there: limits for each of them (`quota`), sums to bill by (`meter`), guard rails (`guard`, `spread`), and less memory for machines from the same point (`near`). Each is one command, and no service to write, to run and to keep up |
+| Whoever has a rule of their own | The rule is a small program, tried in shadow on the running cluster before it counts, and no fork of virtax that has to follow every release |
+| Whoever writes plugins for others | One file runs on every cluster that has this host, whatever its processors. The crate and the examples are under Apache-2.0, so a plugin is its author's, to give away or to sell |
+| virtax | The core stays small, as what differs from customer to customer is a file and no option. Products that are finished sooner come sooner to the day they buy a license. And [Virtax Apps](#what-we-are-working-on-next) could bring their limits and their metering along as plugins |
+
+## Limits and licenses
+
+- **Not for production yet.** Nobody else has reviewed it, its real clusters lived for minutes, and all of them were new: no running cluster was moved to it.
+- **virtax has no roles**, so whoever may start a machine may also change `quota`. A limit stops mistakes and races, and nobody who means to get past it.
+- **Only the control plane has plugins:** virtax's ingress, worker, network and storage have none.
+- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.28`. The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+
+[plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
 
 The rest of this page is virtax's own README.
 
