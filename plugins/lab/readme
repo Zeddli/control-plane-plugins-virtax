@@ -83,7 +83,7 @@ while (phases := running()) != ["running", "running"] and time.monotonic() < end
 refused = sum(SAYS in line for line in said)
 holds = refused == 1 and phases == ["running", "running"]
 found = (
-    f"the README's commands put this release on a server that had nothing, in {took / 60:.0f} minutes with everything that "
+    f"the README's commands put this release on a server that had nothing, in {took:.0f} seconds with everything that "
     f"had to be fetched. Two machines of team payments run, and the third was refused"
     if holds
     else f"the README's commands do not come to what it says: refused {refused} times, and the machines are {phases}"
