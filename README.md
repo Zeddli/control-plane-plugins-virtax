@@ -17,14 +17,14 @@ virtax [works on](#what-we-are-working-on-next) plugins for placement, custom AP
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
-Five come with it. This is what they did on 18 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
+Five come with it. This is what they did on 17 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
-| [`near`](plugins/modules/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 478 MiB held. With `near` all are on one worker, which loads it once: **255 to 263 MiB** |
+| [`near`](plugins/modules/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 479 MiB held. With `near` all are on one worker, which loads it once: **255 to 261 MiB** |
 | [`spread`](plugins/modules/spread/src/lib.rs) keeps the machines of one service on different workers | Four machines of one service, while one worker has a larger machine already | virtax alone goes by memory and puts all 4 on the other worker. With `spread` there are **2 on each**: two are left if a worker is lost |
-| [`quota`](plugins/modules/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 71 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
-| [`meter`](plugins/modules/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 116 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
+| [`quota`](plugins/modules/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 63 to 98 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`meter`](plugins/modules/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 110 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
 | [`guard`](plugins/modules/guard/src/lib.rs) keeps what has the label `protected` from being removed | A script that removes every machine with its disks | Without a plugin nothing is left. With `guard` **the database and its disk stay**, and the script is told why |
 
 ## How to run it
@@ -102,7 +102,7 @@ Everything in the table above is a run on GitHub that anybody can open, and star
 
 | What | Where |
 | --- | --- |
-| Every plugin on real machines, on new clusters | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917191993) of [`lab.yml`](.github/workflows/lab.yml) |
+| Every plugin on real machines, on new clusters | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834688) of [`lab.yml`](.github/workflows/lab.yml) |
 | The release, installed on new clusters, on a bare server and on running clusters of virtax's own | [`release-with-plugins.yml`](.github/workflows/release-with-plugins.yml) |
 | Hours of work while nodes are killed | [`soak.yml`](.github/workflows/soak.yml) |
 
@@ -156,9 +156,9 @@ This is what shows that it holds. GitHub tries it again whenever code is pushed.
 - **An install is on every node or on none**, though the leader is killed in the middle of it, 50 times.
 - **No module harms a node.** Programs put together at random are refused, or come to the same every time. 200,000 were tried once, and 800 are at every run.
 - **The tests would notice.** What keeps the nodes the same is taken away, one thing at a time, and each time they fail.
-- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.29, and virtax's own tests of all that is changed here pass: with ours 4,638. [What was run](plugins/README.md#virtaxs-own-tests).
+- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.29, and virtax's own tests of all that is changed here pass: with ours 4,692. [What was run](plugins/README.md#virtaxs-own-tests).
 - **A node of virtax's own release stays out.** Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
-- **What it costs:** on GitHub's computers a node needs 256 to 403 µs to make a machine. Each of the five plugins adds 12 to 45 % to that with an AMD processor, and 36 to 130 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
+- **What it costs:** on GitHub's computers a node needs 189 to 401 µs to make a machine. Each of the five plugins adds 12 to 48 % to that with an AMD processor, and 46 to 128 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
 
 ## Business value for virtax's ecosystem
 

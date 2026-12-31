@@ -255,7 +255,7 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### virtax's own tests
 
-[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,638 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,692 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
 
 Some of virtax's tests of the worker do not pass every time. When this copy was still one of virtax 0.1.25, two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they were here:
 
@@ -263,26 +263,27 @@ Some of virtax's tests of the worker do not pass every time. When this copy was 
 - Now and then the tests never end. After two hours 2 of 8 jobs with 0.1.25 were still at it, and 3 of 8 with this copy.
 - One more had failed once in this copy. It failed in none of these 33 rounds of all the tests.
 
-So `check.yml` tries what failed or never ended once more, alone. If it passes then, the run counts as passed, and its page names the test. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917192002) that was so for two of virtax's: one of the worker's tests, and one of the control node's.
+So `check.yml` tries what failed or never ended once more, alone. If it passes then, the run counts as passed, and its page names the test. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834653) no test needed it.
 
 ### On real machines
 
-[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917191993) made eighteen clusters:
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834688) made seventeen clusters:
 
 | Test | What it does | What came of it |
 | --- | --- | --- |
-| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 18 of 18 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 263 MiB in place of 472 to 478 |
-| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 18 of 18 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
-| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 18 of 18 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
-| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 18 of 18 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
-| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 18 of 18 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
-| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 18 of 18 all five were made, every control node noted the two it would have refused, and the sixth was refused |
-| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 18 of 18 all of it went as it should |
-| [`stock`](lab/stock) | Puts virtax's own 0.1.28 on the cluster, by its installer and then by hand | On 18 of 18 it was refused both ways, and the node caught up once it had this build again |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 17 of 17 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 261 MiB in place of 472 to 479 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 17 of 17 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 17 of 17 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
+| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 17 of 17 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
+| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 17 of 17 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
+| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 17 of 17 all five were made, every control node noted the two it would have refused, and the sixth was refused |
+| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 17 of 17 all of it went as it should |
+| [`off`](lab/off) | Has every plugin turned off by `virtax-install plugins-off`, the way out should plugins ever stop all nodes, on a cluster that is well | On 17 of 17 all of them were off from the same change on, on every node, and a machine ran on. Turned on again, `quota` held its limit |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.29 on the cluster, by its installer and then by hand | On 17 of 17 it was refused both ways, and the node caught up once it had this build again |
 
-`near` saves memory, and no time. Of 180 starts with it and 180 without, half took up to 0.84 s and 0.79 s. virtax's own release 0.1.28 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.73 s. Six of the first and three of the second took 3 s more, but only for `vx`. In the seven we looked into, the cluster had the machine running within 1.1 s of making it. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s.
+`near` saves memory, and no time. Of 170 starts with it and 170 without, half took up to 0.87 s and 0.88 s. virtax's own release 0.1.29 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.85 s. None of the first and two of the second took 3 s more. In those that runs before this one looked into, that was only so for `vx`: the cluster had the machine running within 1.1 s of making it. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s.
 
-This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A test waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here one did, on one cluster.
+This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A test waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here none did.
 
 It runs on a computer of your own as well: an Ubuntu with such a processor, `sudo` without a password, KVM, 14 GiB of memory and 25 GB of disk. A run of `lab.yml` keeps the programs of this build for a week, as its artifacts `built-worker`, `built-nodes` and `built-tools`. With the contents of all three in one folder, `BUILT`:
 
@@ -305,27 +306,27 @@ plugins/lab/down LAB                              # takes all of it away
 
 ## What it costs
 
-Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52917192003) measured it on six computers, on each by itself: two had an AMD EPYC 7763, two an Intel Xeon 6975P-C, one an AMD EPYC 9V74 and one an Intel Xeon Platinum 8573C. All 1,000 machines are one team's, so `quota`, `meter` and `spread` have the most to count.
+Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834670) measured it on six computers, on each by itself: two had an AMD EPYC 9V74, two an Intel Xeon 6975P-C, one an AMD EPYC 7763 and one an AMD EPYC 9V45. All 1,000 machines are one team's, so `quota`, `meter` and `spread` have the most to count.
 
 What one node does for each of these machines, which start from one point. Every node does it. Half of the machines take up to this long without a plugin, and so much more with one:
 
 | Processor | Computers | No plugin | `near` | `quota` | `meter` | `spread` | `guard` | All five |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 7763 | 2 | 400 to 403 µs | +12 to 13 % | +21 to 22 % | +24 % | +40 to 44 % | +15 to 16 % | +86 to 94 % |
-| AMD EPYC 9V74 | 1 | 290 µs | +14 % | +25 % | +30 % | +45 % | +18 % | +91 % |
-| Intel Xeon 6975P-C | 2 | 256 to 259 µs | +53 % | +54 % | +59 % | +128 to 130 % | +45 to 46 % | +187 to 200 % |
-| Intel Xeon Platinum 8573C | 1 | 330 µs | +38 % | +44 % | +49 % | +103 % | +36 % | +167 % |
+| AMD EPYC 7763 | 1 | 401 µs | +13 % | +23 % | +24 % | +41 % | +16 % | +87 % |
+| AMD EPYC 9V45 | 1 | 189 µs | +12 % | +21 % | +23 % | +42 % | +17 % | +91 % |
+| AMD EPYC 9V74 | 2 | 281 to 292 µs | +12 to 16 % | +23 to 24 % | +25 to 29 % | +42 to 48 % | +16 to 19 % | +89 to 96 % |
+| Intel Xeon 6975P-C | 2 | 263 to 265 µs | +50 to 51 % | +53 to 55 % | +57 to 58 % | +125 to 128 % | +46 % | +195 to 208 % |
 
-The slowest 1 % of them take from 601 to 802 µs without a plugin, and from 881 to 1,330 µs with all five.
+The slowest 1 % of them take from 401 to 787 µs without a plugin, and from 592 to 1,210 µs with all five.
 
 What 16 clients see that make machines at once, through three control nodes on that one computer. These machines share no memory, so `near` looks at every worker and leaves the choice to the next. Machines a second, each the middle of 15 rounds:
 
 | Processor | Computers | No plugin | `near` | `quota` | `meter` | `spread` | `guard` | All five |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 7763 | 2 | 991 to 1,068 | 864 to 909 | 823 to 919 | 827 to 902 | 716 to 786 | 868 to 921 | 559 to 622 |
-| AMD EPYC 9V74 | 1 | 973 | 907 | 903 | 787 | 722 | 792 | 614 |
-| Intel Xeon 6975P-C | 2 | 1,341 to 1,383 | 1,019 to 1,044 | 997 to 1,045 | 1,013 to 1,024 | 735 to 756 | 1,056 to 1,070 | 559 to 571 |
-| Intel Xeon Platinum 8573C | 1 | 977 | 789 | 796 | 770 | 643 | 815 | 504 |
+| AMD EPYC 7763 | 1 | 1,079 | 929 | 913 | 900 | 786 | 940 | 609 |
+| AMD EPYC 9V45 | 1 | 1,619 | 1,383 | 1,353 | 1,354 | 1,209 | 1,458 | 994 |
+| AMD EPYC 9V74 | 2 | 787 to 1,190 | 673 to 992 | 634 to 984 | 668 to 971 | 678 to 857 | 728 to 1,056 | 528 to 673 |
+| Intel Xeon 6975P-C | 2 | 1,361 to 1,397 | 996 to 1,030 | 1,044 to 1,045 | 1,003 to 1,026 | 733 to 821 | 1,053 to 1,100 | 572 to 580 |
 
 - The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use these computers as well, so compare the figures of one row.
 - `spread` adds the most, as it is asked twice for a machine: where it goes, and once it is there. The others are asked once.
