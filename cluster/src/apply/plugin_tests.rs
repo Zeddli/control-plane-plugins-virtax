@@ -163,7 +163,7 @@ pub(super) fn worker(state: &mut State, name: &str, memory_total: u64) {
 /// Three workers. virtax's own ranking always takes the first, which is by
 /// far the largest and is given next to nothing for its size.
 pub(super) fn cluster() -> State {
-    cluster_at(1013)
+    cluster_at(crate::APPLIES.to)
 }
 
 fn cluster_at(rules: u32) -> State {
@@ -176,6 +176,38 @@ fn cluster_at(rules: u32) -> State {
         done::<proto::Placed>(create_on(&mut state, &id, on));
     }
     state
+}
+
+/// [`cluster`] on older rules, whose workers have this build and are up: one
+/// that is down or has said no build holds a raise back.
+pub(super) fn cluster_to_raise(rules: u32) -> State {
+    let mut state = cluster_at(rules);
+    for node in ["first", "second", "last"] {
+        done::<proto::Member>(apply_to(
+            &mut state,
+            change(Change::Health(proto::FoundHealth {
+                node: String::from(node),
+                found: proto::Found::Alive.into(),
+            })),
+        ));
+        done::<proto::Noted>(apply_to(
+            &mut state,
+            change(Change::Built(proto::Built {
+                node: String::from(node),
+                build: String::from("this"),
+                applies: Some(crate::APPLIES),
+                ..Default::default()
+            })),
+        ));
+    }
+    state
+}
+
+pub(super) fn raise_to(rules: u32) -> proto::Change {
+    change(Change::RaiseRules(proto::RaiseRules {
+        to: rules,
+        ..Default::default()
+    }))
 }
 
 pub(super) fn create(state: &mut State, id: &str) -> Outcome {
@@ -532,7 +564,7 @@ fn a_machine_whose_worker_is_named_or_the_only_one_asks_no_plugin() {
 /// The plugin answers with the number of the reason it is told, less one.
 #[test]
 fn a_plugin_is_asked_wherever_virtax_chooses_a_worker_and_told_why() {
-    let mut state = at(1013);
+    let mut state = at(crate::APPLIES.to);
     let workers = ["w0", "w1", "w2", "w3", "w4"];
     for name in workers {
         worker(&mut state, name, 1 << 40);

@@ -7,7 +7,8 @@ use lockstep_types::{Action, Admit, Kind, MachineAltered, Phase as Seen};
 use prost::Message;
 
 use super::super::plugin_tests::{
-    change, cluster, create, done, install, installed_by, plugin_at, remove, set_mode, waiting,
+    change, cluster, cluster_to_raise, create, done, install, installed_by, plugin_at, raise_to,
+    remove, set_mode, waiting,
 };
 use super::super::*;
 use super::admit::About;
@@ -148,7 +149,10 @@ pub(super) fn described_change(id: &str, name: &str, team: Option<&str>) -> prot
 
 /// A cluster with the quota plugin, whose teams have these limits.
 fn limited(limits: &[(&str, &str)]) -> State {
-    let mut state = cluster();
+    limited_in(cluster(), limits)
+}
+
+fn limited_in(mut state: State, limits: &[(&str, &str)]) -> State {
     done::<proto::KeptPlugin>(install(
         &mut state,
         proto::InstallPlugin {
@@ -256,6 +260,46 @@ fn a_team_is_held_to_its_limit_by_every_way_there_is_to_get_more() {
     done::<proto::Wanted>(apply_to(&mut state, woken("sleeps")));
     let one_more = apply_to(&mut state, started("waits"));
     assert_eq!(refused_by(&one_more, "quota").0, over);
+}
+
+/// A cluster of the first build with plugins, which was made of an older
+/// virtax, takes up what newer rules of virtax's change, and its plugins do
+/// what they did.
+#[test]
+fn a_raise_of_virtax_s_own_rules_leaves_the_plugins_as_they_are() {
+    let first = cluster_to_raise(crate::rules::PLUGINS);
+    let mut state = limited_in(first, &[("team.blue.memory", "1GiB")]);
+    there(&mut state, "runs", "blue", Phase::Running);
+    there(&mut state, "waits", "blue", Phase::Stopped);
+    let Ok(_) = state.put::<PluginRows>(proto::PluginRow {
+        plugin: String::from("plg-1"),
+        key: b"key".to_vec(),
+        value: b"value".to_vec(),
+    });
+    let kept = |state: &State| {
+        let rows = state.table::<PluginRows>().in_order().cloned();
+        (plugin_at(state, "plg-1").clone(), rows.collect::<Vec<_>>())
+    };
+    let refused = |state: &mut State| {
+        let outcome = apply_to(state, started("waits"));
+        refused_by(&outcome, "quota").0
+    };
+    let over = "team blue would have 2 GiB of memory, and may have 1 GiB";
+    assert_eq!(refused(&mut state), over);
+    let before = kept(&state);
+    done::<proto::Noted>(apply_to(&mut state, raise_to(crate::APPLIES.to)));
+    assert_eq!(state.rules(), crate::APPLIES.to);
+    assert!(crate::rules::plugins(&state) && kept(&state) == before);
+    assert_eq!(refused(&mut state), over);
+    // And there is no way back, nor to the same rules without plugins.
+    for older in [
+        crate::rules::PLUGINS,
+        crate::rules::base(crate::APPLIES.to),
+        crate::APPLIES.to,
+    ] {
+        let outcome = apply_to(&mut state, raise_to(older));
+        assert!(matches!(outcome, Outcome::Refused(_)), "{older}");
+    }
 }
 
 #[test]

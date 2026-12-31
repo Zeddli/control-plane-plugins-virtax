@@ -5,6 +5,7 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 use virtax_cluster::apply::{Outcome, apply_again, apply_noting};
 use virtax_cluster::proto::Change;
+use virtax_cluster::state::State;
 
 use super::log::RULES;
 use super::{adapter, canonical, generator};
@@ -83,9 +84,13 @@ pub fn start(rules: u32, seed: u64) -> adapter::Held {
 /// reads each from the bytes in its log, so that nothing of it but the bytes
 /// is the same on two nodes, least of all the order a map has its keys in.
 pub fn along(path: Path, seed: u64, changes: &[Change]) -> Came {
+    along_from(start(RULES, seed), path, changes)
+}
+
+/// [`along`], from `state` on.
+pub fn along_from(mut state: State, path: Path, changes: &[Change]) -> Came {
     lockstep_host::forget();
     let shape = canonical::Shape::of(&canonical::descriptors());
-    let mut state = start(RULES, seed);
     // The state readers have, where this one is the copy beside it.
     let mut read = state.clone();
     let mut chain = [0; 32];

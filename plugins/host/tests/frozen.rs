@@ -1,9 +1,9 @@
 //! What a plugin may use is part of the rules a cluster applies its log by: a
 //! node with another value for one of these would come to another state than
-//! its neighbours. These are the values of rules 1013, the first that have
-//! plugins in them.
+//! its neighbours. These are the values of the first version of the plugins,
+//! which every number of rules from 1013 to 1999 has.
 //!
-//! Who means to change one gives the rules a new number (`PLUGINS` in
+//! Who means to change one gives the plugins a new version (`PLUGIN_LINE` in
 //! cluster/src/rules.rs), and keeps the value from here for the changes that
 //! were agreed by this one.
 

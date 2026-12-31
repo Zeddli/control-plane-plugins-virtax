@@ -7,8 +7,8 @@ use lockstep_types::{Action, Events};
 use prost::Message;
 
 use super::super::plugin_tests::{
-    change, cluster, create, done, install, installed_by, plugin_at, set_mode, some_network,
-    waiting, worker,
+    change, cluster, cluster_to_raise, create, done, install, installed_by, plugin_at, raise_to,
+    set_mode, some_network, waiting, worker,
 };
 use super::super::*;
 use super::admit_tests::{ALLOWS, TELLS, described_change, installed, there, written};
@@ -364,15 +364,16 @@ fn a_change_applied_again_is_told_the_same() {
 /// A change travels in a wrapper where the rules have one, and in one only.
 #[test]
 fn a_wrapper_is_taken_off_where_there_can_be_one() {
-    let mut state = cluster();
+    let mut state = cluster_to_raise(crate::rules::PLUGINS);
     let before = state.clone();
     let renamed = || described_change("there-before-last", "other", None);
-    let raise = change(Change::RaiseRules(proto::RaiseRules {
-        to: 1013,
-        ..Default::default()
-    }));
+    let raise = raise_to(crate::APPLIES.to);
     let twice = asked(5, asked(4, renamed()));
-    for wrong in [asked(5, raise), asked(5, proto::Change::default()), twice] {
+    for wrong in [
+        asked(5, raise.clone()),
+        asked(5, proto::Change::default()),
+        twice,
+    ] {
         let Outcome::Refused(refusal) = apply_to(&mut state, wrong) else {
             panic!("it should be refused");
         };
@@ -381,4 +382,7 @@ fn a_wrapper_is_taken_off_where_there_can_be_one() {
     }
     done::<proto::Placed>(apply_to(&mut state, asked(5, renamed())));
     assert_eq!(state.plugin_clock(), 5);
+    // Without one, the same raise is made.
+    done::<proto::Noted>(apply_to(&mut state, raise));
+    assert_eq!(state.rules(), crate::APPLIES.to);
 }

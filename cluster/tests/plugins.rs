@@ -35,7 +35,7 @@ use prost::encoding::{DecodeContext, decode_key, skip_field};
 
 use log::{COUNTS, RULES};
 use metered::{Amount, Count};
-use paths::{PATHS, Path, along, start};
+use paths::{PATHS, Path, along, along_from, start};
 use virtax_cluster::apply::{Outcome, apply_to};
 use virtax_cluster::asked::itself;
 use virtax_cluster::proto::{self, Change, PluginFailure, PluginHook, PluginMode};
@@ -95,6 +95,34 @@ fn one_log_leaves_the_same_state_on_every_path() {
     .flatten()
     .collect();
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// A cluster on the first rules with plugins, which are an older virtax's, is
+/// raised to the newest in the middle of its log, with whatever plugins are on
+/// by then.
+#[test]
+fn a_raise_of_the_rules_among_plugins_leaves_the_same_state_on_every_path() {
+    at_once(&SEEDS, |seed| {
+        let changes = log::raised(seed, STEPS);
+        let older = || start(rules::PLUGINS, seed);
+        let mut state = older();
+        let at = changes.iter().position(|change| {
+            apply_to(&mut state, change.clone());
+            rules::fifteenth(&state)
+        });
+        let at = at.unwrap_or_else(|| panic!("seed {seed}: no raise was made"));
+        let on = state.table::<Plugins>().in_order();
+        let on = on.filter(|plugin| plugin.mode() == PluginMode::On).count();
+        println!(
+            "seed {seed}: raised by change {at} of {}, {on} plugins on",
+            changes.len()
+        );
+        assert!(on > 0, "seed {seed}: no plugin was on");
+        let came = at_once(&PATHS, |path| along_from(older(), path, &changes));
+        for (path, other) in PATHS.iter().zip(&came).skip(1) {
+            assert_eq!(came[0].parts_from(other), None, "seed {seed}: {path:?}");
+        }
+    });
 }
 
 /// Tells a process that it is one of those `a_process_of_its_own_…` starts.

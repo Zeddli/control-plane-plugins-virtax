@@ -39,7 +39,7 @@ fn worker(name: &str) -> proto::Member {
 fn cluster() -> State {
     let mut state = with_members(
         proto::State {
-            rules: 1013,
+            rules: crate::APPLIES.to,
             ..Default::default()
         },
         ["w1", "w2", "w3"].map(worker),

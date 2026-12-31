@@ -5,7 +5,7 @@
 //! share its memory. Plugins refuse some of all of it, and are told of the
 //! rest. Each change says when it was put to the log and for whom.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use lockstep_built::{CHAOS, METER, NEAR, QUOTA};
@@ -194,6 +194,48 @@ pub fn all_in(mode: PluginMode, changes: Vec<Change>) -> Vec<Change> {
 /// them.
 pub fn generated(seed: u64, steps: usize) -> Vec<Change> {
     asked(seed, proposed(seed, steps))
+}
+
+/// The log of `seed` with a raise to [`RULES`] in its middle, for a cluster
+/// that begins on older ones: by then every node is back that a change has
+/// named, and has said that its build can apply them.
+pub fn raised(seed: u64, steps: usize) -> Vec<Change> {
+    let mut changes = proposed(seed, steps);
+    let after = changes.split_off(changes.len() / 2);
+    let mut nodes = BTreeSet::new();
+    for change in &changes {
+        match &change.change {
+            Some(C::Join(join)) => nodes.insert(join.name.clone()),
+            Some(C::Built(built)) => nodes.insert(built.node.clone()),
+            _ => false,
+        };
+    }
+    let controls = nodes.iter().filter(|node| node.starts_with("ctl-"));
+    let raise = proto::RaiseRules {
+        to: RULES,
+        controls: controls.cloned().collect(),
+        ..Default::default()
+    };
+    for node in nodes {
+        let back = [
+            C::Health(proto::FoundHealth {
+                node: node.clone(),
+                found: proto::Found::Alive.into(),
+            }),
+            C::Built(proto::Built {
+                node,
+                build: String::from("newer"),
+                applies: Some(virtax_cluster::APPLIES),
+                ..Default::default()
+            }),
+        ];
+        changes.extend(back.map(Some).map(|change| Change { change }));
+    }
+    changes.push(Change {
+        change: Some(C::RaiseRules(raise)),
+    });
+    changes.extend(after);
+    asked(seed, changes)
 }
 
 /// The changes of [`generated`] as they are proposed: whoever leads says when
