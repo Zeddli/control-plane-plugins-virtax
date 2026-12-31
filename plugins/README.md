@@ -34,9 +34,9 @@ cargo run -p virtax-cli -- plugin check --file plugins/examples/target/wasm32v1-
 
 ## Using them
 
-Every node of the cluster has to run this build, and `vx` has to be this build's. A machine says whose it is with a label, such as `--label team=blue`.
+Every node of the cluster has to run this build, and `vx` has to be this build's. [Running a cluster with plugins](OPERATING.md) says how to install it on servers of your own, new ones or a cluster that runs virtax's own release already, and how such a cluster goes back.
 
-**Use a cluster made for this: there is no way back.** A cluster that is there already takes up the rules for plugins by itself, an hour after the last of its nodes has this build (`raise_after`). From then on no release of virtax's own can join it or take it over. We have only ever started new clusters with this build, and moved none to it.
+A machine says whose it is with a label, such as `--label team=blue`. `blue` stands for one of your teams here: the plugins know no names but those in your labels.
 
 ```bash
 vx plugin install --file near.wasm
@@ -103,7 +103,7 @@ disk  dsk_0b9f37c2e15a4d6b9e70  orders  yes
 - A point takes the disks along that are frozen in it, and stays while one of them is protected. `guard` is told of 8 KiB of them at most: a point with more stays in any case.
 - `vx plugin set guard "frozen=we move to the new hall today"` has nothing removed at all, and whoever tries is told that. `vx plugin set guard --unset frozen` ends it.
 
-A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off, and whoever may remove a disk may take its label off.
+Only the operator may change `quota` or turn it off, or [whom the cluster's file names](OPERATING.md#who-may-change-plugins). But virtax has no roles for the rest: whoever may start a machine may write another team's label on it, and whoever may remove a disk may take its label off. So a limit stops mistakes and races, and nobody who means to get past it.
 
 ### Asking a plugin
 
@@ -200,7 +200,7 @@ A plugin that traps, uses up its fuel or answers nonsense fails in the same way 
 
 A failure of the node itself, such as no memory for the plugin to run in, is something else. That node must not guess what the others came to: it keeps its state as it was, stops applying, says why, and goes on once it is started again.
 
-Should every node stop at the same change, each says its log position. Start all of them with `--plugins-off-from POSITION`, which `virtax-control`, `virtax-worker` and `virtax-ingress` take: from there on all plugins are off, on every node alike, and can be turned on again one by one.
+Should every node stop at the same change, `virtax-install plugins-off cluster.toml` [gets the cluster going again](OPERATING.md#when-every-node-has-stopped): from that change on all plugins are off, on every node alike, and can be turned on again one by one.
 
 ## Limits
 
@@ -246,7 +246,7 @@ The claim is one sentence: the same log gives the same state on every node, what
 | A limit holds however many ask at once | 100 creates through three control nodes for a team that may have 10 machines, 20 times: 10 machines each time | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
 | An install is on every node or on none | The leader is killed in the middle of 50 installs, each time at another moment | [`plugins_crash.rs`](../control/bin/tests/plugins_crash.rs) |
 | A node that knows nothing of plugins stays out | It is refused as it joins, and told why | [`control/bin/tests/plugins.rs`](../control/bin/tests/plugins.rs) |
-| Nor can it be installed, or put there by hand | On real machines virtax's own installer refuses to put 0.1.28 on the cluster. A control node that is given its program by hand refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
+| Nor can it be installed, or put there by hand | On real machines virtax's own installer refuses to put its own release on the cluster. A control node that is given its program by hand refuses to open a state with plugins in it, the others go on, and with this build back the node catches up | [`lab/stock`](lab/stock) |
 
 ```bash
 cargo test -p lockstep-host
@@ -285,20 +285,24 @@ So `check.yml` tries what failed or never ended once more, alone. If it passes t
 
 This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A demo waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here one did, on one cluster.
 
-It runs on a computer of your own as well: an Ubuntu with such a processor, `sudo` without a password, KVM, 14 GiB of memory and 25 GB of disk. A run of `lab.yml` keeps the programs of this build for a week, as its artifacts `programs-control`, `programs-worker` and `programs-tools`. With all of them in one folder, `PROGRAMS`:
+It runs on a computer of your own as well: an Ubuntu with such a processor, `sudo` without a password, KVM, 14 GiB of memory and 25 GB of disk. A run of `lab.yml` keeps the programs of this build for a week, as its artifacts `built-worker`, `built-nodes` and `built-tools`. With the contents of all three in one folder, `BUILT`:
 
 ```bash
 sudo apt-get install qemu-system-x86 qemu-utils cloud-image-utils
-chmod +x PROGRAMS/*
-plugins/lab/release PROGRAMS RELEASE              # virtax's own release, with these programs in it
-plugins/lab/up RELEASE LAB                        # five virtual machines, and virtax's installer
-LAB=LAB MODULES=PROGRAMS plugins/lab/near         # one of the demos
+chmod +x BUILT/x86_64/* BUILT/lab/*
+plugins/lab/release BUILT RELEASE                 # the release that servers get, and what the demos ask with
+plugins/lab/up RELEASE LAB                        # five virtual machines, and the installer
+LAB=LAB MODULES=BUILT/plugins plugins/lab/near    # one of the demos
 plugins/lab/down LAB                              # takes all of it away
 ```
 
 ### Without KVM
 
 [`plugins/lab/here`](lab/here) starts a cluster on a Linux computer that has rustup, a C compiler and Python 3, without root. Its three control nodes are real programs of this build. Its two workers are [stand-ins](../control/bin/examples/stand_in.rs): each is a member like any other, with the state and the plugins, but it only says that a machine runs. A shell opens in which `vx` speaks to the cluster, and `exit` takes it away. With names of demos, such as `plugins/lab/here quota spread guard shadow`, it shows those. `lab.yml` has it do so on a new Ubuntu of GitHub's whenever code is pushed.
+
+### For hours
+
+`MINUTES=30 plugins/lab/here soak` keeps such a cluster busy with all five plugins on, while the program of one node after the other is killed. [`soak`](lab/soak) has six callers make machines, end them, change labels and settings and ask the plugins, as fast as the cluster answers. All the while nobody may be told anything but what they asked for, a refusal that has its reason, or to ask again; no team may have more than its limit; and what is protected has to be there. At the end every node has to keep the same state, row by row, and none may have grown without end. [`soak.yml`](../.github/workflows/soak.yml) does it for five hours, twice.
 
 ## What it costs
 
@@ -328,7 +332,7 @@ What 16 clients see that make machines at once, through three control nodes on t
 - `spread` adds the most, as it is asked twice for a machine: where it goes, and once it is there. The others are asked once.
 - Among all five `spread` comes before `near`. It always has a worker to choose here, so `near` is not asked.
 - Every call gets a new memory, which the node clears first. So a plugin should ask for no more than it needs: its `build.rs` says how much.
-- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.28.
+- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.29.
 
 [`cost.yml`](../.github/workflows/cost.yml) measures it whenever code is pushed.
 
@@ -368,7 +372,8 @@ To build it, copy the folder [`examples/near`](examples/near) and put this in it
 | [`host`](host) | What runs a module: the checks before it is installed, the fuel, the functions it may call |
 | [`sdk`](sdk) | `lockstep-plugin` |
 | [`examples`](examples), [`built`](built) | The plugins, and their modules for the tests |
-| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a demo of each plugin on them, and what becomes of a node without plugins |
+| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a demo of each plugin on them, what becomes of a node without plugins, and how a cluster of virtax's own goes over |
+| [`release`](release) | What makes a release of this build, installs it on an operator's computer and publishes it |
 | [`try`](try) | virtax's own, for guest services. It has nothing to do with these plugins |
 
 Where virtax asks them is in [`cluster/src/apply/plugin`](../cluster/src/apply/plugin).

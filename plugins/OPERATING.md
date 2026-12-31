@@ -40,6 +40,8 @@ virtax-install up cluster.toml
 
 `init` writes this release into the file. A new cluster can have plugins at once.
 
+`vx` finds the cluster by `VIRTAX_API`, and its key in `VIRTAX_API_KEY`: the operator's is in `.virtax-state/api-key`. As virtax's own, it sends the key unencrypted to a bare address or name, which is for your own network. From elsewhere, give the API a name with `[cluster.api]` in `cluster.toml`, and set `VIRTAX_API=https://` and that name.
+
 ## A cluster that runs virtax's own release
 
 It can run 0.1.29 or an older one whose rules are 5 or later: `vx cluster version` says "It applies changes by rules 16" for 0.1.29. The way over from 0.1.29 is the one we try for every release.

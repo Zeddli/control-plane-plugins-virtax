@@ -13,6 +13,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -102,7 +103,18 @@ def served(folder):
     return f"http://127.0.0.1:{server.server_port}"
 
 
+def pages():
+    """The pages that tell people what to install name this release, and none
+    before it."""
+    top = HERE.parent.parent
+    for page in ("README.md", "plugins/OPERATING.md", "plugins/README.md"):
+        named = set(re.findall(r"[0-9]+\.[0-9]+\.[0-9]+-lockstep\.[0-9]+", (top / page).read_text()))
+        assert named <= {VERSION}, f"{page} names {named - {VERSION}}, and this release is {VERSION}"
+        assert named or page == "plugins/README.md", f"{page} names no release"
+
+
 def main(scratch):
+    pages()
     theirs = scratch / "theirs/releases" / OFFICIAL
     official(theirs)
     built(scratch / "built")
