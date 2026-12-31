@@ -77,6 +77,21 @@ fn said(problem: &Problem) -> String {
     words
 }
 
+/// Whether `problem`, answered to an ask of an order kept, says the order
+/// is gone for this account: it is not there (404), or it is not this
+/// account's to ask (403, unauthorized; or the account itself is no longer
+/// there). Anything else, a busy or failing authority (rateLimited,
+/// serverInternal, a 5xx, a 429), may still answer for it later: the order
+/// is kept, so that no second one is made while the first may still be.
+fn gone(problem: &Problem) -> bool {
+    let kind = problem
+        .r#type
+        .as_deref()
+        .and_then(|kind| kind.strip_prefix("urn:ietf:params:acme:error:"));
+    matches!(problem.status, Some(404 | 410))
+        || matches!(kind, Some("unauthorized" | "accountDoesNotExist"))
+}
+
 fn words(error: Error) -> String {
     match error {
         Error::Api(problem) => said(&problem),
@@ -490,10 +505,16 @@ async fn seen_through<K: Keeper>(
                 );
                 (order, ordered)
             }
-            Err(Error::Api(problem)) => {
+            Err(Error::Api(problem)) if gone(&problem) => {
                 keeper.order(certificate, None).await?;
                 return Err(format!(
                     "the authority no longer has the order made earlier: {}",
+                    said(&problem)
+                ));
+            }
+            Err(Error::Api(problem)) => {
+                return Err(format!(
+                    "the authority did not answer for the order made earlier, which is kept and asked again at the next try: {}",
                     said(&problem)
                 ));
             }

@@ -58,6 +58,10 @@ struct Authority {
     finalized: usize,
     processing: Duration,
     fate: Option<Fate>,
+    /// Problems the authority answers the next asks of an order with, one
+    /// an ask, before it answers them again as it would: a status and the
+    /// ACME error's type.
+    problems: std::collections::VecDeque<(u16, &'static str)>,
 }
 
 /// An ACME authority in this process, as ZeroSSL behaves: it wants an
@@ -203,7 +207,21 @@ impl Fake {
                     json(self.order_json(n)),
                 )
             }
-            ["order", n] => (200, None, json(self.order_json(n.parse().unwrap()))),
+            ["order", n] => {
+                let problem = self.authority().problems.pop_front();
+                match problem {
+                    Some((status, kind)) => (
+                        status,
+                        None,
+                        json(serde_json::json!({
+                            "type": format!("urn:ietf:params:acme:error:{kind}"),
+                            "detail": format!("the authority answers {status} {kind}"),
+                            "status": status,
+                        })),
+                    ),
+                    None => (200, None, json(self.order_json(n.parse().unwrap()))),
+                }
+            }
             ["authz", n, i] => {
                 let (n, i): (usize, usize) = (n.parse().unwrap(), i.parse().unwrap());
                 let authority = self.authority();
@@ -613,4 +631,88 @@ async fn a_proof_left_in_place_is_taken_away_once_the_order_is_seen_through() {
     .expect("issued");
     assert_eq!(*kept.proofs.lock().unwrap(), 1, "proved once");
     assert!(!kept.proving("own-app"), "nothing of the proof is left");
+}
+
+/// An order kept past half an hour, then asked of an authority that is only
+/// busy (503 rateLimited, then 500 serverInternal): each such try fails and
+/// keeps the order, and the next one sees that same order through. No second
+/// order is made while the first may still be answered.
+#[tokio::test(start_paused = true)]
+async fn an_order_asked_of_a_busy_authority_is_kept_and_seen_through_later() {
+    let fake = Fake::new(Duration::from_secs(45 * 60));
+    let (account, _) = bound(&fake, &mac()).await.unwrap();
+    let kept = Kept::default();
+    let (at, hostnames) = (directory(), names());
+    let try_it = || {
+        see_through(
+            &kept,
+            &account,
+            &at,
+            "own-app",
+            &hostnames,
+            Challenge::Dns01,
+        )
+    };
+    let why = try_it()
+        .await
+        .err()
+        .expect("not answered within half an hour");
+    assert!(why.contains("half an hour"), "{why}");
+    for (status, kind) in [(503, "rateLimited"), (500, "serverInternal")] {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        fake.authority().problems.push_back((status, kind));
+        let why = try_it().await.err().expect("the authority is busy");
+        assert!(
+            kept.ordered("own-app").is_some(),
+            "{status} {kind}: the order is kept: {why}"
+        );
+    }
+    let got = try_it()
+        .await
+        .expect("the same order is issued once the authority answers");
+    assert_eq!(fake.authority().orders.len(), 1, "no second order");
+    for_its_key(&got);
+}
+
+/// An order the authority says it no longer has (404), or one this account
+/// may not ask of (403 unauthorized), is forgotten: the try fails, and the
+/// next one makes one new order.
+#[tokio::test(start_paused = true)]
+async fn an_order_the_authority_no_longer_has_is_forgotten_and_one_new_is_made() {
+    for (status, kind) in [(404, "malformed"), (403, "unauthorized")] {
+        let fake = Fake::new(Duration::from_secs(45 * 60));
+        let (account, _) = bound(&fake, &mac()).await.unwrap();
+        let kept = Kept::default();
+        let (at, hostnames) = (directory(), names());
+        let try_it = || {
+            see_through(
+                &kept,
+                &account,
+                &at,
+                "own-app",
+                &hostnames,
+                Challenge::Dns01,
+            )
+        };
+        let _ = try_it()
+            .await
+            .err()
+            .expect("not answered within half an hour");
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        fake.authority().problems.push_back((status, kind));
+        let why = try_it().await.err().expect("the order is gone");
+        assert!(
+            kept.ordered("own-app").is_none(),
+            "{status} {kind}: forgotten: {why}"
+        );
+        assert!(why.contains("no longer has the order"), "{why}");
+        fake.authority().processing = Duration::ZERO;
+        let got = try_it().await.expect("one new order is issued");
+        assert_eq!(
+            fake.authority().orders.len(),
+            2,
+            "{status} {kind}: exactly one new order"
+        );
+        for_its_key(&got);
+    }
 }
