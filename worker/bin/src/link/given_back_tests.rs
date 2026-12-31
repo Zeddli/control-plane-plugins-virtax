@@ -326,3 +326,22 @@ async fn a_give_back_of_a_place_no_one_holds_for_the_layer_is_not_passed_on() {
         "of a give-back, the place this worker holds for the layer is passed on, alone"
     );
 }
+
+/// What of a told give-back is passed on: a place the agreed state holds
+/// for this worker and the layer, though the view lacks it (a switch of the
+/// layer on its way shows it the other worker's); a place the view holds
+/// with a grant of it on its way, not agreed yet; never a place neither
+/// holds.
+#[test]
+fn a_give_back_passes_on_a_place_either_the_view_or_the_agreed_state_holds() {
+    let place = |at: u64| (PoolVolumeName::from("bucket-a"), at);
+    let in_view = [place(1)];
+    let agreed = BTreeSet::from([place(2)]);
+    let (passed, dropped) = given_back_passed_on(&in_view, vec![place(2), place(3)], &agreed);
+    assert_eq!(
+        passed,
+        vec![place(1), place(2)],
+        "held by the view (a grant on its way), or by the agreed state alone"
+    );
+    assert_eq!(dropped, vec![place(3)], "held by neither");
+}

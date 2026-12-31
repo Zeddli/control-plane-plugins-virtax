@@ -2379,12 +2379,12 @@ async fn hear<C: Cluster>(
                                     // there.
                                     let agreed: BTreeSet<(PoolVolumeName, u64)> =
                                         cluster.held_here(layer).into_iter().collect();
-                                    let (held, unheld): (Vec<_>, Vec<_>) =
-                                        not.into_iter().partition(|place| agreed.contains(place));
+                                    let (passed, unheld) =
+                                        given_back_passed_on(&freeing, not, &agreed);
                                     if !unheld.is_empty() {
                                         tracing::info!(%layer, segments = ?unheld, "a give-back of places neither this worker's view nor the agreed state holds for the layer: they are not passed on");
                                     }
-                                    passed_on = Some(freeing.iter().cloned().chain(held).collect());
+                                    passed_on = Some(passed);
                                 }
                                 heard.given_back_told(&freeing);
                             }
@@ -2520,6 +2520,28 @@ fn known(state: &crate::state::State, change: &Change) -> bool {
             .any(|volume| volume.frozen.contains(layer)),
         _ => false,
     }
+}
+
+/// Places of the pool, each by its pool volume and where it starts.
+type PoolPlaces = Vec<(PoolVolumeName, u64)>;
+
+/// Of the places a storage server told given back for a layer, those passed
+/// on, and those not: a place held for (this worker, the layer) by the view
+/// with this worker's own grants on their way (`in_view`), or by the agreed
+/// state (`agreed`), is passed on: the view may lack one the agreed state
+/// still holds, as while a switch of the layer is on its way, and a grant
+/// on its way is not in the agreed state yet. A place neither holds is not:
+/// applied, it frees nothing now, and applied after a grant of that place
+/// to the layer it would free it under what is written there.
+fn given_back_passed_on(
+    in_view: &[(PoolVolumeName, u64)],
+    not_in_view: PoolPlaces,
+    agreed: &BTreeSet<(PoolVolumeName, u64)>,
+) -> (PoolPlaces, PoolPlaces) {
+    let (held, unheld): (Vec<_>, Vec<_>) = not_in_view
+        .into_iter()
+        .partition(|place| agreed.contains(place));
+    (in_view.iter().cloned().chain(held).collect(), unheld)
 }
 
 /// The places a storage server names for a layer or a point's state, when
