@@ -22,6 +22,10 @@ trap 'rm -rf "$tree"' EXIT
 tar -xzf "$cache/alpine.tar.gz" -C "$tree" 2>/dev/null || true
 rm -f "$cache/boot.ext4"
 mkfs.ext4 -q -F -L virtax-boot -d "$tree" "$cache/boot.ext4" 512M
+# What the image has in /run, which the machine is to have at every boot with its owner and mode
+# (worker/vmm/tests/inside.rs what_the_image_has_in_run_is_in_its_machine_at_every_boot).
+printf 'mkdir /run\nmkdir /run/x\nset_inode_field /run/x uid 1001\nset_inode_field /run/x gid 1001\nset_inode_field /run/x mode 040711\n' |
+    debugfs -w -f - "$cache/boot.ext4" >/dev/null 2>&1
 rm -f "$cache/data.ext4"
 mkfs.ext4 -q -F -L virtax-data "$cache/data.ext4" 64M
 

@@ -332,11 +332,40 @@ fn a_single_node_s_host_is_given_its_file_and_every_host_of_another_cluster_has_
         },
     )
     .expect("placed");
-    let env = spec.single_node.as_ref().expect("a single node").env();
+    let single = spec.single_node.as_ref().expect("a single node");
+    assert!(!single.dns, "the starter answers no DNS");
     assert_eq!(
         single_node_files(&spec),
-        [("ubuntu@192.0.2.10".to_owned(), Some(env))]
+        [("ubuntu@192.0.2.10".to_owned(), Some((single.env(), None)))],
+        "and its host has no file of DNS"
     );
+    let mut with_dns = ClusterSpec::parse(&SINGLE_NODE.replace(
+        "# dns = { address = \"192.0.2.10\", name = \"ns1.example.com\" }",
+        "dns = { address = \"192.0.2.10\", name = \"ns1.cluster.internal\" }",
+    ))
+    .expect("the starter answering DNS");
+    place(
+        &mut with_dns,
+        OneHost {
+            host: Ipv4Addr::new(192, 0, 2, 10),
+            range: range("10.255.255.248/29"),
+        },
+    )
+    .expect("placed");
+    let answering = with_dns.single_node.as_ref().expect("a single node");
+    assert!(answering.dns);
+    assert_eq!(
+        single_node_files(&with_dns),
+        [(
+            "ubuntu@192.0.2.10".to_owned(),
+            Some((
+                answering.env(),
+                Some("VIRTAX_SINGLE_NODE_DNS=\"--dns\"\n".to_owned())
+            ))
+        )],
+        "the host is told the ingress node answers DNS, in a file of its own: the set-up's arguments are as before"
+    );
+    assert_eq!(answering.env(), single.env());
     let edited = SINGLE_NODE.replacen(
         "name = \"worker-0\"\n",
         "name = \"worker-0\"\nssh = \"ubuntu@192.0.2.20\"\nat = \"192.0.2.20\"\n",
