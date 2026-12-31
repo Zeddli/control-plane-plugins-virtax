@@ -42,13 +42,18 @@ const CONVERSATIONS: usize = 16;
 /// host's: 1,000 machines at this bound take 16,000 of its 28,232.
 const FORWARDED: usize = 16;
 /// The most of one machine's questions by UDP waiting for one of its own
-/// places to be free, beyond [`FORWARDED`]: 128 at one moment in all, 64
-/// names asked for both their kinds, as a browser or a build asks them. More
-/// are answered at once as failed, and take nothing from another machine's.
-const WAITING: usize = 112;
-/// How long a question waits for one of its machine's places: well under the
-/// five seconds after which a machine's resolver asks again.
-const WAIT_FOR_PLACE: Duration = Duration::from_secs(1);
+/// places to be free, beyond [`FORWARDED`]: 256 in hand at one moment, asked
+/// and waiting together. A waiting question holds its bytes (at most
+/// [`MOST_UDP`]: a longer one does not wait), a count and a task, so a
+/// machine's flood costs that machine under 1 MiB.
+/// More are answered at once as failed, and take nothing from another
+/// machine's.
+const WAITING: usize = 240;
+/// How long a question waits for one of its machine's places: under the 2.5 s
+/// after which musl's resolver asks again (glibc's at 5 s), so that a wait
+/// never meets its own second asking; a name server that takes 100 ms clears
+/// 256 through 16 places in 1.6 s.
+const WAIT_FOR_PLACE: Duration = Duration::from_secs(2);
 const BIND_AGAIN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1104,7 +1109,14 @@ async fn datagrams(
                     // its places; one it may not wait for, or that waited in
                     // vain, is answered as failed at once: never left for the
                     // machine's resolver to give up on.
-                    let Some(place) = forwarded.wait_for(asker, WAITING, WAIT_FOR_PLACE).await
+                    // Only a question no longer than an answer by UDP may
+                    // wait: what a machine's flood holds stays WAITING times
+                    // that, and a task each.
+                    let may_wait = match question.len() <= usize::from(MOST_UDP) {
+                        true => WAITING,
+                        false => 0,
+                    };
+                    let Some(place) = forwarded.wait_for(asker, may_wait, WAIT_FOR_PLACE).await
                     else {
                         tracing::debug!(%from, "a machine's question for a name finds none of its places free: answered as failed");
                         if let Some(reply) = unanswered(&question) {
@@ -2804,6 +2816,99 @@ mod tests {
                 .metadata
                 .response_code,
             ResponseCode::NXDomain
+        );
+        stop.cancel();
+        serving.abort();
+    }
+
+    /// A question that waited for one of its machine's places is asked once
+    /// one is free, and answered with the name server's own answer: from a
+    /// name server that takes 100 ms, the 17th of 17 at once comes after the
+    /// first of the 16 before it, as asked and answered, never as failed.
+    #[tokio::test]
+    async fn a_question_that_waited_is_asked_once_a_place_frees_and_answered_as_the_server_answers()
+    {
+        let (upstream, serving) = lagging_upstream(Duration::from_millis(100)).await;
+        let (udp, _, stop, _keep) = served(holder_and_bystander(), vec![upstream]).await;
+        let socket = UdpSocket::bind(SocketAddr::from((HOLDER, 0)))
+            .await
+            .unwrap();
+        let began = tokio::time::Instant::now();
+        for n in 0..=FORWARDED {
+            let mut asked = question(&format!("name{n}.example."), RecordType::A);
+            asked[..2].copy_from_slice(&u16::try_from(n).unwrap().to_be_bytes());
+            socket.send_to(&asked, udp).await.unwrap();
+        }
+        let last = u16::try_from(FORWARDED).unwrap();
+        let mut buffer = vec![0; LARGEST];
+        let mut seen = 0;
+        let waited = loop {
+            let (length, _) =
+                tokio::time::timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
+                    .await
+                    .expect("every question is answered")
+                    .unwrap();
+            let reply = Message::from_vec(&buffer[..length]).unwrap();
+            assert_eq!(
+                reply.metadata.response_code,
+                ResponseCode::NXDomain,
+                "the server's own answer"
+            );
+            seen += 1;
+            if reply.metadata.id == last {
+                break began.elapsed();
+            }
+        };
+        assert_eq!(seen, FORWARDED + 1, "the one that waited comes last");
+        assert!(
+            waited >= Duration::from_millis(190),
+            "asked only once a place was free: {waited:?}"
+        );
+        stop.cancel();
+        serving.abort();
+    }
+
+    /// While one machine has its 256 in hand, every place and every wait of
+    /// its own taken, another machine is answered at once.
+    #[tokio::test]
+    async fn another_machine_is_answered_at_once_while_one_has_its_256_in_hand() {
+        let (upstream, serving) = slow_upstream().await;
+        let (udp, _, stop, _keep) = served(holder_and_bystander(), vec![upstream]).await;
+        let holder = UdpSocket::bind(SocketAddr::from((HOLDER, 0)))
+            .await
+            .unwrap();
+        for n in 0..FORWARDED + WAITING {
+            let mut asked = question(&format!("slow{n}.example."), RecordType::A);
+            asked[..2].copy_from_slice(&u16::try_from(n).unwrap().to_be_bytes());
+            holder.send_to(&asked, udp).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let bystander = UdpSocket::bind(SocketAddr::from((BYSTANDER, 0)))
+            .await
+            .unwrap();
+        let began = tokio::time::Instant::now();
+        bystander
+            .send_to(&question("fast.example.", RecordType::A), udp)
+            .await
+            .unwrap();
+        let mut buffer = vec![0; LARGEST];
+        let (length, _) =
+            tokio::time::timeout(Duration::from_millis(500), bystander.recv_from(&mut buffer))
+                .await
+                .expect("another machine is answered at once")
+                .unwrap();
+        assert_eq!(
+            Message::from_vec(&buffer[..length])
+                .unwrap()
+                .metadata
+                .response_code,
+            ResponseCode::NXDomain,
+            "the name server's answer"
+        );
+        assert!(
+            began.elapsed() < WAIT_FOR_PLACE / 4,
+            "{:?}",
+            began.elapsed()
         );
         stop.cancel();
         serving.abort();
