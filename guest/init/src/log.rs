@@ -8,18 +8,65 @@ use tokio::sync::broadcast;
 use virtax_init_proto::init::{Line, Stream};
 
 pub const KEPT: usize = 10_000;
+/// The most of the lines' text the log keeps, all of them together: the
+/// oldest are let go until both bounds hold, so that a command that writes
+/// long lines costs its machine no more than one that writes short ones
+/// (public 3177). The bound of a kept command's own output.
+pub const KEPT_BYTES: usize = 4 << 20;
+/// The longest line kept, in bytes of its text: longer ones are cut there,
+/// after they are made text, so that bytes that are no text, each made three,
+/// are bounded as text is.
 pub const LONGEST: usize = 16 * 1024;
 
 pub struct Log {
-    lines: Mutex<VecDeque<Line>>,
+    lines: Mutex<Kept>,
     written: broadcast::Sender<Line>,
+}
+
+/// The lines kept, and how many bytes of text they hold.
+struct Kept {
+    lines: VecDeque<Line>,
+    bytes: usize,
+}
+
+impl Kept {
+    fn push(&mut self, line: Line) {
+        self.bytes += line.line.len();
+        self.lines.push_back(line);
+        while self.lines.len() > KEPT || self.bytes > KEPT_BYTES {
+            let Some(oldest) = self.lines.pop_front() else {
+                break;
+            };
+            self.bytes -= oldest.line.len();
+        }
+    }
+}
+
+/// `text` as kept: made text, and cut to [`LONGEST`] bytes at a character's
+/// edge.
+fn kept_text(text: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(text).into_owned();
+    if text.len() > LONGEST {
+        let mut edge = LONGEST;
+        while !text.is_char_boundary(edge) {
+            edge -= 1;
+        }
+        text.truncate(edge);
+    }
+    text
 }
 
 impl Log {
     pub fn new(kept: Vec<Line>) -> Arc<Self> {
-        let mut lines: VecDeque<Line> = kept.into();
-        while lines.len() > KEPT {
-            lines.pop_front();
+        let mut lines = Kept {
+            lines: VecDeque::new(),
+            bytes: 0,
+        };
+        for mut line in kept {
+            if line.line.len() > LONGEST {
+                line.line = kept_text(line.line.as_bytes());
+            }
+            lines.push(line);
         }
         Arc::new(Self {
             lines: Mutex::new(lines),
@@ -31,24 +78,21 @@ impl Log {
         let line = Line {
             at: Some(prost_types::Timestamp::from(SystemTime::now())),
             stream: stream.into(),
-            line: String::from_utf8_lossy(text).into_owned(),
+            line: kept_text(text),
         };
         tracing::debug!(?stream, line = %line.line, "the command wrote");
         let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        if lines.len() == KEPT {
-            lines.pop_front();
-        }
-        lines.push_back(line.clone());
+        lines.push(line.clone());
         let _ = self.written.send(line);
     }
 
     pub fn read(&self, tail: Option<u64>) -> (Vec<Line>, broadcast::Receiver<Line>) {
-        let lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
         let skip = tail
             .and_then(|tail| usize::try_from(tail).ok())
-            .map_or(0, |tail| lines.len().saturating_sub(tail));
+            .map_or(0, |tail| kept.lines.len().saturating_sub(tail));
         (
-            lines.iter().skip(skip).cloned().collect(),
+            kept.lines.iter().skip(skip).cloned().collect(),
             self.written.subscribe(),
         )
     }
@@ -57,6 +101,7 @@ impl Log {
         self.lines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .lines
             .iter()
             .cloned()
             .collect()
@@ -110,6 +155,70 @@ mod tests {
         let (last, _) = log.read(Some(2));
         let last: Vec<_> = last.into_iter().map(|line| line.line).collect();
         assert_eq!(last, vec![(KEPT + 3).to_string(), (KEPT + 4).to_string()]);
+    }
+
+    fn kept_bytes(log: &Log) -> usize {
+        log.read(None).0.iter().map(|line| line.line.len()).sum()
+    }
+
+    /// Long lines are kept within the log's bytes, not 10,000 of them
+    /// whatever their length (public 3177).
+    #[test]
+    fn the_log_keeps_no_more_than_its_bytes_of_long_lines() {
+        let log = Log::new(Vec::new());
+        let long = vec![b'x'; LONGEST];
+        for _ in 0..KEPT {
+            log.write(Stream::Output, &long);
+        }
+        assert!(
+            kept_bytes(&log) <= KEPT_BYTES,
+            "{} bytes kept",
+            kept_bytes(&log)
+        );
+        assert_eq!(log.read(None).0.len(), KEPT_BYTES / LONGEST);
+    }
+
+    /// Bytes that are no text are kept as text no longer than a line may be.
+    #[test]
+    fn a_line_of_bytes_that_are_no_text_is_kept_no_longer_than_the_longest() {
+        let log = Log::new(Vec::new());
+        log.write(Stream::Output, &[0xff; LONGEST]);
+        let (lines, _) = log.read(None);
+        assert!(
+            lines[0].line.len() <= LONGEST,
+            "{} bytes",
+            lines[0].line.len()
+        );
+        assert!(lines[0].line.starts_with('\u{fffd}'));
+    }
+
+    /// Short lines are still kept 10,000 deep.
+    #[test]
+    fn short_lines_are_still_kept_ten_thousand_deep() {
+        let log = Log::new(Vec::new());
+        for number in 0..KEPT + 1 {
+            log.write(Stream::Output, format!("{number:0>100}").as_bytes());
+        }
+        assert_eq!(log.read(None).0.len(), KEPT);
+    }
+
+    /// Lines handed over by another library are bounded as written ones are.
+    #[test]
+    fn lines_handed_over_are_kept_within_the_same_bounds() {
+        let handed: Vec<Line> = (0..KEPT)
+            .map(|_| Line {
+                line: "y".repeat(3 * LONGEST),
+                ..Line::default()
+            })
+            .collect();
+        let log = Log::new(handed);
+        assert!(kept_bytes(&log) <= KEPT_BYTES);
+        assert!(
+            log.read(None)
+                .0
+                .iter()
+                .all(|line| line.line.len() <= LONGEST)
+        );
     }
 
     #[test]
