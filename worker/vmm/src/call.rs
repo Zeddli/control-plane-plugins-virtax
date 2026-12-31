@@ -75,12 +75,19 @@ impl Decoder for Raw {
 }
 
 /// How often init is asked whether it is there while its machine runs, and
-/// how long its answer may take, so that a connection the machine dropped
-/// without a word is found dead and the next call opens a new one. Only the
-/// machine's running time counts: while it is held paused, init is not
-/// asked, and its silence is no sign (control/inside: what is open into a
-/// paused machine waits for as long as the pause lasts).
+/// how long its answer is waited for each time. Only the machine's running
+/// time counts: while it is held paused, init is not asked, and its silence
+/// is no sign (control/inside: what is open into a paused machine waits for
+/// as long as the pause lasts).
 const PING: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How much of its machine's running time init may go without a word on its
+/// connection, an answer to an ask or anything else, before the connection
+/// is taken for dropped and cut, so that the next call opens a new one. A
+/// machine that runs but is slow, its processors given no time on a busy
+/// worker or waiting on its memory, is silent for seconds, and what is open
+/// into it lives through that (public 3183).
+const SILENT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What init is asked to tell that it is there: no init has the method, and
 /// its answer that it has none is the sign, from any build of init.
@@ -218,9 +225,9 @@ pub fn running() -> tokio::sync::watch::Receiver<bool> {
 
 /// The connection to init in the machine `connector` reaches, `paused`
 /// saying when its processors are held paused. Every [`PING`] of the
-/// machine's running time init is asked whether it is there; one that does
-/// not answer within [`PING`] while the machine runs has its connection cut,
-/// which ends every call on it, and the next call opens a new one. While the
+/// machine's running time init is asked whether it is there; one from which
+/// nothing at all has come for [`SILENT`] of running time has its connection
+/// cut, which ends every call on it, and the next call opens a new one. While the
 /// machine is paused nothing is asked or counted, and what is open on the
 /// connection waits.
 pub fn channel(connector: Connector, paused: tokio::sync::watch::Receiver<bool>) -> Watched {
@@ -271,10 +278,12 @@ where
         async move {
             let stream = connect().await?;
             let cut = tokio_util::sync::CancellationToken::new();
+            let heard = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
             *lock(&opening) = Current {
                 cut: Some(cut.clone()),
+                heard: std::sync::Arc::clone(&heard),
             };
-            Ok::<_, std::io::Error>(TokioIo::new(Cuttable::new(stream, cut)))
+            Ok::<_, std::io::Error>(TokioIo::new(Cuttable::new(stream, cut, heard)))
         }
     }));
     let retired = tokio_util::sync::CancellationToken::new();
@@ -286,10 +295,12 @@ where
     }
 }
 
-/// The connection the channel has now, to be cut when init is silent.
+/// The connection the channel has now, to be cut when init is silent, and
+/// how many reads have brought something from init on it.
 #[derive(Default)]
 struct Current {
     cut: Option<tokio_util::sync::CancellationToken>,
+    heard: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -299,8 +310,8 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Asks init whether it is there every [`PING`] of the machine's running
-/// time, and cuts the connection it has when it does not answer within
-/// [`PING`] while the machine runs; until `retired`.
+/// time, and cuts the connection it has once nothing has come from init on
+/// it for [`SILENT`] of running time; until `retired`.
 async fn watch(
     channel: Channel,
     mut paused: tokio::sync::watch::Receiver<bool>,
@@ -310,6 +321,11 @@ async fn watch(
     // Whether the machine's pauses can still change: they cannot once its
     // vmm let go of the machine, and the connection is retired then anyway.
     let mut followed = true;
+    // The connection last watched, what had been heard on it then, and for
+    // how much running time since nothing has come.
+    let mut watching: Option<std::sync::Arc<std::sync::atomic::AtomicU64>> = None;
+    let mut heard_then = 0;
+    let mut silent = std::time::Duration::ZERO;
     loop {
         // PING of running time: begun again at every pause.
         let ran = loop {
@@ -325,16 +341,36 @@ async fn watch(
                 changed = paused.changed(), if followed => followed = changed.is_ok(),
             }
         };
-        let now = lock(&current).cut.clone();
+        let (now, heard) = {
+            let current = lock(&current);
+            (current.cut.clone(), std::sync::Arc::clone(&current.heard))
+        };
         let cut = match (ran, now) {
             (true, Some(cut)) if !cut.is_cancelled() => cut,
             _ => continue,
         };
+        let read =
+            |heard: &std::sync::atomic::AtomicU64| heard.load(std::sync::atomic::Ordering::Acquire);
+        if !watching
+            .as_ref()
+            .is_some_and(|watched| std::sync::Arc::ptr_eq(watched, &heard))
+        {
+            watching = Some(std::sync::Arc::clone(&heard));
+            heard_then = read(&heard);
+            silent = std::time::Duration::ZERO;
+        }
         tokio::select! {
             () = retired.cancelled() => return,
             answered = tokio::time::timeout(PING, alive(channel.clone())) => {
-                if answered.is_err() && !*paused.borrow() {
-                    tracing::info!("init has not answered for {PING:?} while its machine runs: its connection is cut, and the next call opens a new one");
+                let now = read(&heard);
+                match answered.is_ok() || now != heard_then {
+                    true => silent = std::time::Duration::ZERO,
+                    false if !*paused.borrow() => silent += PING + PING,
+                    false => {}
+                }
+                heard_then = now;
+                if silent >= SILENT {
+                    tracing::info!("nothing has come from init for {silent:?} while its machine runs: its connection is cut, and the next call opens a new one");
                     cut.cancel();
                 }
             }
@@ -369,15 +405,23 @@ struct Cuttable<T> {
     inner: T,
     cut: tokio_util::sync::CancellationToken,
     waiting: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
+    /// Counted at every read that brings something from init: a sign that
+    /// it is there, whatever it answers.
+    heard: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl<T> Cuttable<T> {
-    fn new(inner: T, cut: tokio_util::sync::CancellationToken) -> Self {
+    fn new(
+        inner: T,
+        cut: tokio_util::sync::CancellationToken,
+        heard: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Self {
         let waiting = Box::pin(cut.clone().cancelled_owned());
         Self {
             inner,
             cut,
             waiting,
+            heard,
         }
     }
 
@@ -402,7 +446,12 @@ impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Cuttable<T> {
         if self.cut(cx) {
             return std::task::Poll::Ready(Err(severed()));
         }
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.heard.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        read
     }
 }
 
@@ -1057,8 +1106,9 @@ mod paused_tests {
         .await
     }
 
-    /// The bound was a ping every 5 s answered within 5 s: a call open across
-    /// a pause six times as long waits, and is answered after the resume.
+    /// A call open across a pause of two minutes, longer than the silence
+    /// that cuts a running machine's connection, waits, and is answered after
+    /// the resume: a pause counts nothing.
     #[tokio::test(start_paused = true)]
     async fn a_call_open_across_a_pause_longer_than_the_bound_is_answered_after_the_resume() {
         let machine = machine();
@@ -1068,7 +1118,7 @@ mod paused_tests {
         machine.pause.send_replace(true);
         machine.freeze.send_replace(true);
         let open = tokio::spawn(which(machine.watched.channel()));
-        tokio::time::sleep(PING * 6).await;
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
         assert!(
             !open.is_finished(),
             "the call waits while the machine is paused"
@@ -1088,8 +1138,109 @@ mod paused_tests {
         );
     }
 
-    /// An init that does not answer while its machine runs still has its
-    /// connection cut, and the call on it ends.
+    /// An init silent for 12 s while its machine runs, as one whose
+    /// processors get no time on a busy worker is, keeps its connection:
+    /// the call open across the silence is answered after it (public 3183).
+    #[tokio::test(start_paused = true)]
+    async fn a_call_open_across_a_silence_of_12_s_while_the_machine_runs_is_answered_after_it() {
+        let machine = machine();
+        let first = which(machine.watched.channel())
+            .await
+            .expect("init answers");
+        machine.freeze.send_replace(true);
+        let open = tokio::spawn(which(machine.watched.channel()));
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        assert!(
+            !open.is_finished(),
+            "the call ends during a silence of 12 s"
+        );
+        machine.freeze.send_replace(false);
+        let answered = open
+            .await
+            .expect("the call ends")
+            .expect("answered after the silence");
+        assert_eq!(answered, first);
+    }
+
+    /// A machine whose init answers everything `late`: what init writes
+    /// reaches the vmm that long after it was written, steadily, while what
+    /// the vmm writes reaches init at once.
+    fn late_machine(late: std::time::Duration) -> Watched {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (ours, near) = tokio::io::duplex(1 << 20);
+        let (far, theirs) = tokio::io::duplex(1 << 20);
+        let never = tokio::sync::watch::Sender::new(false);
+        let theirs = Frozen {
+            inner: theirs,
+            frozen: never.subscribe(),
+            thawed: None,
+        };
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(virtax_init_proto::init::root_server::RootServer::new(
+                    tests::Long(3),
+                ))
+                .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(theirs))),
+        );
+        let (mut from_init, mut to_init) = tokio::io::split(far);
+        let (mut from_vmm, mut to_vmm) = tokio::io::split(near);
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut from_vmm, &mut to_init).await;
+        });
+        let (timed, mut due) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                match from_init.read(&mut buffer).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => {
+                        let at = tokio::time::Instant::now() + late;
+                        if timed.send((at, buffer[..read].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let _keep = never;
+            while let Some((at, bytes)) = due.recv().await {
+                tokio::time::sleep_until(at).await;
+                if to_vmm.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let ours = std::sync::Arc::new(std::sync::Mutex::new(Some(ours)));
+        watched(
+            move || {
+                let taken = lock(&ours).take();
+                Box::pin(async move {
+                    taken.ok_or_else(|| std::io::Error::other("one connection only"))
+                })
+            },
+            running(),
+        )
+    }
+
+    /// An init that answers every ask late, 6 s after it was asked, past the
+    /// ask's own 5 s but well within the minute, keeps its connection past a
+    /// minute: what comes from it late is a sign that it is there.
+    #[tokio::test(start_paused = true)]
+    async fn an_init_that_answers_late_but_within_the_minute_keeps_its_connection() {
+        let watched = late_machine(std::time::Duration::from_secs(6));
+        let first = which(watched.channel()).await.expect("init answers");
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+        assert_eq!(
+            which(watched.channel())
+                .await
+                .expect("the connection is kept: the test's connector opens no second one"),
+            first
+        );
+    }
+
+    /// An init from which nothing comes for a minute while its machine runs
+    /// still has its connection cut, and the call on it ends: not before.
     #[tokio::test(start_paused = true)]
     async fn an_init_silent_while_its_machine_runs_has_its_connection_cut() {
         let machine = machine();
@@ -1098,10 +1249,12 @@ mod paused_tests {
             .expect("init answers");
         machine.freeze.send_replace(true);
         let open = tokio::spawn(which(machine.watched.channel()));
-        tokio::time::sleep(PING * 3).await;
+        tokio::time::sleep(std::time::Duration::from_secs(55)).await;
+        assert!(!open.is_finished(), "cut before a minute of silence");
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         assert!(
             open.is_finished(),
-            "cut within twice the bound of running time"
+            "cut within the silence and two asks of running time"
         );
         assert!(open.await.expect("the call ends").is_err());
     }
