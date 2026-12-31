@@ -461,6 +461,84 @@ fn system(source: &CStr, at: &str, kind: &CStr, flags: libc::c_ulong, data: &CSt
     }
 }
 
+/// Mounts a tmpfs at `at`, as [`system`] does, with what the boot disk has
+/// there copied into it, each with its owner and mode, as a container runtime
+/// gives an image's own files: the place is in memory alone, and what the
+/// machine writes there never reaches the disk. The disk's own directory is
+/// opened before the tmpfs covers it, and read through that descriptor.
+fn memory_over(at: &Path) {
+    let below = File::open(at).ok();
+    let Some(path) = at.to_str() else {
+        return;
+    };
+    system(c"tmpfs", path, c"tmpfs", 0, c"");
+    if let Some(below) = below {
+        let from = PathBuf::from(format!("/proc/self/fd/{}", below.as_raw_fd()));
+        let left = copied_up(&from, at);
+        if left > 0 {
+            tracing::warn!(
+                at = path,
+                left,
+                "what the image has here is not all in the machine: some of it could not be copied"
+            );
+        }
+    }
+}
+
+/// Copies what is in `from` into `to`, never following a link, each with its
+/// owner and mode: directories, files, links, pipes and devices; a socket
+/// is no file to copy. How many could not be copied.
+fn copied_up(from: &Path, to: &Path) -> usize {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return 1;
+    };
+    let mut left = 0;
+    for entry in entries.flatten() {
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let Ok(found) = std::fs::symlink_metadata(&source) else {
+            left += 1;
+            continue;
+        };
+        let kind = found.file_type();
+        let made = if kind.is_dir() {
+            std::fs::create_dir(&target).map(|()| {
+                left += copied_up(&source, &target);
+            })
+        } else if kind.is_file() {
+            std::fs::copy(&source, &target).map(|_| ())
+        } else if kind.is_symlink() {
+            std::fs::read_link(&source).and_then(|link| std::os::unix::fs::symlink(link, &target))
+        } else if kind.is_fifo() || kind.is_char_device() || kind.is_block_device() {
+            let name = CString::new(target.as_os_str().as_bytes()).map_err(io::Error::other);
+            name.and_then(|name| {
+                // SAFETY: mknod with a C string and plain numbers.
+                match unsafe { libc::mknod(name.as_ptr(), found.mode(), found.rdev()) } {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                }
+            })
+        } else {
+            continue;
+        };
+        let owned = made.and_then(|()| {
+            std::os::unix::fs::lchown(&target, Some(found.uid()), Some(found.gid()))
+        });
+        let kept = owned.and_then(|()| match kind.is_symlink() {
+            true => Ok(()),
+            false => std::fs::set_permissions(
+                &target,
+                std::fs::Permissions::from_mode(found.mode() & 0o7777),
+            ),
+        });
+        if let Err(error) = kept {
+            tracing::debug!(at = %target.display(), %error, "not copied into the place in memory");
+            left += 1;
+        }
+    }
+    left
+}
+
 pub fn drop_into_image(devices: &Devices) -> io::Result<()> {
     let (boot, disk) = devices.mount(BOOT)?;
     let assets = mount::clone_tree(c"/")?;
@@ -495,8 +573,8 @@ pub fn drop_into_image(devices: &Devices) -> io::Result<()> {
     );
     system(c"mqueue", "/dev/mqueue", c"mqueue", nosuid, c"");
     links(Path::new("/dev"));
-    system(c"tmpfs", "/run", c"tmpfs", 0, c"");
-    system(c"tmpfs", "/tmp", c"tmpfs", 0, c"");
+    memory_over(Path::new("/run"));
+    memory_over(Path::new("/tmp"));
     place(Path::new("/virtax"))?;
     mount::attach(assets.as_fd(), ASSETS)?;
     classic(c"", c"/", c"", libc::MS_REC | libc::MS_SHARED, c"")?;
@@ -1065,5 +1143,156 @@ mod way {
         .unwrap();
         let _ = by_name("vdz", dev.as_fd(), Kind::Ext4);
         assert_eq!(std::env::current_dir().unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod memory {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+    use super::*;
+
+    /// What an image's directory holds: a directory, a file, a link and a
+    /// pipe, each with its own mode.
+    fn image_s(at: &Path) {
+        std::fs::create_dir_all(at.join("sshd/inner")).unwrap();
+        std::fs::set_permissions(at.join("sshd"), std::fs::Permissions::from_mode(0o711)).unwrap();
+        std::fs::write(at.join("sshd/inner/kept"), b"kept").unwrap();
+        std::fs::set_permissions(
+            at.join("sshd/inner/kept"),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("sshd", at.join("link")).unwrap();
+        nix::unistd::mkfifo(
+            &at.join("fifo"),
+            nix::sys::stat::Mode::from_bits_truncate(0o620),
+        )
+        .unwrap();
+        std::fs::set_permissions(at.join("fifo"), std::fs::Permissions::from_mode(0o620)).unwrap();
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    /// What an image has where the machine is given a place in memory (/run,
+    /// /tmp) is there in it, each with its mode: the place is a tmpfs over
+    /// it, and the disk is left as it was.
+    #[test]
+    #[ignore = "run inside a mount namespace of its own by what_an_image_has_under_a_place_in_memory_is_in_it_in_a_namespace_of_its_own"]
+    fn inside_what_an_image_has_under_a_place_in_memory_is_in_it() {
+        crate::off_the_host::refuse_on_this_host(&[crate::off_the_host::Namespace::Mount]);
+        let disk = tempfile::tempdir().unwrap();
+        let run = disk.path().join("run");
+        image_s(&run);
+        memory_over(&run);
+        assert_eq!(
+            nix::sys::statfs::statfs(&run).unwrap().filesystem_type(),
+            nix::sys::statfs::TMPFS_MAGIC,
+            "a place in memory"
+        );
+        assert_eq!(mode(&run.join("sshd")), 0o711);
+        assert_eq!(std::fs::read(run.join("sshd/inner/kept")).unwrap(), b"kept");
+        assert_eq!(mode(&run.join("sshd/inner/kept")), 0o640);
+        assert_eq!(
+            std::fs::read_link(run.join("link")).unwrap(),
+            Path::new("sshd")
+        );
+        assert!(
+            std::fs::symlink_metadata(run.join("fifo"))
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+        assert_eq!(mode(&run.join("fifo")), 0o620);
+        std::fs::write(run.join("written"), b"in memory").unwrap();
+        nix::mount::umount2(&run, nix::mount::MntFlags::empty()).unwrap();
+        assert!(!run.join("written").exists(), "the disk is left as it was");
+        assert_eq!(std::fs::read(run.join("sshd/inner/kept")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn what_an_image_has_under_a_place_in_memory_is_in_it_in_a_namespace_of_its_own() {
+        let mut child =
+            crate::off_the_host::command("unshare", &[crate::off_the_host::Namespace::Mount])
+                .args(["--map-root-user", "--mount"])
+                .arg(std::env::current_exe().expect("the test's own program"))
+                .args(["disks::memory::inside_what", "--ignored"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("unshare runs");
+        let mut said = String::new();
+        std::io::Read::read_to_string(
+            child.stdout.as_mut().expect("the child's output"),
+            &mut said,
+        )
+        .expect("the child's output is read");
+        let _ = child.wait();
+        assert!(
+            said.contains("test result: ok. 1 passed") && !said.contains("FAILED"),
+            "{said}"
+        );
+    }
+
+    /// Each copied thing keeps its owner, and a device its numbers: a
+    /// directory an image made for a daemon's user stays that user's.
+    #[test]
+    #[ignore = "run inside a mount namespace of its own by as_root_what_an_image_has_under_a_place_in_memory_keeps_its_owners"]
+    fn inside_its_owners_are_kept_under_a_place_in_memory() {
+        use std::os::unix::fs::MetadataExt;
+        crate::off_the_host::refuse_on_this_host(&[crate::off_the_host::Namespace::Mount]);
+        let disk = tempfile::tempdir().unwrap();
+        let run = disk.path().join("run");
+        image_s(&run);
+        std::os::unix::fs::chown(run.join("sshd"), Some(1001), Some(1002)).unwrap();
+        std::os::unix::fs::lchown(run.join("link"), Some(1003), Some(1003)).unwrap();
+        nix::sys::stat::mknod(
+            &run.join("null"),
+            nix::sys::stat::SFlag::S_IFCHR,
+            nix::sys::stat::Mode::from_bits_truncate(0o666),
+            nix::sys::stat::makedev(1, 3),
+        )
+        .unwrap();
+        memory_over(&run);
+        let owner = |path: &str| {
+            let found = std::fs::symlink_metadata(run.join(path)).unwrap();
+            (found.uid(), found.gid())
+        };
+        assert_eq!(owner("sshd"), (1001, 1002));
+        assert_eq!(owner("link"), (1003, 1003));
+        assert_eq!(
+            std::fs::symlink_metadata(run.join("null")).unwrap().rdev(),
+            nix::sys::stat::makedev(1, 3)
+        );
+        nix::mount::umount2(&run, nix::mount::MntFlags::empty()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs root: ./check runs it with sudo"]
+    fn as_root_what_an_image_has_under_a_place_in_memory_keeps_its_owners() {
+        let mut child =
+            crate::off_the_host::command("unshare", &[crate::off_the_host::Namespace::Mount])
+                .args(["--mount"])
+                .arg(std::env::current_exe().expect("the test's own program"))
+                .args(["disks::memory::inside_its_owners", "--ignored"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("unshare runs");
+        let mut said = String::new();
+        std::io::Read::read_to_string(
+            child.stdout.as_mut().expect("the child's output"),
+            &mut said,
+        )
+        .expect("the child's output is read");
+        let _ = child.wait();
+        assert!(
+            said.contains("test result: ok. 1 passed") && !said.contains("FAILED"),
+            "{said}"
+        );
     }
 }
