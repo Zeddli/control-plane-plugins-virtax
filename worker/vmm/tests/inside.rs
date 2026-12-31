@@ -1379,3 +1379,54 @@ async fn a_tmp_linked_out_of_the_root_is_left_as_it_is() {
 async fn a_tmp_linked_to_nothing_is_left_as_it_is() {
     tmp_linked("VIRTAX_TRY_BOOT_TMP_NOWHERE", "/nowhere", None).await;
 }
+
+/// The owner and mode of `places` in the machine booted from `boot`, each
+/// as `stat` says them (uid, gid, mode), and whether `user` can make a name
+/// in /run. The boot disks are the ones `guest/try/inside` makes for the
+/// places' own owner and mode.
+async fn places_owned(boot: &str, places: &[&str], user: &str) -> (Vec<String>, bool) {
+    let (running, mut vmm) = booted(&wanted("VIRTAX_TRY_WORK"), &wanted(boot)).await;
+    let mut owned = Vec::new();
+    for place in places {
+        owned.push(said(&mut vmm, &format!("stat -c '%u %g %a' {place}")).await);
+    }
+    let made = exec(
+        &mut vmm,
+        command_as(user, &["sh", "-c", "touch /run/made-by-a-user"]),
+        &[],
+    )
+    .await;
+    stopped(running, vmm).await;
+    (owned, made.exited == Some(init::exited::Exited::Code(0)))
+}
+
+/// An image whose /run is root's with 755 and whose /tmp is root's with
+/// 1777 has them so in its machine, and a user that is not root cannot make
+/// a name in /run before the program that owns it does.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn a_machine_s_run_and_tmp_have_the_owner_and_mode_its_image_gives_them() {
+    let (owned, made) =
+        places_owned("VIRTAX_TRY_BOOT_MODE_USUAL", &["/run", "/tmp"], "nobody").await;
+    assert_eq!(owned, ["0 0 755", "0 0 1777"]);
+    assert!(!made, "nobody made a name in a /run that is root's alone");
+}
+
+/// An image whose /run is a user's own, mode 750, keeps it so, and that
+/// user makes names there.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn a_run_an_image_gives_a_user_of_its_own_keeps_its_owner_and_mode() {
+    let (owned, made) = places_owned("VIRTAX_TRY_BOOT_MODE_ODD", &["/run"], "daemon").await;
+    assert_eq!(owned, ["2 2 750"]);
+    assert!(made, "daemon makes a name in its own /run");
+}
+
+/// An image that has no /run gets the usual one: root's, with 755.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn an_image_with_no_run_gets_root_s_with_755() {
+    let (owned, made) = places_owned("VIRTAX_TRY_BOOT_MODE_NONE", &["/run"], "nobody").await;
+    assert_eq!(owned, ["0 0 755"]);
+    assert!(!made, "nobody made a name in the usual /run");
+}
