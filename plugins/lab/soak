@@ -153,6 +153,12 @@ def asks(what, *words):
                 return False if lost else None
             if lost and refused.kind in ("missing", "conflict"):
                 return False
+            # Nobody else removes what a caller has made. So a node that does
+            # not know of it was started again and is behind for a moment.
+            if refused.kind == "missing":
+                note("asked again, as that node was behind")
+                time.sleep(0.25)
+                continue
             broken(f"{what}: {refused.kind}: {refused} ({' '.join(map(str, words))})")
             return None
     broken(f"{what}: no answer from any control node in a minute")
@@ -160,14 +166,27 @@ def asks(what, *words):
 
 
 def makes(disk, *labels):
-    """A machine that starts from this disk, or None when a plugin refused it."""
+    """A machine that starts from this disk, or None when a plugin refused it,
+    and then the disk is gone, too."""
     made = asks("machine made", "machine", "create", disk, *labels, *TINY, *IDLE)
-    if made is False:
+    if made:
+        return made["id"]
+    if made is None:
+        asks("disk removed", "disk", "remove", disk)
+        return None
+    # An earlier try may have made it: then the machine is there, or comes yet
+    # on a node that is behind, and the disk cannot be removed.
+    for _ in range(240):
         there = asks("machines looked through", "machine", "list")["machines"]
-        made = next((one for one in there if disk in json.dumps(one)), None)
-        if made:
+        if made := next((one for one in there if disk in json.dumps(one)), None):
             note("machine made, though the answer was lost")
-    return made and made["id"]
+            return made["id"]
+        try:
+            vx("disk", "remove", disk, at=random.choice(CONTROLS), seconds=20)
+            return None
+        except Refused:
+            time.sleep(0.25)
+    return broken(f"disk {disk} is no machine's and cannot be removed")
 
 
 def caller(number, copied):
@@ -184,8 +203,6 @@ def caller(number, copied):
                 made = makes(disk["id"], "--label", f"team={team}", "--label", f"service={service}")
                 if made:
                     mine.append((made, team))
-                else:
-                    asks("disk removed", "disk", "remove", disk["id"])
         elif did < 0.9 and mine:
             machine, _ = mine.popleft()
             asks("machine stopped", "machine", "stop", machine, "--force")
