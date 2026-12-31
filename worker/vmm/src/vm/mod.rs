@@ -1427,6 +1427,9 @@ impl Built {
         self.buses
             .hypervisor
             .saw(crate::saved::hypervisor_seen(state));
+        self.buses
+            .hypervisor
+            .taken_without(state.taken_without_hypervisor);
         let legacy = state
             .legacy
             .as_ref()
@@ -2199,6 +2202,7 @@ impl Vm {
         let present = self.processors.present();
         let started = std::time::Instant::now();
         let mut processors = Vec::new();
+        let mut taken_without_hypervisor = false;
         for (id, vcpu) in self
             .processors
             .vcpus()
@@ -2207,10 +2211,10 @@ impl Vm {
             .filter(|(id, _)| present.get(*id).copied().unwrap_or(false))
         {
             let reading = std::time::Instant::now();
-            processors.push(
-                arch::save_processor_as(&lock(vcpu), &self.host, in_smm)
-                    .with_context(|| format!("cannot save processor {id}"))?,
-            );
+            let (processor, without) = arch::save_processor_as(&lock(vcpu), &self.host, in_smm)
+                .with_context(|| format!("cannot save processor {id}"))?;
+            processors.push(processor);
+            taken_without_hypervisor |= without;
             steps.push((format!("cpu{id}"), reading.elapsed().as_micros()));
         }
         steps.push((String::from("processors"), started.elapsed().as_micros()));
@@ -2255,7 +2259,13 @@ impl Vm {
             assets: String::new(),
             owed,
             hypervisor_seen,
+            taken_without_hypervisor,
         };
+        // A whole save takes back what a restore of a state taken without
+        // the hypervisor said; one without it says it on the state.
+        if !taken_without_hypervisor {
+            self.buses.hypervisor.taken_without(false);
+        }
         drop(serial);
         Ok((state, steps))
     }
@@ -2264,6 +2274,12 @@ impl Vm {
     /// runs itself, here or wherever it ran before.
     pub fn hypervisor_seen(&self) -> bool {
         self.buses.hypervisor.seen()
+    }
+
+    /// Whether the machine runs on from a state taken without the hypervisor
+    /// it runs itself, with no whole save of it since.
+    pub fn restored_without_hypervisor(&self) -> bool {
+        self.buses.hypervisor.without()
     }
 
     pub fn connector(&self) -> virtio::vsock::Connector {

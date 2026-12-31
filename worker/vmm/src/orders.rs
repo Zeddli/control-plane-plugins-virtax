@@ -213,6 +213,10 @@ fn busy(held: &Held) -> proto::Busy {
         reset: held.vm.as_ref().map_or_else(Vec::new, Vm::reset),
         why_ended: held.why_ended.clone(),
         faulted: held.faulted,
+        restored_without_hypervisor: held
+            .vm
+            .as_ref()
+            .is_some_and(Vm::restored_without_hypervisor),
     }
 }
 

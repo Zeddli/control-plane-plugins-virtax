@@ -82,7 +82,6 @@ async fn told_to_run(coming: &mut Coming) -> Result<(), tonic::Status> {
     match tokio::time::timeout(
         Duration::from_secs(2),
         coming.client.run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             sends_again: true,
@@ -405,7 +404,6 @@ async fn a_take_over_that_lands_after_this_worker_started_again_is_given_up_befo
                 tokio::time::timeout(
                     Duration::from_secs(2),
                     client.run(crate::proto::RunRequest {
-                        moved_without_hypervisor: false,
                         machine: "m".into(),
                         at: 1,
                         sends_again: true,
@@ -477,7 +475,6 @@ async fn a_worker_started_again_says_nothing_of_a_coming_machine_until_its_stora
         let told = tokio::time::timeout(
             Duration::from_secs(2),
             restarted.client.run(crate::proto::RunRequest {
-                moved_without_hypervisor: false,
                 machine: "m".into(),
                 at: 1,
                 sends_again: true,

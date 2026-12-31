@@ -947,16 +947,13 @@ impl Running {
     /// The save to ask of the machine's vmm: for a move, once a save of it
     /// was refused for its processors in system management mode with a
     /// hypervisor of its own on, [`IN_SMM_PATIENCE`] ago or more, one that
-    /// takes it without that hypervisor, said on the machine first; any
-    /// other is refused again in that case.
-    fn save_asked(&self, id: &MachineId, for_a_move: bool) -> vmm::SaveRequest {
-        let without_hypervisor = for_a_move && self.in_smm.lets_go(Instant::now());
-        if without_hypervisor {
-            let why = moved_without_hypervisor();
-            tracing::warn!(%id, "{why}");
-            waiting::says(id, waiting::Source::InSmm, why);
+    /// takes it without that hypervisor (said on the machine once it went
+    /// through, by [`saved_for_a_move`]); any other is refused again in that
+    /// case.
+    fn save_asked(&self, for_a_move: bool) -> vmm::SaveRequest {
+        vmm::SaveRequest {
+            without_hypervisor: for_a_move && self.in_smm.lets_go(Instant::now()),
         }
-        vmm::SaveRequest { without_hypervisor }
     }
 
     /// What a save the machine's vmm refused comes to, in the vmm's words:
@@ -1287,14 +1284,10 @@ struct Shared<C, P> {
     stocking: AtomicBool,
     saving: Mutex<BTreeSet<MemoryLayerName>>,
     /// The machines moving from this worker that were saved without the
-    /// hypervisor they ran themselves, with the words said on them: told the
-    /// worker each moves to with its run, until a whole save or its leaving.
+    /// hypervisor they run themselves, until a whole save or their leaving:
+    /// one taken back says it runs on here with it. The worker one moves to
+    /// learns it from the state itself, as its vmm says.
     left_without: Mutex<BTreeSet<MachineId>>,
-    /// The words the worker each machine moved here from said of how it
-    /// moved, said on it here once it has arrived (the cluster takes every
-    /// word said during the arrival off it as it ends), until its next whole
-    /// save.
-    arrived_without: Mutex<BTreeSet<MachineId>>,
     lives: Mutex<BTreeMap<VolumeName, LayerName>>,
     /// When each freeze the state named was last ordered here, by volume
     /// and the live layer it makes.
@@ -4267,12 +4260,14 @@ fn arrived_here(machine: Option<&Machine>, node: &NodeName) -> bool {
     machine.is_some_and(|machine| machine.arriving.is_none() && machine.on.as_ref() == Some(node))
 }
 
-/// Says on `id`, once it has arrived `here` (the cluster takes every word
-/// said during an arrival off the machine as the arrival ends), that it was
-/// moved without the hypervisor it runs itself, as its run told, kept in
-/// `arrived`; the words stand until its next whole save takes them off.
-fn says_how_it_arrived(arrived: &Mutex<BTreeSet<MachineId>>, here: bool, id: &MachineId) {
-    if here && lock(arrived).remove(id) {
+/// Says on `id` that it was moved without the hypervisor it runs itself,
+/// where it has arrived here from a state taken so (`arrived_without`: its
+/// vmm says so until a whole save, through this worker's restarts too) and
+/// nothing else is said of its processors in system management mode (a
+/// refusal here since says more). Not while it arrives: the cluster takes
+/// every word said then off it as the arrival ends.
+fn says_how_it_arrived(arrived_without: bool, id: &MachineId) {
+    if arrived_without && waiting::reason(id, waiting::Source::InSmm).is_none() {
         waiting::says(id, waiting::Source::InSmm, moved_without_hypervisor());
     }
 }
@@ -4324,9 +4319,11 @@ fn taken_back(left: &Mutex<BTreeSet<MachineId>>, id: &MachineId) {
     }
 }
 
-/// Keeps what a save for a move came to: one whole forgets the refusals and
-/// their words, and no word of a move without the hypervisor is told; one
-/// without it is told to the worker the machine moves to, from `left`.
+/// Keeps what a save for a move that went through came to: one whole
+/// forgets the refusals and their words; one without the hypervisor is said
+/// on the machine now, once it was taken so (a save that failed says
+/// nothing of it: the machine runs on here whole), and kept in `left` for a
+/// move undone.
 fn saved_for_a_move(
     running: &mut Running,
     left: &Mutex<BTreeSet<MachineId>>,
@@ -4334,6 +4331,9 @@ fn saved_for_a_move(
     without_hypervisor: bool,
 ) {
     if without_hypervisor {
+        let why = moved_without_hypervisor();
+        tracing::warn!(%id, "{why}");
+        waiting::says(id, waiting::Source::InSmm, why);
         lock(left).insert(id.clone());
     } else {
         running.saved_whole(id);
@@ -4364,8 +4364,9 @@ enum Holding {
     Nothing,
     /// The machine, its phase, what it has, its boots, the blocks it lost,
     /// the devices it left needing a reset, whether the vmm holds it built
-    /// ahead, waiting for its state, why its last run ended by itself, and
-    /// whether that was a fault.
+    /// ahead, waiting for its state, why its last run ended by itself,
+    /// whether that was a fault, and whether it runs on from a state taken
+    /// without the hypervisor it runs itself, saved whole by no save since.
     Machine(
         MachineId,
         Phase,
@@ -4375,6 +4376,7 @@ enum Holding {
         Vec<String>,
         bool,
         Option<String>,
+        bool,
         bool,
     ),
 }
@@ -4453,6 +4455,7 @@ async fn holding(orders: &mut Orders) -> anyhow::Result<Holding> {
                 busy.prepared,
                 busy.why_ended,
                 busy.faulted,
+                busy.restored_without_hypervisor,
             )
         }
         Some(vmm::holding_answer::Holding::Spare(_)) | None => Holding::Nothing,
@@ -4509,7 +4512,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 stocking: AtomicBool::new(false),
                 saving: Mutex::default(),
                 left_without: Mutex::default(),
-                arrived_without: Mutex::default(),
                 lives: Mutex::default(),
                 freezes_ordered: Mutex::default(),
                 expecting: Mutex::default(),
@@ -4970,7 +4972,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
             Asked::Run {
                 machine,
                 sends_again,
-                moved_without_hypervisor,
                 ran,
             } => Box::pin(async move {
                 if let Err(why) = runs::takes(&shared.runs, &machine) {
@@ -4978,9 +4979,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     return;
                 }
                 let done = shared.runs_here(&machine).await;
-                if done.is_ok() && moved_without_hypervisor {
-                    lock(&shared.arrived_without).insert(machine.clone());
-                }
                 let _ = ran.send(done.map_err(|error| {
                     let why = format!("{error:#}");
                     if error.is::<CannotOpen>() {
@@ -5302,7 +5300,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 let runs_there = Arc::clone(&copy.runs_there);
                 let lost = Arc::clone(&copy.lost);
                 let refused = Arc::clone(&copy.refused);
-                let moved_without_hypervisor = lock(&self.shared.left_without).contains(&id);
                 copy.asking = Some(tokio::spawn(async move {
                     let Some(mut peer) = peer else {
                         return;
@@ -5310,7 +5307,6 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     let told = tokio::time::timeout(
                         TELLING_RUN,
                         peer.run(crate::proto::RunRequest {
-                            moved_without_hypervisor,
                             machine,
                             at: position,
                             sends_again: true,
@@ -9894,21 +9890,28 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// services' files included.
     async fn look(&mut self, id: &MachineId) -> anyhow::Result<()> {
         let vmms = self.parts.paths.vmms.clone();
-        if self.running.is_some() {
-            let here = arrived_here(
-                self.parts.cluster.state().machines.get(id),
-                self.parts.cluster.node(),
-            );
-            says_how_it_arrived(&self.shared.arrived_without, here, id);
-        }
+        let here = arrived_here(
+            self.parts.cluster.state().machines.get(id),
+            self.parts.cluster.node(),
+        );
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
         match holding(&mut running.orders).await {
-            Ok(Holding::Machine(held, phase, has, boots, lost, reset, _, why_ended, faulted))
-                if held == *id =>
-            {
+            Ok(Holding::Machine(
+                held,
+                phase,
+                has,
+                boots,
+                lost,
+                reset,
+                _,
+                why_ended,
+                faulted,
+                without,
+            )) if held == *id => {
                 crate::vmm::answered_look(&running.socket);
+                says_how_it_arrived(here && without, id);
                 running.phase = phase;
                 running.has = has;
                 self.why_ended = why_ended;
@@ -13015,7 +13018,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .await?;
         }
         let memory = self.shared.parts.memory.clone();
-        let asked = running.save_asked(id, matches!(held_for, HeldFor::Move(..)));
+        let asked = running.save_asked(matches!(held_for, HeldFor::Move(..)));
         let without = asked.without_hypervisor;
         let mut refused_in_smm = None;
         let still = async {
@@ -14313,14 +14316,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let mut ran_ago_us = None;
         if let Some(mut peer) = peers.first().cloned() {
             let at = self.parts.cluster.position();
-            let moved_without_hypervisor = lock(&self.shared.left_without).contains(id);
             let told = tokio::time::timeout(
                 TELLING_RUN,
                 peer.run(crate::proto::RunRequest {
                     machine: id.0.clone(),
                     at,
                     sends_again: false,
-                    moved_without_hypervisor,
                 }),
             )
             .await
@@ -15010,7 +15011,6 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if matches!(leaving, Leaving::Leaves) {
             waiting::forget(id);
             lock(&self.shared.left_without).remove(id);
-            lock(&self.shared.arrived_without).remove(id);
         }
         if let Some(running) = self.running.take() {
             let within = match running.phase {

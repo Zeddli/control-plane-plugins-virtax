@@ -191,8 +191,8 @@ pub fn save_processor_as(
     vcpu: &VcpuFd,
     host: &Host,
     _in_smm: crate::vm::InSmm,
-) -> anyhow::Result<saved::Processor> {
-    save_processor(vcpu, host)
+) -> anyhow::Result<(saved::Processor, bool)> {
+    save_processor(vcpu, host).map(|processor| (processor, false))
 }
 
 pub fn save_processor(vcpu: &VcpuFd, _host: &Host) -> anyhow::Result<saved::Processor> {

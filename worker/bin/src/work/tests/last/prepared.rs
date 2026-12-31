@@ -53,7 +53,6 @@ impl Coming {
     async fn told_to_run(&mut self) {
         self.client
             .run(crate::proto::RunRequest {
-                moved_without_hypervisor: false,
                 machine: "m".into(),
                 at: 1,
                 ..Default::default()
@@ -510,7 +509,6 @@ async fn a_disk_taken_over_for_a_start_that_failed_is_given_up_and_never_dropped
     let ran = coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()
@@ -625,7 +623,6 @@ async fn a_disk_taken_over_for_a_start_that_failed_stays_as_it_was_taken_until_a
     let ran = coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()

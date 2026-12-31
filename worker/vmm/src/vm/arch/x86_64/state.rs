@@ -287,16 +287,17 @@ fn read_msrs(vcpu: &VcpuFd, indices: &[u32]) -> anyhow::Result<Vec<kvm_msr_entry
 }
 
 pub fn save_processor(vcpu: &VcpuFd, host: &Host) -> anyhow::Result<saved::Processor> {
-    save_processor_as(vcpu, host, crate::vm::InSmm::Refused)
+    save_processor_as(vcpu, host, crate::vm::InSmm::Refused).map(|(processor, _)| processor)
 }
 
 /// [`save_processor`], doing with a processor in system management mode
-/// that holds a hypervisor its machine runs itself as `in_smm` says.
+/// that holds a hypervisor its machine runs itself as `in_smm` says; and
+/// whether it was taken without that hypervisor.
 pub fn save_processor_as(
     vcpu: &VcpuFd,
     host: &Host,
     in_smm: crate::vm::InSmm,
-) -> anyhow::Result<saved::Processor> {
+) -> anyhow::Result<(saved::Processor, bool)> {
     let mut last = std::time::Instant::now();
     let mut took = Vec::with_capacity(11);
     let mut step = |name: &'static str| {
@@ -337,6 +338,7 @@ pub fn save_processor_as(
     // tries again, and says so), or, where asked, takes it without that
     // hypervisor's state, as a vmm before kept every processor: the
     // machine's own handler runs on, and finds VMX or SVM off at its RSM.
+    let mut without = false;
     if !nested.is_empty() && events.smi.smm != 0 {
         match in_smm {
             crate::vm::InSmm::Refused => return Err(crate::vm::HeldInSmm.into()),
@@ -345,6 +347,7 @@ pub fn save_processor_as(
                     "a processor in system management mode is saved without the hypervisor its machine runs itself, as asked"
                 );
                 nested = Vec::new();
+                without = true;
             }
         }
     }
@@ -353,27 +356,30 @@ pub fn save_processor_as(
         msrs = msrs.len(),
         "a processor's state is read"
     );
-    Ok(saved::Processor {
-        cpuid: cpuid.as_slice().iter().map(bytes).collect(),
-        mp_state: bytes(&mp_state),
-        regs: bytes(&regs),
-        sregs: bytes(&sregs),
-        xsave: bytes(&xsave),
-        xcrs: bytes(&xcrs),
-        debug_regs: bytes(&debug_regs),
-        lapic: bytes(&lapic),
-        msrs: msrs
-            .iter()
-            .map(|entry| saved::Msr {
-                index: entry.index,
-                data: entry.data,
-            })
-            .collect(),
-        events: bytes(&events),
-        tsc_khz,
-        registers: Vec::new(),
-        nested,
-    })
+    Ok((
+        saved::Processor {
+            cpuid: cpuid.as_slice().iter().map(bytes).collect(),
+            mp_state: bytes(&mp_state),
+            regs: bytes(&regs),
+            sregs: bytes(&sregs),
+            xsave: bytes(&xsave),
+            xcrs: bytes(&xcrs),
+            debug_regs: bytes(&debug_regs),
+            lapic: bytes(&lapic),
+            msrs: msrs
+                .iter()
+                .map(|entry| saved::Msr {
+                    index: entry.index,
+                    data: entry.data,
+                })
+                .collect(),
+            events: bytes(&events),
+            tsc_khz,
+            registers: Vec::new(),
+            nested,
+        },
+        without,
+    ))
 }
 
 /// What the processor holds of a hypervisor its machine runs itself, as
@@ -1544,8 +1550,9 @@ mod tests {
             format!("{refused:#}").contains("stop it, which boots it from its disks"),
             "the operator's words: {refused:#}"
         );
-        let without = save_processor_as(&vcpu, &host, crate::vm::InSmm::LetGo)
+        let (without, left_out) = save_processor_as(&vcpu, &host, crate::vm::InSmm::LetGo)
             .expect("saved without its hypervisor, as asked");
+        assert!(left_out, "it says it was taken without it");
         assert!(
             without.nested.is_empty(),
             "nothing of the hypervisor is kept"

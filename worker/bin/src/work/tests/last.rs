@@ -299,7 +299,6 @@ async fn said_lost(
         loop {
             let told = client
                 .run(crate::proto::RunRequest {
-                    moved_without_hypervisor: false,
                     machine: "m".into(),
                     at,
                     sends_again: true,
@@ -438,7 +437,6 @@ async fn a_machine_whose_last_came_runs_before_this_worker_lets_go_of_its_mappin
     coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()
@@ -463,7 +461,6 @@ async fn a_machine_whose_last_came_runs_on_being_told_with_the_memory_and_state_
     let ran = coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()
@@ -535,7 +532,6 @@ async fn a_paused_machine_whose_last_came_stays_paused_when_it_is_told_to_run() 
     coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()
@@ -781,7 +777,6 @@ async fn a_worker_that_started_again_after_a_machines_last_came_never_says_it_ru
     let told = tokio::time::timeout(
         Duration::from_secs(10),
         client.run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: coming.local.position(),
             ..Default::default()
@@ -935,7 +930,6 @@ async fn a_worker_that_lost_a_machines_last_runs_it_once_it_is_sent_again() {
         crate::proto::workers_client::WorkersClient::new(virtax_program::unix_channel(at));
     let refused = client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: coming.local.position(),
             sends_again: false,
@@ -950,7 +944,6 @@ async fn a_worker_that_lost_a_machines_last_runs_it_once_it_is_sent_again() {
     );
     let lost = client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: coming.local.position(),
             sends_again: true,
@@ -986,7 +979,6 @@ async fn a_worker_that_lost_a_machines_last_runs_it_once_it_is_sent_again() {
         loop {
             let told = client
                 .run(crate::proto::RunRequest {
-                    moved_without_hypervisor: false,
                     machine: "m".into(),
                     at: coming.local.position(),
                     ..Default::default()
@@ -1247,7 +1239,6 @@ async fn a_machine_sent_again_after_its_switch_runs_from_what_was_sent() {
             let told = restarted
                 .client
                 .run(crate::proto::RunRequest {
-                    moved_without_hypervisor: false,
                     machine: "m".into(),
                     at: coming.local.position(),
                     ..Default::default()
@@ -1316,7 +1307,6 @@ async fn a_machine_whose_sending_again_cannot_be_held_is_never_started_from_its_
     let refused = restarted
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: coming.local.position(),
             sends_again: true,
@@ -1482,7 +1472,6 @@ async fn a_start_that_fails_after_the_last_was_taken_ends_its_window() {
     let ran = coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()
@@ -1522,7 +1511,6 @@ async fn a_machine_moved_here_runs_on_the_device_made_for_it_as_it_was_expected(
     coming
         .client
         .run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: 1,
             ..Default::default()

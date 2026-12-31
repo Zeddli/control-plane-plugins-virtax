@@ -139,10 +139,6 @@ async fn a_machine_held_in_smm_with_a_hypervisor_is_moved_without_it_once_the_pa
     }
     let machine = &handed.state.machines[&MachineId::from(name)];
     assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
-    assert!(
-        !super::marked(name).is_empty(),
-        "the worker it moved to is told it was moved without its hypervisor"
-    );
 }
 
 /// A machine that restarts itself between the asks of a move (VMXON, an SMI
@@ -886,37 +882,49 @@ async fn a_move_after_a_switch_whose_disks_could_not_be_opened_is_tried_again() 
     );
 }
 
-/// A machine held in system management mode that moves through a point,
-/// once the patience is past, tells the worker it moves to that it was
-/// moved without its hypervisor, with its first run.
+/// The saves asked of `name`'s vmm while it was held in system management
+/// mode: each without its hypervisor or not.
+fn saved_in_smm(name: &str) -> Vec<bool> {
+    super::SAVED_IN_SMM
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(machine, _)| machine == name)
+        .map(|(_, without)| *without)
+        .collect()
+}
+
+/// A machine held in system management mode that moves through a point is
+/// saved without its hypervisor, once the patience is past, as one that
+/// switches with no point is: the state it moves in says so itself.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_machine_held_in_smm_moved_through_a_point_tells_the_worker_it_moves_to() {
+async fn a_machine_held_in_smm_moved_through_a_point_is_saved_without_its_hypervisor() {
     let name = "point-in-smm";
     let handed = hand_over_ending(name, None, "worker-1").await;
     let machine = &handed.state.machines[&MachineId::from(name)];
     assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
-    assert!(
-        super::marked(name).contains(&(false, false)),
-        "its first run tells it: {:?}",
-        super::marked(name)
-    );
+    assert_eq!(saved_in_smm(name), vec![false, true]);
 }
 
-/// A machine held in system management mode, moved without its hypervisor
-/// to a worker that does not run it within the move's end, is told so by the
-/// runs its still copy here asks at every pass after, until the other runs
-/// it.
+/// A machine held in system management mode whose save without its
+/// hypervisor then fails otherwise (its memory not read) runs on here
+/// whole: what is said on it is the refusal's, never that it was moved
+/// without that hypervisor.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_still_copy_moved_without_its_hypervisor_tells_so_with_the_runs_it_asks_past_the_move_s_end()
- {
-    let name = "prepared-in-smm-never-runs-said-not-but-runs";
-    let handed = hand_over_ending(name, Some(built()), "worker-1").await;
-    let machine = &handed.state.machines[&MachineId::from(name)];
-    assert_eq!(machine.on, Some("worker-1".into()), "the move went through");
-    let marked = super::marked(name);
+async fn a_machine_whose_save_without_its_hypervisor_fails_says_the_refusal_not_the_move() {
+    let name = "prepared-in-smm-save-fails";
+    let _ = hand_over_ending(name, Some(built()), "worker-0").await;
+    assert_eq!(
+        saved_in_smm(name),
+        vec![false, true],
+        "asked without it, and failed"
+    );
+    let said = crate::waiting::reason(&MachineId::from(name), crate::waiting::Source::InSmm);
     assert!(
-        marked.contains(&(true, true)),
-        "a run its still copy asks past the move's end tells it: {marked:?}"
+        said.as_deref().is_some_and(
+            |said| said.contains("cannot be saved") && !said.contains("it was moved without")
+        ),
+        "{said:?}"
     );
 }
 
@@ -929,8 +937,8 @@ async fn a_machine_saved_without_its_hypervisor_and_brought_back_says_its_move_w
     let name = "prepared-in-smm-never-runs-back";
     let handed = hand_over_ending(name, Some(built()), "worker-0").await;
     assert!(
-        !super::marked(name).is_empty(),
-        "it was moved without its hypervisor"
+        saved_in_smm(name).contains(&true),
+        "it was saved without its hypervisor"
     );
     assert_eq!(
         handed.phases.last(),

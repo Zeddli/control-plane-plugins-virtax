@@ -58,8 +58,6 @@ pub enum Asked {
         /// The worker it moved from sends it again when told it was lost
         /// here: only then is it told so.
         sends_again: bool,
-        /// It was saved without the hypervisor it runs itself.
-        moved_without_hypervisor: bool,
         ran: oneshot::Sender<Result<Ran, NotRun>>,
     },
     /// How far a disk of a machine moving here is in the pool: answered once
@@ -633,14 +631,12 @@ impl Workers for Peers {
         let wire::RunRequest {
             machine,
             sends_again,
-            moved_without_hypervisor,
             ..
         } = request.into_inner();
         let (ran, done) = oneshot::channel();
         self.ask(Asked::Run {
             machine: machine.as_str().into(),
             sends_again,
-            moved_without_hypervisor,
             ran,
         })
         .await?;

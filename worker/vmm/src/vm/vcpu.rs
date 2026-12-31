@@ -291,6 +291,9 @@ pub const SAMPLED_EVERY: Duration = Duration::from_secs(1);
 pub struct Hypervisor {
     seen: std::sync::atomic::AtomicBool,
     watched: bool,
+    /// The machine was restored from a state taken without the hypervisor
+    /// it runs itself, and saved whole by no save since.
+    without: std::sync::atomic::AtomicBool,
 }
 
 impl Hypervisor {
@@ -300,11 +303,26 @@ impl Hypervisor {
         Self {
             seen: std::sync::atomic::AtomicBool::new(seen),
             watched,
+            without: std::sync::atomic::AtomicBool::default(),
         }
     }
 
     pub fn seen(&self) -> bool {
         self.seen.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the machine runs on from a state taken without the hypervisor
+    /// it runs itself, with no whole save of it since.
+    pub fn without(&self) -> bool {
+        self.without.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Keeps whether the machine's last state was taken without that
+    /// hypervisor: set by a restore of such a state, and cleared by a whole
+    /// save.
+    pub fn taken_without(&self, without: bool) {
+        self.without
+            .store(without, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Keeps that a hypervisor was seen, where `seen`.

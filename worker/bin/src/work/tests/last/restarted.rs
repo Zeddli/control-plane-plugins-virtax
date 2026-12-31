@@ -207,7 +207,6 @@ async fn the_gates_restart(found: Found) {
             let told = restarted
                 .client
                 .run(crate::proto::RunRequest {
-                    moved_without_hypervisor: false,
                     machine: "m".into(),
                     at: coming.local.position(),
                     ..Default::default()
@@ -310,7 +309,6 @@ async fn the_gates_restart(found: Found) {
     let ran = tokio::time::timeout(
         Duration::from_secs(20),
         restarted.client.run(crate::proto::RunRequest {
-            moved_without_hypervisor: false,
             machine: "m".into(),
             at: coming.local.position(),
             ..Default::default()

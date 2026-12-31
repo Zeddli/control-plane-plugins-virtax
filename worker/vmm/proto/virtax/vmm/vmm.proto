@@ -79,6 +79,11 @@ message Busy {
   // Whether that end was a fault, which why_ended says; false for a machine
   // that switched itself off, and from a vmm of an older build.
   bool faulted = 9;
+  // The machine was restored from a state taken without the hypervisor it
+  // runs itself (saved.State.taken_without_hypervisor), and no whole save of
+  // it was made since: its worker says so on it. False from a vmm of an
+  // older build.
+  bool restored_without_hypervisor = 10;
 }
 
 // What a vmm builds a machine as; a saved state only fits a machine built

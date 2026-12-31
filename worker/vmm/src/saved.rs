@@ -250,6 +250,42 @@ mod tests {
         assert!(!hypervisor_seen(&State::default()), "one never seen");
     }
 
+    /// The state of a vmm of 0.1.29, which knows a machine seen with a
+    /// hypervisor of its own but not one taken without it.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct Of0129 {
+        #[prost(uint32, tag = "2")]
+        cpus: u32,
+        #[prost(bool, tag = "14")]
+        hypervisor_seen: bool,
+    }
+
+    /// A state taken without the hypervisor the machine runs itself keeps
+    /// none of its nested state: it is of version 1, and a vmm of 0.1.29
+    /// reads it, skipping the field it does not know, as a state with none;
+    /// this build reads it with the field.
+    #[test]
+    fn a_state_taken_without_its_hypervisor_is_of_version_1_and_read_by_0_1_29() {
+        let state = State {
+            cpus: 2,
+            processors: vec![crate::proto::saved::Processor::default(); 2],
+            hypervisor_seen: true,
+            taken_without_hypervisor: true,
+            ..State::default()
+        };
+        let bytes = encode(&state);
+        assert_eq!(bytes[MAGIC.len()..MAGIC.len() + 4], 1u32.to_le_bytes());
+        let read = Of0129::decode(&bytes[MAGIC.len() + 4..]).expect("read by 0.1.29");
+        assert_eq!(
+            read,
+            Of0129 {
+                cpus: 2,
+                hypervisor_seen: true
+            }
+        );
+        assert!(decode(&bytes).expect("read").taken_without_hypervisor);
+    }
+
     /// A state one of whose processors holds a hypervisor's state of its
     /// own is written in version 2: a vmm of the build before refuses it in
     /// words, and never restores the machine without it; this build reads it.

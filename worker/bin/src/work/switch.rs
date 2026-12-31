@@ -499,7 +499,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
-        let asked = running.save_asked(id, true);
+        let asked = running.save_asked(true);
         let without = asked.without_hypervisor;
         let state = match running.orders.save(asked).await {
             Ok(state) => {
@@ -960,7 +960,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
-        let asked = running.save_asked(id, true);
+        let asked = running.save_asked(true);
         let without = asked.without_hypervisor;
         let saved = match tokio::time::timeout(left(), running.orders.save(asked)).await {
             Ok(Ok(saved)) => {
@@ -1071,14 +1071,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 tracing::warn!(%id, %to, "the worker the machine moved to cannot be told to run it");
                 return None;
             };
-            let moved_without_hypervisor = lock(&self.shared.left_without).contains(id);
             let told = tokio::time::timeout(
                 TELLING_RUN,
                 peer.run(crate::proto::RunRequest {
                     machine: id.0.clone(),
                     at,
                     sends_again: true,
-                    moved_without_hypervisor,
                 }),
             )
             .await;
