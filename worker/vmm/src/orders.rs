@@ -1808,7 +1808,7 @@ impl vmm_server::Vmm for Orders {
         let first = said.message().await?.ok_or_else(|| {
             Status::invalid_argument("a call names its method in its first message")
         })?;
-        let own = crate::call::on_its_own(&first.method);
+        let own = crate::call::kind(&first.method);
         let (run, channel) = self
             .blocking(move |shared| {
                 let mut holding = lock(&shared.holding);
@@ -1841,7 +1841,7 @@ impl vmm_server::Vmm for Orders {
                     if let Holding::Busy(held) = &mut *holding
                         && held.connections.broke(own, run)
                     {
-                        tracing::info!(%status, ended = own, "the connection to init failed; the next call opens a new one");
+                        tracing::info!(%status, connection = ?own, "the connection to init failed; the next call opens a new one");
                     }
                     Ok(())
                 })

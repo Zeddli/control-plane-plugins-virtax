@@ -18,6 +18,13 @@ const MOST_MESSAGE: usize = virtax_program::LARGEST_CALL_MESSAGE;
 
 pub const PORT: u32 = 7410;
 const FRAME: u32 = 256 * 1024;
+/// The windows of a connection to init, as init's own
+/// (virtax_init_proto::windows, held equal by a test): what one stream may
+/// leave unread, and the whole connection as every stream's share at once, so
+/// that what a caller leaves unread of one call's answers never holds another
+/// call's (public 3186).
+const STREAM_WINDOW: u32 = 1 << 20;
+const CONNECTION_WINDOW: u32 = STREAM_WINDOW * 1024;
 
 pub type Answers = Pin<Box<dyn Stream<Item = Result<Characters, Status>> + Send>>;
 
@@ -73,38 +80,65 @@ const ALIVE: &str = "/virtax.init.Init/Alive";
 /// The ask of how the machine's command ends ([`ENDED`]).
 pub const ENDED: &str = "/virtax.init.Init/Ended";
 
-/// Whether a call is made on a connection of its own: the ask of how the
-/// machine's command ends waits up to half a minute and is answered then,
-/// whatever became of the machine meanwhile. After a carry-on (a point's
-/// copy, a wake, a move) the connection a call had is reset at init's first
-/// byte on it, and every call on it with it; so that ask's answer is
-/// written on no connection another call holds, and the calls on the other
-/// see only what they themselves write.
-pub fn on_its_own(method: &str) -> bool {
-    method == ENDED
+/// The machine's own beginning, stop and hooks: short calls with no input,
+/// on which the machine's start and its clean end hang.
+const OWN: [&str; 3] = [
+    "/virtax.init.Init/Begin",
+    "/virtax.init.Init/Stop",
+    "/virtax.init.Init/Told",
+];
+
+/// Which connection to init a call is made on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The ask of how the machine's command ends, on a connection of its
+    /// own: it waits up to half a minute and is answered then, whatever
+    /// became of the machine meanwhile. After a carry-on (a point's copy, a
+    /// wake, a move) the connection a call had is reset at init's first
+    /// byte on it, and every call on it with it; so that ask's answer is
+    /// written on no connection another call holds, and the calls on the
+    /// other see only what they themselves write.
+    Ended,
+    /// The machine's beginning, stop and hooks ([`OWN`]), on a connection
+    /// no other call shares, so that what another call leaves on its
+    /// connection never keeps them from init: a stop always reaches it
+    /// (public 3186).
+    Own,
+    /// Every other call, on one connection they share.
+    Calls,
 }
 
-/// The connections to init a run's calls are made on: one for the ask of
-/// how the machine's command ends ([`on_its_own`]), one every other call
-/// shares; each opened when first needed, and again after it broke.
+/// The connection `method` is called on.
+pub fn kind(method: &str) -> Kind {
+    match method {
+        ENDED => Kind::Ended,
+        method if OWN.contains(&method) => Kind::Own,
+        _ => Kind::Calls,
+    }
+}
+
+/// The connections to init a run's calls are made on, one of each [`Kind`];
+/// each opened when first needed, and again after it broke.
 #[derive(Default)]
 pub struct Connections {
     calls: Option<(u64, Watched)>,
+    own: Option<(u64, Watched)>,
     ended: Option<(u64, Watched)>,
 }
 
 impl Connections {
-    fn kept(&mut self, own: bool) -> &mut Option<(u64, Watched)> {
-        match own {
-            true => &mut self.ended,
-            false => &mut self.calls,
+    fn kept(&mut self, kind: Kind) -> &mut Option<(u64, Watched)> {
+        match kind {
+            Kind::Ended => &mut self.ended,
+            Kind::Own => &mut self.own,
+            Kind::Calls => &mut self.calls,
         }
     }
 
     /// The connection a call of run `run` is made on, opened by `open` when
     /// there is none for this run.
-    pub fn of(&mut self, own: bool, run: u64, open: impl FnOnce() -> Watched) -> Channel {
-        let kept = self.kept(own);
+    pub fn of(&mut self, kind: Kind, run: u64, open: impl FnOnce() -> Watched) -> Channel {
+        let kept = self.kept(kind);
         match kept {
             Some((of, watched)) if *of == run => watched.channel.clone(),
             _ => {
@@ -118,8 +152,8 @@ impl Connections {
 
     /// A call of run `run` found its connection broken: the next is made on
     /// a new one. Whether it was this run's to let go.
-    pub fn broke(&mut self, own: bool, run: u64) -> bool {
-        let kept = self.kept(own);
+    pub fn broke(&mut self, kind: Kind, run: u64) -> bool {
+        let kept = self.kept(kind);
         let ours = kept.as_ref().is_some_and(|(of, _)| *of == run);
         if ours {
             *kept = None;
@@ -187,6 +221,10 @@ where
     let opening = std::sync::Arc::clone(&current);
     let channel = Endpoint::from_static("http://machine")
         .max_frame_size(FRAME)
+        // What a caller leaves unread of a call's answers holds only that
+        // call's share of the connection, never another call's.
+        .initial_stream_window_size(STREAM_WINDOW)
+        .initial_connection_window_size(CONNECTION_WINDOW)
         .connect_with_connector_lazy(tower::service_fn(move |_: Uri| {
             let connect = connect.clone();
             let opening = std::sync::Arc::clone(&opening);
@@ -485,20 +523,27 @@ pub async fn call_with_parent(
 mod tests {
     use super::*;
 
-    /// The ask of how the machine's command ends is made on a connection of
-    /// its own, every other call on one they share; each is kept for its
-    /// run, and the ended ask's, once it broke, is opened again for the next
-    /// ask while the other calls keep theirs.
+    /// The ask of how the machine's command ends, and the machine's own
+    /// beginning, stop and hooks, are each made on a connection of their
+    /// own, every other call on one they share; each is kept for its run,
+    /// and one that broke is opened again for its next call while the
+    /// others keep theirs (public 3186: a stop never waits behind an exec).
     #[tokio::test]
-    async fn the_ended_ask_has_a_connection_of_its_own_opened_again_once_it_broke() {
-        assert!(on_its_own(ENDED));
+    async fn the_ended_ask_and_the_machine_s_own_calls_have_connections_of_their_own() {
+        assert_eq!(kind(ENDED), Kind::Ended);
+        for own in [
+            "/virtax.init.Init/Begin",
+            "/virtax.init.Init/Stop",
+            "/virtax.init.Init/Told",
+        ] {
+            assert_eq!(kind(own), Kind::Own, "{own}");
+        }
         for other in [
             "/virtax.init.Init/Exec",
-            "/virtax.init.Init/Begin",
             "/virtax.init.Init/Tunnel",
             "/virtax.files.Files/Write",
         ] {
-            assert!(!on_its_own(other), "{other}");
+            assert_eq!(kind(other), Kind::Calls, "{other}");
         }
         let opened = std::cell::Cell::new(0);
         let open = || {
@@ -506,31 +551,42 @@ mod tests {
             Watched::unwatched(Endpoint::from_static("http://machine").connect_lazy())
         };
         let mut connections = Connections::default();
-        connections.of(on_its_own("/virtax.init.Init/Exec"), 1, open);
-        connections.of(on_its_own(ENDED), 1, open);
+        connections.of(kind("/virtax.init.Init/Exec"), 1, open);
+        connections.of(kind(ENDED), 1, open);
+        connections.of(kind("/virtax.init.Init/Stop"), 1, open);
         assert_eq!(
             opened.get(),
-            2,
-            "two connections: the ended ask's and the others'"
+            3,
+            "three connections: the ended ask's, the machine's own, the others'"
         );
-        connections.of(on_its_own("/virtax.files.Files/Write"), 1, open);
-        connections.of(on_its_own(ENDED), 1, open);
-        assert_eq!(opened.get(), 2, "each kept for its run");
+        connections.of(kind("/virtax.files.Files/Write"), 1, open);
+        connections.of(kind(ENDED), 1, open);
+        connections.of(kind("/virtax.init.Init/Begin"), 1, open);
+        assert_eq!(opened.get(), 3, "each kept for its run");
         assert!(
-            !connections.broke(true, 0),
+            !connections.broke(Kind::Ended, 0),
             "another run's breaking lets nothing go"
         );
         assert!(
-            connections.broke(true, 1),
+            connections.broke(Kind::Ended, 1),
             "the ended ask's connection broke"
         );
-        connections.of(on_its_own(ENDED), 1, open);
-        assert_eq!(opened.get(), 3, "opened again for the next ask");
-        connections.of(on_its_own("/virtax.init.Init/Exec"), 1, open);
-        assert_eq!(opened.get(), 3, "the other calls keep theirs");
-        connections.of(false, 2, open);
-        connections.of(true, 2, open);
-        assert_eq!(opened.get(), 5, "a new run opens both again");
+        connections.of(kind(ENDED), 1, open);
+        assert_eq!(opened.get(), 4, "opened again for the next ask");
+        connections.of(kind("/virtax.init.Init/Exec"), 1, open);
+        connections.of(kind("/virtax.init.Init/Told"), 1, open);
+        assert_eq!(opened.get(), 4, "the other calls keep theirs");
+        connections.of(Kind::Calls, 2, open);
+        connections.of(Kind::Own, 2, open);
+        connections.of(Kind::Ended, 2, open);
+        assert_eq!(opened.get(), 7, "a new run opens each again");
+    }
+
+    /// The vmm's windows of a connection to init are init's own.
+    #[test]
+    fn the_windows_are_init_s() {
+        assert_eq!(STREAM_WINDOW, virtax_init_proto::windows::STREAM);
+        assert_eq!(CONNECTION_WINDOW, virtax_init_proto::windows::CONNECTION);
     }
 
     #[test]

@@ -538,3 +538,57 @@ async fn a_signal_reaches_a_command_that_leaves_its_input_unread() {
     drop(typing);
     assert!(running.stop().await.success());
 }
+
+/// Starts `sleep 600` on `channel` and sends it `bytes` of input it never
+/// reads: the call stays open, its input unread.
+async fn unread(
+    channel: Channel,
+    bytes: usize,
+) -> (mpsc::Sender<ExecRequest>, tonic::Streaming<Written>) {
+    let (send, receive) = mpsc::channel(1024);
+    send.send(exec(&["sleep", "600"]))
+        .await
+        .expect("the exec takes its request");
+    let answers = InitClient::new(channel)
+        .exec(ReceiverStream::new(receive))
+        .await
+        .expect("the exec opens")
+        .into_inner();
+    let chunk = vec![0u8; 64 * 1024];
+    let sending = send.clone();
+    tokio::spawn(async move {
+        for _ in 0..bytes / chunk.len() {
+            let piece = typed(typed::Typed::Chunk(Chunk {
+                bytes: chunk.clone(),
+                ..Chunk::default()
+            }));
+            if sending.send(piece).await.is_err() {
+                return;
+            }
+        }
+    });
+    (send, answers)
+}
+
+/// Two commands that do not read their input, each sent more of it than
+/// they take, leave every other call on the connection as it was: an exec
+/// begun after them is answered (public 3186).
+#[tokio::test]
+async fn commands_that_do_not_read_their_input_leave_the_other_calls_on_the_connection_as_they_were()
+ {
+    let assets = assets();
+    let (running, channel) = start(&assets).await;
+    let first = unread(channel.clone(), 16 << 20).await;
+    let second = unread(channel.clone(), 16 << 20).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run(channel.clone(), exec(&["echo", "hi"]), vec![]),
+    )
+    .await
+    .expect("an exec begun after two commands that do not read their input is answered within 10 s")
+    .expect("the exec runs");
+    assert_eq!(answered.output, "hi\n");
+    drop((first, second));
+    assert!(running.stop().await.success());
+}

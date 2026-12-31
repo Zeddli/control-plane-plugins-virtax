@@ -6,6 +6,26 @@ pub mod files {
     tonic::include_proto!("virtax.files");
 }
 
+/// The windows of the connections between the vmm and init, the same at both
+/// ends: what one stream may hold unread, and how many streams there are at
+/// once, bound what the connection holds, so that the connection's own window
+/// is never smaller than all its streams' together. One stream whose input or
+/// whose answers nobody reads then holds only its own share, never another
+/// call's (public 3186).
+pub mod windows {
+    /// What one stream may send before what it sent is read: as hyper gives
+    /// a stream by itself, so that no call moves slower for it.
+    pub const STREAM: u32 = 1 << 20;
+    /// How many streams a connection carries at once: one more waits until
+    /// one of them ends.
+    pub const STREAMS: u32 = 1024;
+    /// What a whole connection may send before what it sent is read: every
+    /// stream's share at once, under HTTP/2's most of 2 GiB. A promise, not
+    /// memory taken: only what a stream leaves unread is held, its share at
+    /// most.
+    pub const CONNECTION: u32 = STREAM * STREAMS;
+}
+
 /// What the files API's remove answers, case by case: init answers so, and
 /// so does whatever stands in for init where its callers are tried, each
 /// held to these same cases by a test of its own.
