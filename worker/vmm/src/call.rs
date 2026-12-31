@@ -203,6 +203,14 @@ pub struct Watched {
     _watch: tokio_util::sync::DropGuard,
 }
 
+/// A connection let go closes its permits: a call waiting for one fails at
+/// once, never left to go on over a connection with no watch.
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.permits.close();
+    }
+}
+
 impl Watched {
     pub fn channel(&self) -> Channel {
         self.channel.clone()
@@ -522,10 +530,15 @@ pub async fn call_held(
     said: impl Stream<Item = Result<CallRequest, Status>> + Send + 'static,
     parent: Option<opentelemetry::Context>,
 ) -> Result<Response<Answers>, Status> {
-    let permit = permits
-        .acquire_owned()
-        .await
-        .map_err(|_| Status::unavailable("the connection to init is let go"))?;
+    // The permits are closed once the connection is let go (a break, a new
+    // run): a call that waited for one fails then, in words, rather than
+    // going on over a connection nothing watches. It was never made, so it
+    // is no break of the connection the next call opens (orders.rs).
+    let permit = permits.acquire_owned().await.map_err(|_| {
+        Status::aborted(
+            "the connection to init this call waited for was let go before it was made; call again",
+        )
+    })?;
     let (metadata, answers, extensions) =
         call_with_parent(channel, said, parent).await?.into_parts();
     let answers: Answers = Box::pin(answers.map(move |answer| {
@@ -1399,8 +1412,8 @@ mod held_tests {
         }))
     }
 
-    /// 1,024 calls open across three of the watch's asks are all kept, and a
-    /// 1,025th waits, and is answered once one of them ends.
+    /// 1,024 calls open for 90 s, longer than a silent init is given, are all
+    /// kept, and a 1,025th waits, and is answered once one of them ends.
     #[tokio::test(start_paused = true)]
     async fn a_connection_s_most_calls_are_kept_and_one_more_waits_for_one_to_end() {
         let watched = machine(true);
@@ -1412,7 +1425,9 @@ mod held_tests {
                 .into_inner();
             open.push(answers);
         }
-        tokio::time::sleep(PING * 3 + PING).await;
+        // Longer than the minute after which a silent init's connection is
+        // cut: the watch's ask is answered all along, beside the calls.
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
         let next = tokio::spawn(call_held(
             watched.channel(),
             watched.permits(),
@@ -1481,6 +1496,69 @@ mod held_tests {
             virtax_init_proto::init::WhichAnswer::decode(bytes.as_slice()).expect("an answer");
         assert_eq!(answered.library, "lll");
         drop((taken, calls));
+    }
+
+    /// A call waiting for a permit of a connection that is let go fails at
+    /// once, in words that are no break, and the next connection is new and
+    /// whole: nothing goes on over the old one outside its watch.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_waiting_on_a_connection_let_go_fails_and_the_next_is_whole() {
+        let mut connections = Connections::default();
+        let (channel, permits) = connections.held(Kind::Calls, 1, || machine(true));
+        let mut open = Vec::new();
+        for _ in 0..CALLS {
+            open.push(
+                call_held(
+                    channel.clone(),
+                    std::sync::Arc::clone(&permits),
+                    asked(HOLD),
+                    None,
+                )
+                .await
+                .expect("the call opens")
+                .into_inner(),
+            );
+        }
+        let waiting = tokio::spawn(call_held(
+            channel.clone(),
+            std::sync::Arc::clone(&permits),
+            asked(MUCH),
+            None,
+        ));
+        tokio::time::sleep(PING).await;
+        assert!(!waiting.is_finished(), "it waits for a permit");
+        assert!(
+            connections.broke(Kind::Calls, 1),
+            "the connection is let go"
+        );
+        let Err(failed) = tokio::time::timeout(PING, waiting)
+            .await
+            .expect("the waiter ends at once")
+            .expect("its task")
+        else {
+            panic!("the waiter's call is made on a connection let go");
+        };
+        assert_eq!(failed.code(), tonic::Code::Aborted, "{failed}");
+        assert!(
+            failed.message().contains("let go before it was made"),
+            "{failed}"
+        );
+        let (next, next_permits) = connections.held(Kind::Calls, 1, || machine(true));
+        assert_eq!(
+            next_permits.available_permits(),
+            CALLS,
+            "the next connection is whole"
+        );
+        let mut answers = call_held(next, next_permits, asked(MUCH), None)
+            .await
+            .expect("a call on the next connection")
+            .into_inner();
+        let mut came = 0;
+        while let Some(answer) = answers.next().await {
+            came += answer.expect("an answer").bytes.len();
+        }
+        assert_eq!(came, 8 * 256 * 1024);
+        drop(open);
     }
 
     /// Calls whose answers nobody reads, more of them than a stream's window
