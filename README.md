@@ -31,6 +31,8 @@ Five come with it. This is what they did on 18 real clusters, each started anew,
 
 [The release](https://github.com/Zeddli/control-plane-plugins-virtax/releases) goes on servers of your own, as virtax's own releases do: over SSH, from one file that describes the cluster. Before one is published, the same files are installed on new clusters, and on running ones of virtax's own release, [in the open](https://github.com/Zeddli/control-plane-plugins-virtax/actions/workflows/release-with-plugins.yml).
 
+**No release is published yet.** This one is being tried on GitHub first, and until it is [on that page](https://github.com/Zeddli/control-plane-plugins-virtax/releases) the commands for servers find nothing to install. A cluster [on your own computer](#on-your-own-computer-without-kvm-or-root) works today.
+
 In all of this `blue` stands for any team of yours. The plugins know no names: a machine belongs to whatever its label `team=` says.
 
 ### On one server
