@@ -53,6 +53,16 @@ error: the plugin quota refused it: team blue would have 3 machines, and may hav
 
 It refuses a machine without the label, too: that would be nobody's.
 
+A team that has no limit may have as much as it likes, and so may one whose name somebody made up. Give all of them one:
+
+```bash
+vx plugin set quota default.machines=5 default.memory=32GiB
+```
+
+- A default holds for each team that has no such limit of its own. With `default.machines=0` only teams that were given a number of machines have any.
+- `team.blue.machines=unlimited` takes the default off a team.
+- `label=owner` has another label say whose a machine is, with `quota` and `meter` alike.
+
 A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off.
 
 ### Asking a plugin

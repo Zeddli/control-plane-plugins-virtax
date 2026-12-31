@@ -88,14 +88,23 @@ async fn a_node_that_knows_nothing_of_plugins_is_refused_and_told_why() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hundred_creates_at_once_leave_a_team_the_ten_machines_it_may_have() {
     let cluster = Cluster::started().await;
-    // Every second team is held to its memory, of which each machine has a
-    // GiB, and the others to the number of their machines.
+    // By turns a team is held to the number of its machines, to its memory, of
+    // which each machine has a GiB, and to the default, since nobody gave it a
+    // limit. One is let off.
     let team = |run: usize| format!("team-{run}");
     let limits = (0..RUNS)
-        .map(|run| match run % 2 {
-            0 => (format!("team.{}.machines", team(run)), LIMIT.to_string()),
-            _ => (format!("team.{}.memory", team(run)), format!("{LIMIT}GiB")),
+        .filter_map(|run| match run % 3 {
+            0 => Some((format!("team.{}.machines", team(run)), LIMIT.to_string())),
+            1 => Some((format!("team.{}.memory", team(run)), format!("{LIMIT}GiB"))),
+            _ => None,
         })
+        .chain([
+            (String::from("default.machines"), LIMIT.to_string()),
+            (
+                String::from("team.free.machines"),
+                String::from("unlimited"),
+            ),
+        ])
         .collect();
     cluster.has_quota(0, limits).await;
 
@@ -119,9 +128,10 @@ async fn a_hundred_creates_at_once_leave_a_team_the_ten_machines_it_may_have() {
             asked.elapsed(),
             asked - started,
         );
-        let why = match run % 2 {
+        let why = match run % 3 {
             0 => format!("team {team} would have 11 machines, and may have 10"),
-            _ => format!("team {team} would have 11 GiB of memory, and may have 10 GiB"),
+            1 => format!("team {team} would have 11 GiB of memory, and may have 10 GiB"),
+            _ => format!("team {team} would have 11 machines, and may have 10 by default"),
         };
         for (_, status) in &refused {
             assert_eq!(refused_by_quota(status).why, why);

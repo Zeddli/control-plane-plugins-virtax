@@ -666,7 +666,7 @@ async fn a_file_is_checked_before_a_cluster_is_asked() {
         "    Name: quota\n",
         "Asked at: init, admit\n",
         "   Calls: usage: What each team has and what it may have",
-        "team.<team>.cpus: The most processors they may have together\n",
+        "team.<team>.cpus: The most processors they may have together, or unlimited\n",
     ] {
         assert!(checked.contains(line), "{checked}");
     }

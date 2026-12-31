@@ -422,6 +422,16 @@ fn quota_holds_a_team_to_its_limits() {
     );
     println!("one machine: {fuel} fuel");
     assert!(fuel < 50_000, "{fuel} fuel");
+    // Another team has none of these limits, and goes by the default.
+    let made_up = creates(&["made-up"]);
+    let mut of = limited(3);
+    assert_eq!(admitted(&quota, &made_up, &of).0, None);
+    of.of.insert("default.machines", String::from("2"));
+    assert_eq!(
+        admitted(&quota, &made_up, &of).0.as_deref(),
+        Some("team made-up would have 3 machines, and may have 2 by default")
+    );
+    assert_eq!(admitted(&quota, &one, &of).0, None, "blue has its own");
 }
 
 /// Whatever a change alters, a plugin has the fuel to read what it is told

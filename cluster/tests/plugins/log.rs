@@ -723,19 +723,21 @@ impl Log {
         self.call(plugin, call, &args);
     }
 
-    /// Teams reach their limits, which are then changed; what is not of a
-    /// team is refused all that time.
+    /// Teams reach their limits, their own or the one for all others, which
+    /// are then changed; what is not of a team is refused all that time.
     fn a_quota_comes_and_goes(&mut self) {
         let limit = |most: u64| ("team.team-1.machines", most.to_string());
         let few = limit(self.dice.roll(4));
         let memory = ("team.team-0.memory", String::from("768MiB"));
-        let plugin = self.install(Module::Quota, &[few, memory]);
+        let default = ("default.machines", self.dice.roll(6).to_string());
+        let plugin = self.install(Module::Quota, &[few, memory, default]);
         for _ in 0..4 {
             self.machine();
         }
         let more = limit(4 + self.dice.roll(8));
         let set = match self.dice.roll(3) {
             0 => set(&[("team.team-1.machines", String::from("lots"))]),
+            1 => set(&[("team.team-1.machines", String::from("unlimited"))]),
             _ => set(&[more]),
         };
         self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
