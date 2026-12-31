@@ -3,7 +3,9 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::one_host::{ingress_own_ports, listening, single_node_own_ports, taken_own_ports};
+use crate::one_host::{
+    Protocol, Takes, ingress_own_ports, listening, single_node_own_ports, taken_own_ports,
+};
 use crate::spec::{ClusterSpec, kept_for_examples};
 use crate::stubs::executable;
 use crate::up::{outside_check, put_away_check};
@@ -183,7 +185,10 @@ fn a_port_the_ingress_node_takes_for_itself_where_the_host_listens_already_is_na
     let own = ingress_own_ports(&spec, host);
     assert_eq!(
         own,
-        [(80, "tcp", "hosts"), (443, "tcp", "hosts")],
+        [
+            (80, Protocol::Tcp, Takes::Hosts),
+            (443, Protocol::Tcp, Takes::Hosts)
+        ],
         "no DNS asked"
     );
     assert_eq!(
@@ -766,7 +771,10 @@ addresses = ["172.31.7.230"]
     let own = single_node_own_ports(&spec, host);
     assert_eq!(
         own,
-        [(80, "tcp", "always"), (443, "tcp", "always")],
+        [
+            (80, Protocol::Tcp, Takes::Always),
+            (443, Protocol::Tcp, Takes::Always)
+        ],
         "the single node's ingress takes 80 and 443 of the address whatever the ranges; 53 only with DNS there"
     );
     let sockets = "LISTEN 0      511          0.0.0.0:443        0.0.0.0:* users:((\"caddy\",pid=812,fd=6))\n---\n";
