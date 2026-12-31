@@ -962,8 +962,9 @@ mod paused_tests {
         .await
     }
 
-    /// The bound was a ping every 5 s answered within 5 s: a call open across
-    /// a pause six times as long waits, and is answered after the resume.
+    /// A call open across a pause of two minutes, longer than the silence
+    /// that cuts a running machine's connection, waits, and is answered after
+    /// the resume: a pause counts nothing.
     #[tokio::test(start_paused = true)]
     async fn a_call_open_across_a_pause_longer_than_the_bound_is_answered_after_the_resume() {
         let machine = machine();
@@ -973,7 +974,7 @@ mod paused_tests {
         machine.pause.send_replace(true);
         machine.freeze.send_replace(true);
         let open = tokio::spawn(which(machine.watched.channel()));
-        tokio::time::sleep(PING * 6).await;
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
         assert!(
             !open.is_finished(),
             "the call waits while the machine is paused"
@@ -1017,6 +1018,83 @@ mod paused_tests {
         assert_eq!(answered, first);
     }
 
+    /// A machine whose init answers everything `late`: what init writes
+    /// reaches the vmm that long after it was written, steadily, while what
+    /// the vmm writes reaches init at once.
+    fn late_machine(late: std::time::Duration) -> Watched {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (ours, near) = tokio::io::duplex(1 << 20);
+        let (far, theirs) = tokio::io::duplex(1 << 20);
+        let never = tokio::sync::watch::Sender::new(false);
+        let theirs = Frozen {
+            inner: theirs,
+            frozen: never.subscribe(),
+            thawed: None,
+        };
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(virtax_init_proto::init::root_server::RootServer::new(
+                    tests::Long(3),
+                ))
+                .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(theirs))),
+        );
+        let (mut from_init, mut to_init) = tokio::io::split(far);
+        let (mut from_vmm, mut to_vmm) = tokio::io::split(near);
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut from_vmm, &mut to_init).await;
+        });
+        let (timed, mut due) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                match from_init.read(&mut buffer).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => {
+                        let at = tokio::time::Instant::now() + late;
+                        if timed.send((at, buffer[..read].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let _keep = never;
+            while let Some((at, bytes)) = due.recv().await {
+                tokio::time::sleep_until(at).await;
+                if to_vmm.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let ours = std::sync::Arc::new(std::sync::Mutex::new(Some(ours)));
+        watched(
+            move || {
+                let taken = lock(&ours).take();
+                Box::pin(async move {
+                    taken.ok_or_else(|| std::io::Error::other("one connection only"))
+                })
+            },
+            running(),
+        )
+    }
+
+    /// An init that answers every ask late, 6 s after it was asked, past the
+    /// ask's own 5 s but well within the minute, keeps its connection past a
+    /// minute: what comes from it late is a sign that it is there.
+    #[tokio::test(start_paused = true)]
+    async fn an_init_that_answers_late_but_within_the_minute_keeps_its_connection() {
+        let watched = late_machine(std::time::Duration::from_secs(6));
+        let first = which(watched.channel()).await.expect("init answers");
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+        assert_eq!(
+            which(watched.channel())
+                .await
+                .expect("the connection is kept: the test's connector opens no second one"),
+            first
+        );
+    }
+
     /// An init from which nothing comes for a minute while its machine runs
     /// still has its connection cut, and the call on it ends: not before.
     #[tokio::test(start_paused = true)]
@@ -1027,9 +1105,9 @@ mod paused_tests {
             .expect("init answers");
         machine.freeze.send_replace(true);
         let open = tokio::spawn(which(machine.watched.channel()));
-        tokio::time::sleep(SILENT - PING).await;
-        assert!(!open.is_finished(), "cut before the silence's bound");
-        tokio::time::sleep(PING * 4).await;
+        tokio::time::sleep(std::time::Duration::from_secs(55)).await;
+        assert!(!open.is_finished(), "cut before a minute of silence");
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         assert!(
             open.is_finished(),
             "cut within the silence and two asks of running time"
