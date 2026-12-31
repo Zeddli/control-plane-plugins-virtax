@@ -3,8 +3,11 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"fmt"
 	"io"
+	"math/rand"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"testing"
@@ -396,5 +399,217 @@ func TestAWhiteoutAtTheRootIsTheSameWrittenAnyWay(t *testing.T) {
 		removed := layerOf(t, entry{name: way + ".wh.app"})
 		again := layerOf(t, entry{name: way + "app/"}, entry{name: way + "app/new.conf", text: "new"})
 		same(t, files(t, appWithOldFiles(t), removed, again), appMadeAgain)
+	}
+}
+
+// A whiteout that is itself a directory is no whiteout: it removes nothing
+// of the layers below and is not made.
+func TestAWhiteoutThatIsADirectoryRemovesNothing(t *testing.T) {
+	below := layerOf(t, entry{name: "app/"}, entry{name: "app/a", text: "a"})
+	above := layerOf(t, entry{name: "app/.wh.a/"}, entry{name: ".wh.app/"})
+	same(t, files(t, below, above), map[string]string{"app": "/", "app/a": "a"})
+}
+
+// A random image of `layers` layers over a few names, directories in
+// directories: each layer gives some of them, as files or directories, and
+// removes some, whole directories too, its entries in a random order. With
+// `asExtract`, only what mutate.Extract merges as the specification has it:
+// each name keeps one kind in every layer, and no name a layer removes, nor
+// any under it, is given by that layer or one above; no opaque directory.
+// Without it, opaque markers too, and names given again anywhere.
+func randomLayers(t *testing.T, at *rand.Rand, layers int, asExtract bool) [][]entry {
+	names := []string{"a", "b", "a/c", "a/d", "a/c/e", "a/c/f", "b/g", "h"}
+	isDir := map[string]bool{"a": true, "b": true, "a/c": true}
+	removedAt := map[string]int{}
+	var all [][]entry
+	for layer := 0; layer < layers; layer++ {
+		var here []entry
+		given := map[string]bool{}
+		for _, name := range names {
+			switch at.Intn(5) {
+			case 0, 1:
+				dir := isDir[name]
+				if !asExtract && at.Intn(4) == 0 {
+					dir = !dir
+				}
+				given[name] = true
+				if dir {
+					here = append(here, entry{name: name + "/"})
+				} else {
+					here = append(here, entry{name: name, text: fmt.Sprintf("%s in %d", name, layer)})
+				}
+			case 2:
+				here = append(here, entry{name: path.Join(path.Dir(name), ".wh."+path.Base(name))})
+				removedAt[name] = layer
+			case 3:
+				if !asExtract && isDir[name] {
+					here = append(here, entry{name: name + "/.wh..wh..opq"})
+				}
+			}
+		}
+		if !asExtract {
+			here = extractable(model(all), here)
+		}
+		all = append(all, here)
+	}
+	if asExtract {
+		// A removed name, and all under it, is given by no layer from its
+		// whiteout's up; a whiteout of a name given in its own layer goes.
+		for layer, here := range all {
+			kept := here[:0]
+			for _, e := range here {
+				name := strings.TrimSuffix(e.name, "/")
+				gone := false
+				for removed, from := range removedAt {
+					if layer >= from && (name == removed || strings.HasPrefix(name, removed+"/")) {
+						gone = true
+					}
+				}
+				if !gone || strings.Contains(path.Base(name), ".wh.") {
+					kept = append(kept, e)
+				}
+			}
+			all[layer] = kept
+		}
+		for removed, from := range removedAt {
+			for layer := 0; layer < len(all); layer++ {
+				if layer < from {
+					continue
+				}
+				kept := all[layer][:0]
+				for _, e := range all[layer] {
+					if layer > from && e.name == path.Join(path.Dir(removed), ".wh."+path.Base(removed)) {
+						continue
+					}
+					kept = append(kept, e)
+				}
+				all[layer] = kept
+			}
+		}
+	}
+	for _, here := range all {
+		at.Shuffle(len(here), func(i, j int) { here[i], here[j] = here[j], here[i] })
+	}
+	return all
+}
+
+// model is what the layer.md says the disk holds: the layers applied from
+// the lowest up, each first removing what its whiteouts and opaque markers
+// name from what the layers below left, then putting its own entries, a
+// file in a directory's place taking all under it with it.
+func model(layers [][]entry) map[string]string {
+	disk := map[string]string{}
+	drop := func(name string, itself bool) {
+		for have := range disk {
+			if (itself && have == name) || strings.HasPrefix(have, name+"/") {
+				delete(disk, have)
+			}
+		}
+	}
+	for _, layer := range layers {
+		for _, e := range layer {
+			base := path.Base(e.name)
+			switch {
+			case base == ".wh..wh..opq":
+				drop(path.Dir(e.name), false)
+			case strings.HasPrefix(base, ".wh."):
+				drop(path.Join(path.Dir(e.name), base[len(".wh."):]), true)
+			}
+		}
+		for _, e := range layer {
+			if strings.HasPrefix(path.Base(e.name), ".wh.") {
+				continue
+			}
+			if name, dir := strings.CutSuffix(e.name, "/"); dir {
+				if disk[name] != "/" {
+					delete(disk, name)
+				}
+				disk[name] = "/"
+			} else {
+				drop(name, true)
+				disk[name] = e.text
+			}
+		}
+	}
+	return disk
+}
+
+// extractable is `here` without the entries no tar could put on a disk
+// that `below` is: any under a name that is a file once `here` is put, by
+// `here` itself or from below with `here` not making it a directory.
+func extractable(below map[string]string, here []entry) []entry {
+	given := map[string]string{}
+	for _, e := range here {
+		if name, dir := strings.CutSuffix(e.name, "/"); dir {
+			given[name] = "/"
+		} else if !strings.HasPrefix(path.Base(name), ".wh.") {
+			given[name] = e.text
+		}
+	}
+	under := func(name string) bool {
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			kind, ok := given[dir]
+			if !ok {
+				kind, ok = below[dir]
+			}
+			if ok && kind != "/" {
+				return true
+			}
+		}
+		return false
+	}
+	var kept []entry
+	for _, e := range here {
+		if !under(strings.TrimSuffix(e.name, "/")) {
+			kept = append(kept, e)
+		}
+	}
+	return kept
+}
+
+func layersOf(t *testing.T, layers [][]entry) []v1.Layer {
+	var all []v1.Layer
+	for _, here := range layers {
+		all = append(all, layerOf(t, here...))
+	}
+	return all
+}
+
+// Over random images with directories in directories, whole directories
+// removed and entries in any order, the merge's tar is mutate.Extract's,
+// byte for byte, wherever that merges as the specification has it.
+func TestOverRandomImagesWithDirectoriesTheTarIsMutateExtracts(t *testing.T) {
+	at := rand.New(rand.NewSource(1))
+	for round := 0; round < 400; round++ {
+		layers := randomLayers(t, at, 1+at.Intn(5), true)
+		img, err := mutate.AppendLayers(empty.Image, layersOf(t, layers)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ours, err := io.ReadAll(merged(img, t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs, err := io.ReadAll(mutate.Extract(img))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(ours, theirs) {
+			t.Fatalf("round %d: the merge's tar is not mutate.Extract's for %v", round, layers)
+		}
+	}
+}
+
+// Over random images with every shape, opaque directories and names
+// removed and given again too, the disk holds what layer.md says.
+func TestOverRandomImagesTheDiskHoldsWhatTheLayersSay(t *testing.T) {
+	at := rand.New(rand.NewSource(2))
+	for round := 0; round < 400; round++ {
+		layers := randomLayers(t, at, 1+at.Intn(5), false)
+		got := files(t, layersOf(t, layers)...)
+		want := model(layers)
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("round %d: for %v\nthe disk holds %v\nnot %v", round, layers, got, want)
+		}
 	}
 }

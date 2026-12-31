@@ -102,8 +102,10 @@ func merge(img v1.Image, w io.Writer, scratch string) error {
 				// specification does not have: it is passed over, neither
 				// applied nor written to the disk. Not refused: the image
 				// stays usable, and nothing of it is lost but a name that
-				// could never be a file.
-				if base == "" || base == "." || base == ".." {
+				// could never be a file. So is one that is itself a directory:
+				// a whiteout is a file, and a directory of that name removes
+				// nothing and is not made.
+				if base == "" || base == "." || base == ".." || header.Typeflag == tar.TypeDir {
 					continue
 				}
 			}
