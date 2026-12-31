@@ -143,8 +143,9 @@ struct NodeFlags {
     /// Have every plugin off from this log position on. For when one change
     /// that asks a plugin stops every node, and each says so with this
     /// position: all nodes are then started with it, and go on without
-    /// plugins, which can be turned on again one by one.
-    #[arg(long, value_name = "POSITION")]
+    /// plugins, which can be turned on again one by one. `virtax-install
+    /// plugins-off` does that.
+    #[arg(long, value_name = "POSITION", env = "VIRTAX_PLUGINS_OFF_FROM")]
     plugins_off_from: Option<NonZeroU64>,
     #[arg(long, default_value = virtax_storage::LINK)]
     link: PathBuf,

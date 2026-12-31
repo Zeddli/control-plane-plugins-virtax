@@ -256,10 +256,14 @@ impl Kept {
 }
 
 /// Why a node does not go on that is to have every plugin off from entry
-/// `from` on, and holds a state that is past it and was not made so.
-fn past_with_plugins(from: u64) -> String {
+/// `from` on, and holds a state, in the store at `store_at`, that is past it
+/// and was not made so. What it names is all that has to go: a worker keeps
+/// other things beside these two, and maybe the disks of machines.
+fn past_with_plugins(from: u64, store_at: &Path) -> String {
     format!(
-        "this node was told to have every plugin off from log position {from} on, and its state is past that with the plugins on: it would differ from the nodes that have them off there. With its keep emptied it joins the cluster again; without --plugins-off-from it goes on as it was"
+        "this node was told to have every plugin off from log position {from} on, and its state is past that with the plugins on: it would differ from the nodes that have them off there. Once {} and {} are moved away, and nothing else, it takes the state from the other nodes; without --plugins-off-from it goes on as it was",
+        store_at.with_file_name("log").display(),
+        store_at.display()
     )
 }
 
@@ -518,7 +522,7 @@ fn cannot_run(broken: &apply::Broken, at: u64) -> String {
 /// # Errors
 ///
 /// When it is past that entry with its plugins on.
-async fn off_from(log: &mut Log, kept: &Kept) -> io::Result<Option<u64>> {
+async fn off_from(log: &mut Log, kept: &Kept, store_at: &Path) -> io::Result<Option<u64>> {
     let Some(from) = log
         .plugins_off_from()
         .filter(|from| kept.state.plugins_off_from() < *from)
@@ -535,7 +539,7 @@ async fn off_from(log: &mut Log, kept: &Kept) -> io::Result<Option<u64>> {
     let change = |entry: &EntryOf<Types>| matches!(entry.payload, EntryPayload::Normal(_));
     match whole && !past.iter().any(change) {
         true => Ok(Some(from)),
-        false => Err(io::Error::other(past_with_plugins(from))),
+        false => Err(io::Error::other(past_with_plugins(from, store_at))),
     }
 }
 
@@ -674,7 +678,7 @@ impl Machine {
             }
         }
         let on_disk = if installed_aside { None } else { kept.applied };
-        kept.plugins_off_from = off_from(log, &kept).await?;
+        kept.plugins_off_from = off_from(log, &kept, &store_at).await?;
         let committed = log.read_committed().await?;
         let told = crate::told::Told::default();
         let mut replayed = 0;
@@ -1383,7 +1387,7 @@ impl RaftStateMachine<Types> for Machine {
         self.publish();
         let last = meta.last_log_id.as_ref().map_or(0, |last| last.index);
         if let Some(from) = self.kept.plugins_off_from.filter(|from| last >= *from) {
-            self.hold_up(last, past_with_plugins(from));
+            self.hold_up(last, past_with_plugins(from, &self.store_at));
         }
         Ok(())
     }

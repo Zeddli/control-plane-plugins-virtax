@@ -64,6 +64,9 @@ mod one_host;
 mod one_host_tests;
 #[cfg(test)]
 mod pi_shape_tests;
+mod plugins_off;
+#[cfg(all(test, unix))]
+mod plugins_off_tests;
 #[cfg(test)]
 mod put_away_wait_tests;
 #[cfg(test)]
@@ -92,6 +95,7 @@ mod up;
 #[cfg(test)]
 mod whole_tests;
 
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -235,6 +239,18 @@ enum Command {
         /// from rules 14, which the release raises the cluster to; give it once for each such node
         #[arg(long = holders::LET_GO, value_name = "NODE")]
         let_go: Vec<String>,
+    },
+    /// Have every node go on without plugins, when a change that asks one has stopped them all
+    PluginsOff {
+        /// Path to the cluster specification TOML file, or - to read it from standard input
+        cluster: PathBuf,
+        /// The log position from which on every plugin is off (defaults to the one at which every control node says it
+        /// stopped)
+        #[arg(long, value_name = "POSITION")]
+        from: Option<NonZeroU64>,
+        /// A node whose host is gone; give it once for each such node
+        #[arg(long, value_name = "NODE")]
+        without: Vec<String>,
     },
     /// The test cluster's tool alone (installer/try/endpoint): bring one worker's host to its endpoint in an EVPN fabric,
     /// or take it back, with none of the rest of an install. Not in a release's virtax-install
@@ -409,6 +425,17 @@ async fn main() -> ExitCode {
                 &let_go,
             )
             .await
+        }
+        Command::PluginsOff {
+            cluster,
+            from,
+            without,
+        } => {
+            let source = spec::ClusterSource::of(&cluster);
+            match spec::ClusterSpec::load(&source) {
+                Ok(spec) => plugins_off::run(&spec, from, &without).await,
+                Err(error) => Err(error),
+            }
         }
         #[cfg(feature = "try")]
         Command::Endpoint(EndpointAction::Up {
