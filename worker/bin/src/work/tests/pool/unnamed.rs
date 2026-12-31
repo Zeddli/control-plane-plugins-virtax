@@ -232,6 +232,15 @@ async fn a_place_left_unsure_that_the_cluster_made_and_freed_unseen_is_granted_a
         !held_for(&pool.agreed(), &unsure)
     })
     .await;
+    // A place this worker's own give-back on its way names is not granted:
+    // its report leaves the reports on their way a moment after it is agreed.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while writer.gives_back_on_its_way() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the give-back's report is no more on its way");
     assert_eq!(
         granted(&writer).await,
         unsure,
@@ -295,6 +304,40 @@ async fn a_place_left_unsure_let_go_and_granted_again_to_its_layer_is_given_once
         unique.len(),
         given.len(),
         "no place is given twice to the layer: {given:?}"
+    );
+    pool.down().await;
+}
+
+/// A place of the live layer this worker gave back, freed, and given back
+/// once more by a word still on its way (as a storage server that took the
+/// volume over tells the places of a slot it did not take): granted again
+/// to the layer meanwhile, that word would free it under what the storage
+/// server writes there next. A place this worker's own give-back on its way
+/// names is never granted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_whose_give_back_is_still_on_its_way_is_never_granted_again() {
+    let (pool, writer) = up(18).await;
+    let place = granted(&writer).await;
+    writer.register(Change::GivenBack {
+        layer: live(),
+        segments: vec![place.clone()],
+        by: "worker-1".into(),
+    });
+    pool.until("the give-back is agreed", |pool| {
+        !held_for(&pool.agreed(), &place)
+    })
+    .await;
+    writer.hold_reports_back(true);
+    writer.register(Change::GivenBack {
+        layer: live(),
+        segments: vec![place.clone()],
+        by: "worker-1".into(),
+    });
+    let next = granted(&writer).await;
+    writer.hold_reports_back(false);
+    assert_ne!(
+        next, place,
+        "a place this worker's give-back on its way names is not granted"
     );
     pool.down().await;
 }
