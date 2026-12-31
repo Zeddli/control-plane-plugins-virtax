@@ -18,6 +18,7 @@ use crate::OutsideApi;
 use crate::api;
 use crate::api::cluster::cluster_client::ClusterClient;
 use crate::api::cluster::{LeadershipAnswer, LeadershipRequest};
+use crate::bound::{self, Bound};
 use crate::proof::Carry;
 use crate::wait::{self, Waiting, Waits, Words};
 
@@ -105,6 +106,7 @@ impl Route {
     pub(crate) fn follow(known: Vec<SocketAddr>, silent: String, carry: &Carry) -> Self {
         let words = Words {
             unanswered: silent.clone(),
+            silent: "the control node".to_owned(),
             broken: "the connection to a control node broke before it answered".to_owned(),
             untrusted: silent.clone(),
             misnamed: silent.clone(),
@@ -119,6 +121,7 @@ impl Route {
         let host = api.host().to_owned();
         let words = Words {
             unanswered: format!("the API at {host} does not answer"),
+            silent: format!("the API at {host}"),
             broken: format!("the connection to the API at {host} broke before it answered"),
             untrusted: format!("the API at {host} shows a certificate that is not trusted here"),
             misnamed: format!("the API at {host} shows a certificate for another name"),
@@ -199,8 +202,14 @@ impl Service<Request<Body>> for Route {
         let reaching = self.reaching.clone();
         let waits = Arc::clone(&self.waits);
         let words = Arc::clone(&self.words);
+        let bound = Bound::of(&request);
         Box::pin(async move {
-            wait::through(&waits, &words, request, |request| reaching.once(request)).await
+            wait::through(&waits, &words, request, |request| {
+                bound::answered(bound, &words.silent, request, |request| {
+                    reaching.once(request)
+                })
+            })
+            .await
         })
     }
 }
