@@ -1072,3 +1072,140 @@ async fn disks_by_their_marks(
     unplugged(vmm, "late").await;
     unplugged(vmm, "deep").await;
 }
+
+/// A machine booted from `boot` through init from its assets, begun with a
+/// command that waits: what init has done at a boot is done once this
+/// returns, and the vmm is answered on its client.
+async fn booted(work: &str, boot: &str) -> (Running, VmmClient<Channel>) {
+    let program =
+        optional("VIRTAX_TRY_VMM").unwrap_or_else(|| env!("CARGO_BIN_EXE_virtax-vmm").into());
+    let (kernel, assets, library) = (
+        wanted("VIRTAX_TRY_KERNEL"),
+        wanted("VIRTAX_TRY_ASSETS"),
+        wanted("VIRTAX_TRY_LIBRARY"),
+    );
+    let orders = std::path::Path::new(work).join("virtax-places-vmm.sock");
+    let mut running = Running::start(
+        &program,
+        &["--orders", orders.to_str().expect("a path in UTF-8")],
+    );
+    let mut vmm = VmmClient::new(unix(&mut running, &orders).await);
+    let memory = 1u64 << 30;
+    vmm.take(TakeRequest {
+        machine: Some(machine::Machine {
+            id: "virtax-places".into(),
+            cpus: 1,
+            memory,
+            most: Some(machine::Most { cpus: 1, memory }),
+            blocks: vec![machine::Block {
+                name: "boot".into(),
+                volume: "boot".into(),
+            }],
+            boot: Some(machine::Boot {
+                by: machine::boot::By::Kernel.into(),
+                block: "boot".into(),
+            }),
+            nets: Vec::new(),
+        }),
+        fittings: Some(Fittings {
+            interrupt_controller: virtax_vmm::proto::saved::InterruptController::GicV3.into(),
+            seen: None,
+            boot: Some(fittings::Boot::Kernel(KernelBoot {
+                kernel,
+                command_line: format!(
+                    "console=ttyS0 panic=-1 root=/dev/pmem0 rootfstype=erofs rootflags=dax ro init=/init/root -- --library {library}"
+                ),
+                initramfs: None,
+            })),
+            taps: Vec::new(),
+            memory: None,
+            assets: Some(Assets { from: vec![assets] }),
+            files: vec![File {
+                block: "boot".into(),
+                file: boot.into(),
+            }],
+            state: None,
+        }),
+    })
+    .await
+    .expect("the vmm takes the machine");
+    vmm.start(StartRequest { paused: None })
+        .await
+        .expect("the machine starts");
+    let started = Instant::now();
+    while let Err(status) = which(&mut vmm).await {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "init never answered: {status:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    one::<init::BeginAnswer>(
+        &mut vmm,
+        "/virtax.init.Init/Begin",
+        &init::BeginRequest {
+            run: Some(init::Run {
+                command: vec!["/bin/sleep".into()],
+                args: vec!["3600".into()],
+                ..Default::default()
+            }),
+            machine: "virtax-places".into(),
+            name: Some("virtax-places".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("the machine begins");
+    (running, vmm)
+}
+
+async fn stopped(running: Running, mut vmm: VmmClient<Channel>) {
+    let _ = one::<init::StopAnswer>(
+        &mut vmm,
+        "/virtax.init.Init/Stop",
+        &init::StopRequest { grace: 5.0 },
+    )
+    .await;
+    vmm.stop(StopRequest { grace: None })
+        .await
+        .expect("the machine stops");
+    running.stop().await;
+}
+
+/// What the image has in /run is in its machine at every boot, with its
+/// owner and mode, and what the machine wrote there in one boot is not in
+/// the next: /run is in memory, made anew at each boot from the disk. The
+/// boot disk (`guest/try/inside`) has /run/x, owned by 1001, mode 0711.
+#[tokio::test]
+#[ignore = "boots a machine with init from its assets: needs KVM and the files that VIRTAX_TRY_* name"]
+async fn what_the_image_has_in_run_is_in_its_machine_at_every_boot() {
+    let (work, boot) = (wanted("VIRTAX_TRY_WORK"), wanted("VIRTAX_TRY_BOOT"));
+    let (running, mut vmm) = booted(&work, &boot).await;
+    let x = exec(&mut vmm, command(&["stat", "-c", "%u %a", "/run/x"]), &[]).await;
+    assert_eq!(
+        x.output.trim(),
+        "1001 711",
+        "the image's /run/x: {}",
+        x.errors
+    );
+    let wrote = exec(&mut vmm, command(&["touch", "/run/y"]), &[]).await;
+    assert_eq!(
+        wrote.exited,
+        Some(init::exited::Exited::Code(0)),
+        "{}",
+        wrote.errors
+    );
+    stopped(running, vmm).await;
+
+    let (running, mut vmm) = booted(&work, &boot).await;
+    let listed = exec(&mut vmm, command(&["ls", "-a", "/run"]), &[]).await;
+    let names: Vec<&str> = listed.output.split_whitespace().collect();
+    assert!(names.contains(&"x"), "the image's /run/x again: {names:?}");
+    assert!(
+        !names.contains(&"y"),
+        "what the boot before wrote is gone: {names:?}"
+    );
+    let x = exec(&mut vmm, command(&["stat", "-c", "%u %a", "/run/x"]), &[]).await;
+    assert_eq!(x.output.trim(), "1001 711");
+    stopped(running, vmm).await;
+}

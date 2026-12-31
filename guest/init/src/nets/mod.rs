@@ -52,6 +52,22 @@ impl Known {
     }
 }
 
+/// Opens the machine's own network to every user in it, as a container's
+/// is: a command of an image's own user may listen on a port below 1024
+/// (IPv6 goes by the same setting) and ping. The network is the machine's
+/// alone, so the line at 1024 keeps nobody's port from anyone. A machine's
+/// root may set either back.
+pub fn open_to_its_users() {
+    for (setting, value) in [
+        ("/proc/sys/net/ipv4/ip_unprivileged_port_start", "0"),
+        ("/proc/sys/net/ipv4/ping_group_range", "0 2147483647"),
+    ] {
+        if let Err(error) = std::fs::write(setting, value) {
+            tracing::warn!(setting, %error, "the machine's network is not opened to its users");
+        }
+    }
+}
+
 pub fn mac(address: Ipv4Addr) -> Mac {
     let [a, b, c, d] = address.octets();
     [0x02, 0x00, a, b, c, d]
@@ -2438,5 +2454,64 @@ mod tests {
             ),
             "the test failed inside a namespace of its own"
         );
+    }
+
+    /// A user of the machine other than root listens on a port below 1024,
+    /// and may ping, once init has opened the machine's network to its users:
+    /// the network is the machine's alone.
+    #[test]
+    #[ignore = "run inside a net namespace of its own by as_root_a_user_of_the_machine_listens_below_1024"]
+    fn inside_a_user_of_the_machine_listens_below_1024() {
+        crate::off_the_host::refuse_on_this_host(&[crate::off_the_host::Namespace::Net]);
+        open_to_its_users();
+        let bound = std::thread::spawn(|| {
+            // SAFETY: the raw calls change this thread's credentials alone.
+            unsafe {
+                assert_eq!(
+                    libc::syscall(libc::SYS_setgroups, 0, std::ptr::null::<libc::gid_t>()),
+                    0
+                );
+                assert_eq!(libc::syscall(libc::SYS_setresgid, 65534, 65534, 65534), 0);
+                assert_eq!(libc::syscall(libc::SYS_setresuid, 65534, 65534, 65534), 0);
+            }
+            std::net::TcpListener::bind("0.0.0.0:80")
+                .map(|_| ())
+                .map_err(|error| error.kind())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(bound, Ok(()));
+        assert_eq!(
+            std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range")
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["0", "2147483647"]
+        );
+    }
+
+    #[test]
+    #[ignore = "needs root: ./check runs it with sudo"]
+    fn as_root_a_user_of_the_machine_listens_below_1024() {
+        let mut child =
+            crate::off_the_host::command("unshare", &[crate::off_the_host::Namespace::Net])
+                .args(["--net"])
+                .arg(std::env::current_exe().expect("the test's own program"))
+                .args([
+                    "--exact",
+                    "nets::tests::inside_a_user_of_the_machine_listens_below_1024",
+                    "--ignored",
+                ])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("unshare runs");
+        let mut said = String::new();
+        std::io::Read::read_to_string(
+            child.stdout.as_mut().expect("the child's output"),
+            &mut said,
+        )
+        .expect("the child's output is read");
+        let _ = child.wait();
+        assert!(said.contains("test result: ok. 1 passed"), "{said}");
     }
 }
