@@ -243,7 +243,7 @@ impl Disk for Disks {
                     &[("env", "test"), ("team", "core")],
                     &["slow"],
                 ),
-                disk("d-a002", "", 1 << 30, &[], &[]),
+                disk("d-a002", "", 1 << 30, &[], &["x*"]),
             ],
         }))
     }
@@ -660,14 +660,29 @@ fn bash_at_a_terminal_completes_the_parts_of_a_word_whole() {
             "vx port route p-1 --to m-5e21:",
             "vx port route p-1 --to m-5e21:eth",
         ),
+        // An answer is put in as vx gives it, never taken for a path.
+        ("vx disk list --tag x", "vx disk list --tag x*"),
+        // Nothing to offer: nothing put in, and nothing said.
+        ("vx completion zz", "vx completion zz"),
     ];
     let shell = std::env::var_os("VX_TEST_BASH").unwrap_or_else(|| "bash".into());
+    // Files an answer with `*` in it would match, were it expanded as a path; a shell that stops at a variable that
+    // was never set.
+    let here = std::env::temp_dir().join("vx-completion-typed-here");
+    std::fs::create_dir_all(&here).expect("a directory");
+    for file in ["xa", "xb"] {
+        std::fs::write(here.join(file), b"").expect("a file");
+    }
+    let teach = format!(
+        // `source <(…)` reads nothing in bash 3.2; `eval` reads the script in every bash.
+        "bind 'set bell-style none' 2>/dev/null; cd {}; set -u; eval \"$(vx completion bash)\"",
+        here.display()
+    );
     let typed = typed::Typing::start(
         &shell,
         &["--norc", "--noprofile", "-i"],
         &[],
-        // `source <(…)` reads nothing in bash 3.2; `eval` reads the script in every bash.
-        "bind 'set bell-style none' 2>/dev/null; eval \"$(vx completion bash)\"",
+        &teach,
         "\"$(fc -ln -1)\"",
         at,
     );
@@ -681,6 +696,37 @@ fn bash_at_a_terminal_completes_the_parts_of_a_word_whole() {
         if wanted.ends_with([':', '=']) && got.ends_with(' ') {
             wrong.push(format!("{line:?} + Tab put a space after {wanted:?}"));
         }
+    }
+    let shown = typed.shown();
+    if shown.contains("unbound variable") {
+        wrong.push(format!("the script said what it had not set: {shown:?}"));
+    }
+    // vx failing, in a shell that ends at a command that fails: the shell is still there after the Tab.
+    let stub = std::env::temp_dir().join("vx-completion-typed-failing");
+    std::fs::create_dir_all(&stub).expect("a directory");
+    let failing = stub.join("vx");
+    std::fs::write(&failing, b"#!/bin/sh\nexit 1\n").expect("the stub");
+    std::fs::set_permissions(
+        &failing,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("the stub runs");
+    let teach = format!(
+        "bind 'set bell-style none' 2>/dev/null; eval \"$(vx completion bash)\"; PATH={}:$PATH; set -e",
+        stub.display()
+    );
+    let ending = typed::Typing::start(
+        &shell,
+        &["--norc", "--noprofile", "-i"],
+        &[],
+        &teach,
+        "\"$(fc -ln -1)\"",
+        at,
+    );
+    match ending.tab_or_gone("vx disk get d-9") {
+        Some(got) if got.trim_end() == "vx disk get d-9" => {}
+        Some(got) => wrong.push(format!("with vx failing, the Tab gave {got:?}")),
+        None => wrong.push("with vx failing, the Tab ended the shell".to_owned()),
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -829,10 +875,43 @@ mod typed {
 
         /// Types `line` and a Tab, and gives the line as it then stands: it is made a comment (Ctrl-A, `#`), entered,
         /// and read back from the history.
+        /// All the terminal has shown.
+        pub fn shown(&self) -> String {
+            String::from_utf8_lossy(&self.shown.lock().expect("what is shown")).into_owned()
+        }
+
+        /// As [`Self::tab`], or None when the shell is gone after the Tab.
+        pub fn tab_or_gone(&self, line: &str) -> Option<String> {
+            self.send(line.as_bytes());
+            self.send(b"\t");
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                if self
+                    .child
+                    .lock()
+                    .expect("the shell")
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Some(self.read_back())
+        }
+
         pub fn tab(&self, line: &str) -> String {
             self.send(line.as_bytes());
             // The shell asks vx and puts the answer in before it reads the next key: what follows the Tab waits for it.
-            self.send(b"\t\x01#\r");
+            self.send(b"\t");
+            self.read_back()
+        }
+
+        /// The line as it stands: made a comment (Ctrl-A, `#`), entered, and read back from the history.
+        fn read_back(&self) -> String {
+            self.send(b"\x01#\r");
             let marker = self.next_marker();
             self.send(format!("printf '%s<%s>\\n' '{marker}' {}\r", self.last).as_bytes());
             let shown = self.wait_for(&format!("\n{marker}<"));

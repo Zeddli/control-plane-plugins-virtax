@@ -33,7 +33,7 @@ struct Joining;
 const BASH: &str = r#"
 _clap_complete_{name}() {
     local IFS=$'\013'
-    local _CLAP_COMPLETE_COMP_TYPE=${COMP_TYPE}
+    local _CLAP_COMPLETE_COMP_TYPE=${COMP_TYPE-}
     if compopt +o nospace 2> /dev/null; then
         local _CLAP_COMPLETE_SPACE=false
     else
@@ -88,31 +88,43 @@ _clap_complete_{name}() {
     if [[ "$before$part" != "$whole" ]]; then
         before=""
     fi
-    local -a answers=()
-    answers=( $( \
+    # What vx says, kept whole: never split or expanded as a path by the shell, and a vx that fails ends only this
+    # completion, never a shell that stops at a command that fails.
+    local said
+    said=$( \
         _CLAP_IFS="$IFS" \
         _CLAP_COMPLETE_INDEX="$at" \
         _CLAP_COMPLETE_COMP_TYPE="$_CLAP_COMPLETE_COMP_TYPE" \
         _CLAP_COMPLETE_SPACE="$_CLAP_COMPLETE_SPACE" \
         {var}="bash" \
         {completer} -- "${words[@]}" \
-    ) )
-    if [[ $? != 0 ]]; then
-        unset COMPREPLY
-        return
-    fi
+    ) || { unset COMPREPLY; return 0; }
+    # Each answer, taken from between the separators by parameter expansion alone.
     COMPREPLY=()
-    local answer
-    for answer in "${answers[@]}"; do
+    local separator=$'\013' answer first=""
+    while [[ -n $said ]]; do
+        answer=${said%%"$separator"*}
+        if [[ $answer == "$said" ]]; then
+            said=""
+        else
+            said=${said#*"$separator"}
+        fi
+        if [[ -z $answer ]]; then
+            continue
+        fi
+        if [[ -z $first ]]; then
+            first=$answer
+        fi
         case $answer in
             "$before"*) COMPREPLY[${#COMPREPLY[@]}]=${answer#"$before"} ;;
         esac
     done
     if [[ $_CLAP_COMPLETE_SPACE == false ]]; then
-        case ${answers[0]-} in
+        case $first in
             *[=/:]) compopt -o nospace ;;
         esac
     fi
+    return 0
 }
 if [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 4 || "${BASH_VERSINFO[0]}" -gt 4 ]]; then
     complete -o nospace -o bashdefault -o nosort -F _clap_complete_{name} {bin}
