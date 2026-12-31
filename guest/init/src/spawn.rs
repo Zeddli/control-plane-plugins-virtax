@@ -98,6 +98,9 @@ struct Prepared {
     gid: u32,
     groups: Vec<libc::gid_t>,
     stdio: [RawFd; 3],
+    /// Which of the three are init's own, made for this command alone (its
+    /// pipes or its terminal), not the /dev/null that every command shares.
+    own: [bool; 3],
     terminal: bool,
 }
 
@@ -109,22 +112,24 @@ fn prepare(plan: &Plan, null: Option<&OwnedFd>) -> Prepared {
             .chain([std::ptr::null()])
             .collect::<Vec<_>>()
     };
-    let (stdio, terminal) = match &plan.stdio {
+    let (stdio, own, terminal) = match &plan.stdio {
         Stdio::Pipes {
             input,
             output,
             errors,
         } => (
             [input.as_raw_fd(), output.as_raw_fd(), errors.as_raw_fd()],
+            [true; 3],
             false,
         ),
-        Stdio::Terminal(terminal) => ([terminal.as_raw_fd(); 3], true),
+        Stdio::Terminal(terminal) => ([terminal.as_raw_fd(); 3], [true; 3], true),
         Stdio::Logged { output, errors } => (
             [
                 null.map_or(-1, AsRawFd::as_raw_fd),
                 output.as_raw_fd(),
                 errors.as_raw_fd(),
             ],
+            [false, true, true],
             false,
         ),
     };
@@ -137,6 +142,7 @@ fn prepare(plan: &Plan, null: Option<&OwnedFd>) -> Prepared {
         gid: plan.identity.gid,
         groups: plan.identity.groups.clone(),
         stdio,
+        own,
         terminal,
     }
 }
@@ -236,6 +242,14 @@ unsafe fn become_it(prepared: &Prepared, failures: RawFd) -> ! {
         ) < 0
         {
             failed(failures);
+        }
+        // The command's own pipes and terminal are its user's, as a container's
+        // are: opening one by name (/dev/stdout is /proc/self/fd/1) is checked
+        // against its owner and mode (0600), not against the descriptor.
+        for (fd, own) in prepared.own.iter().enumerate() {
+            if *own && prepared.stdio[fd] >= 0 {
+                libc::fchown(fd as RawFd, prepared.uid, libc::gid_t::MAX);
+            }
         }
         // glibc's set*id wrappers signal every thread it knows of and wait for them; after a raw
         // clone3 it still counts the parent's threads, so the system calls are made directly.
@@ -631,5 +645,51 @@ mod tests {
             read == 0 || error.raw_os_error() == Some(libc::EIO),
             "{read} {error}"
         );
+    }
+
+    /// A command run as another user than init's opens its own output and
+    /// errors by name (/dev/stdout, /dev/stderr, links to /proc/self/fd), as
+    /// an image that logs there does: the pipes init made are given to that
+    /// user before the command is changed to it.
+    #[tokio::test]
+    #[ignore = "needs root: ./check runs it with sudo"]
+    async fn as_root_a_command_of_another_user_opens_its_own_output_and_errors_by_name() {
+        let (mut plan, _typing, reading, errors) =
+            piped("echo out > /dev/stdout && echo err > /dev/stderr");
+        plan.identity = Identity {
+            uid: 65534,
+            gid: 65534,
+            groups: Vec::new(),
+        };
+        let _joined = joined(plan).await;
+        let said = |end: &OwnedFd| {
+            assert!(
+                ready(end, std::time::Duration::from_secs(5)),
+                "nothing said"
+            );
+            let mut buffer = [0u8; 64];
+            // SAFETY: reading into a local buffer from a pipe end this test owns.
+            let read = unsafe { libc::read(end.as_raw_fd(), buffer.as_mut_ptr().cast(), 64) };
+            String::from_utf8_lossy(&buffer[..usize::try_from(read).unwrap_or(0)]).into_owned()
+        };
+        assert_eq!(said(&reading), "out\n");
+        assert_eq!(said(&errors), "err\n");
+    }
+
+    /// The input every logged command shares (/dev/null) is never given to a
+    /// command's user: only the pipes and the terminal made for it are.
+    #[test]
+    fn only_what_is_made_for_a_command_is_given_to_its_user() {
+        let shared = tempfile::tempfile().unwrap();
+        let null = OwnedFd::from(shared);
+        let (_reading, output) = pipe().unwrap();
+        let (_errors_read, errors) = pipe().unwrap();
+        let logged = shell("true", Stdio::Logged { output, errors });
+        assert_eq!(prepare(&logged, Some(&null)).own, [false, true, true]);
+        let (piped, _typing, _reading, _errors) = piped("true");
+        assert_eq!(prepare(&piped, None).own, [true; 3]);
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let terminal = shell("true", Stdio::Terminal(pty.slave));
+        assert_eq!(prepare(&terminal, None).own, [true; 3]);
     }
 }
