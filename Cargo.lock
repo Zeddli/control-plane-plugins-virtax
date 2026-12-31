@@ -6194,6 +6194,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "clap",
+ "http-body",
  "hyper-util",
  "kvm-bindings",
  "kvm-ioctls",

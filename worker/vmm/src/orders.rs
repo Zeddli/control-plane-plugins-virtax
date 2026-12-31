@@ -1825,12 +1825,15 @@ impl vmm_server::Vmm for Orders {
                 let (connector, paused) = (vm.connector(), vm.paused());
                 let channel = held
                     .connections
-                    .of(own, run, || crate::call::channel(connector, paused));
+                    .held(own, run, || crate::call::channel(connector, paused));
                 Ok((run, channel))
             })
             .await?;
+        let (channel, permits) = channel;
         let said = tokio_stream::once(Ok(first)).chain(said);
-        let called = crate::call::call_with_parent(channel, said, parent).await;
+        // A call past the connection's most waits for one to end, here,
+        // with the holding let go: it holds only its own task.
+        let called = crate::call::call_held(channel, permits, said, parent).await;
         if let Err(status) = &called
             && broken(status)
         {
