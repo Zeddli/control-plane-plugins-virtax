@@ -149,11 +149,13 @@ pub struct Real {
     overcommit: std::sync::OnceLock<virtax_cluster::Overcommit>,
     /// On a worker that puts memory away, what it lets its machines hold.
     kept: std::sync::OnceLock<u64>,
-    /// What the host's speaker says, and the endpoint as configured, on a
+    /// What the host's speaker says, the endpoint as configured, and
+    /// whether the kernel took the programs for connected networks, on a
     /// worker whose host has one.
     speaks: std::sync::OnceLock<(
         tokio::sync::watch::Receiver<Option<crate::speaker::Said>>,
         virtax_cluster::configuration::Endpoint,
+        crate::speaker::Carrying,
     )>,
     flag_ignored: std::sync::atomic::AtomicBool,
     triggers: Option<crate::triggers::Triggers>,
@@ -589,8 +591,9 @@ impl Real {
         &self,
         said: tokio::sync::watch::Receiver<Option<crate::speaker::Said>>,
         configured: virtax_cluster::configuration::Endpoint,
+        carrying: crate::speaker::Carrying,
     ) {
-        let _ = self.speaks.set((said, configured));
+        let _ = self.speaks.set((said, configured, carrying));
     }
 
     /// The client this worker sends its usage to `control` with: made once
@@ -3392,9 +3395,11 @@ impl Cluster for Real {
         if let Some(has) = request.usage.as_mut().and_then(|usage| usage.has.as_mut()) {
             has.interrupt_controllers = self.gic.said();
         }
-        if let (Some((said, configured)), Some(usage)) = (self.speaks.get(), request.usage.as_mut())
+        if let (Some((said, configured, carrying)), Some(usage)) =
+            (self.speaks.get(), request.usage.as_mut())
         {
-            let (endpoint, networks) = crate::speaker::reported(said.borrow().as_ref(), configured);
+            let (endpoint, networks) =
+                crate::speaker::reported(said.borrow().as_ref(), configured, *carrying);
             usage.endpoint = endpoint;
             usage.networks = networks;
         }
