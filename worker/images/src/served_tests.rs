@@ -394,6 +394,32 @@ pub(crate) fn served_cut(
     (image, ImageDigest::new(digest))
 }
 
+/// As [`served_cut`], of one layer, never cut, whose manifest gives it
+/// `more` bytes than its blob holds.
+fn served_claiming_more(layer: Layer, more: usize, framing: Framing) -> (ImageName, ImageDigest) {
+    let (manifest, _, blobs) = manifest_of(a_config(), vec![layer], architecture());
+    let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("a manifest");
+    let size = manifest["layers"][0]["size"].as_u64().expect("a size");
+    manifest["layers"][0]["size"] = (size + more as u64).into();
+    let manifest = serde_json::to_vec(&manifest).expect("a manifest");
+    let digest = sha256(&manifest);
+    let blob = blobs[1].0.clone();
+    let image = serve_with(
+        vec![(digest.clone(), MANIFEST, manifest)],
+        blobs,
+        |_| None,
+        Serving {
+            cut: Some(Cut {
+                blob,
+                framing,
+                times: Arc::new(0.into()),
+            }),
+            ..Serving::default()
+        },
+    );
+    (image, ImageDigest::new(digest))
+}
+
 /// Bytes that do not compress: `length` of them.
 fn noise(length: usize) -> Vec<u8> {
     (0..length as u64)
@@ -576,6 +602,52 @@ fn a_layer_whose_download_is_cut_half_way_is_busy_and_converts_when_asked_again(
             let converted = converted(&image, &digest)
                 .unwrap_or_else(|error| panic!("{framing:?} {kind}: {error}"));
             assert_eq!(converted.says.args, ["/hello"], "{framing:?} {kind}");
+        }
+    }
+}
+
+#[test]
+fn a_blob_shorter_than_its_manifest_says_sent_whole_by_its_length_or_chunks_is_no_such_image() {
+    for framing in [Framing::Length, Framing::Chunked] {
+        let (image, digest) = served_claiming_more(a_big_layer(), 4096, framing);
+        let failed = converted(&image, &digest);
+        assert!(
+            matches!(&failed, Err(ImageError::NoSuchImage { reason, .. }) if reason.contains("not of the digest or size it was asked for")),
+            "{framing:?}: {failed:?}"
+        );
+    }
+    // An answer with neither ends only as its connection closes: so short a
+    // blob cannot be told from a cut, and is asked again.
+    let (image, digest) = served_claiming_more(a_big_layer(), 4096, Framing::Closing);
+    let failed = converted(&image, &digest);
+    assert!(
+        matches!(&failed, Err(ImageError::Busy { reason, .. }) if reason.contains("layer's bytes stopped after")),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn a_layer_the_registry_sends_to_a_store_is_busy_when_cut_there_and_no_such_image_when_it_ends_short()
+ {
+    for (store, busy) in [(Store::Cuts, true), (Store::EndsShort, false)] {
+        let (image, digest) = served_redirecting(a_store(store));
+        let failed = convert(
+            &image,
+            &digest,
+            None,
+            &Reach::Operator,
+            &std::env::temp_dir(),
+            &mut super::tests::Memory(Vec::new()),
+        );
+        match busy {
+            true => assert!(
+                matches!(&failed, Err(ImageError::Busy { reason, .. }) if reason.contains("layer's bytes stopped after")),
+                "{store:?}: {failed:?}"
+            ),
+            false => assert!(
+                matches!(&failed, Err(ImageError::NoSuchImage { .. })),
+                "{store:?}: {failed:?}"
+            ),
         }
     }
 }
@@ -812,6 +884,9 @@ enum Store {
     Stalls,
     /// Sends less of the body than its length.
     Cuts,
+    /// Sends a body of 100 bytes whole, by its length: less than the
+    /// manifest gives the layer.
+    EndsShort,
     /// Is not listening.
     Refuses,
     /// Answers 403 with S3's error, which repeats the request's signature.
@@ -849,6 +924,12 @@ fn a_store(store: Store) -> String {
                     Store::Cuts => {
                         let _ = stream.write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.write_all(&[0u8; 100]);
+                    }
+                    Store::EndsShort => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n",
                         );
                         let _ = stream.write_all(&[0u8; 100]);
                     }
@@ -955,7 +1036,13 @@ fn served_redirecting(location: String) -> (ImageName, ImageDigest) {
 #[test]
 fn a_layer_the_registry_sends_to_a_presigned_url_fails_in_words_without_its_signature() {
     let stall = std::time::Duration::from_secs(1);
-    for store in [Store::Stalls, Store::Cuts, Store::Refuses, Store::Forbids] {
+    for store in [
+        Store::Stalls,
+        Store::Cuts,
+        Store::EndsShort,
+        Store::Refuses,
+        Store::Forbids,
+    ] {
         let (image, digest) = served_redirecting(a_store(store));
         let reach = Reach::Operator.told();
         for (road, outcome) in [

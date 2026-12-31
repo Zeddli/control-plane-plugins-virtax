@@ -24,6 +24,8 @@ type checks struct {
 	most     int64
 	unpacked atomic.Int64
 	past     atomic.Pointer[error]
+	// whole is which layers' answers ended whole by their own framing.
+	whole *ends
 }
 
 // read counts n more bytes unpacked, and answers how many of them lie
@@ -81,7 +83,7 @@ type checkedLayer struct {
 }
 
 func (l *checkedLayer) Uncompressed() (io.ReadCloser, error) {
-	unpacked, err := partial.CompressedToLayer(&onTheWire{Layer: l.Layer})
+	unpacked, err := partial.CompressedToLayer(&onTheWire{Layer: l.Layer, whole: l.checks.whole})
 	if err != nil {
 		return nil, oursf("layer %d is not the tar it claims to be: %w", l.at, err)
 	}
@@ -152,7 +154,7 @@ func (r *checkedReader) Close() (err error) {
 // with each layer checked against its config's diff id, and its layers'
 // unpacking ended past `most` bytes in all (none when 0). What is wrong is
 // known only once the tar has been read to its end: see ended.
-func extracted(img v1.Image, most int64, scratch string) (io.ReadCloser, *checks, error) {
+func extracted(img v1.Image, most int64, scratch string, whole *ends) (io.ReadCloser, *checks, error) {
 	file, err := img.ConfigFile()
 	if err != nil {
 		return nil, nil, err
@@ -165,7 +167,7 @@ func extracted(img v1.Image, most int64, scratch string) (io.ReadCloser, *checks
 	if len(diffIDs) != len(layers) {
 		return nil, nil, oursf("the image has %d layers and its config names %d diff ids", len(layers), len(diffIDs))
 	}
-	found := &checks{most: most}
+	found := &checks{most: most, whole: whole}
 	checked := make([]v1.Layer, len(layers))
 	for at, layer := range layers {
 		if diffIDs[at].Algorithm != "sha256" {
@@ -189,7 +191,10 @@ func (c *checks) ended(from io.Reader) error {
 
 // onTheWire is a layer as it comes from the registry, its bytes read
 // through [wire] before they are decompressed.
-type onTheWire struct{ v1.Layer }
+type onTheWire struct {
+	v1.Layer
+	whole *ends
+}
 
 func (l *onTheWire) Compressed() (io.ReadCloser, error) {
 	size, err := l.Layer.Size()
@@ -200,24 +205,33 @@ func (l *onTheWire) Compressed() (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &wire{from: from, size: size}, nil
+	digest, err := l.Layer.Digest()
+	if err != nil {
+		return nil, err
+	}
+	return &wire{from: from, size: size, blob: digest.String(), whole: l.whole}, nil
 }
 
 // wire is a layer's bytes as they come, before any decoder reads them. A
 // read that fails before the size its manifest gives has come is the
 // download cut short (the body ended before its length or its last chunk,
 // a connection closed or reset, a body with neither that ended early), which
-// asking again may mend. One that came whole and whose gzip or tar stops
-// short fails in the decoder above, past this, and cannot get better.
+// asking again may mend; but not when the registry's answer ended whole by
+// its own length or last chunk: the blob itself is then shorter than its
+// manifest says, which cannot get better. One that came whole and whose
+// gzip or tar stops short fails in the decoder above, past this, and cannot
+// get better either.
 type wire struct {
 	from       io.ReadCloser
 	size, read int64
+	blob       string
+	whole      *ends
 }
 
 func (w *wire) Read(b []byte) (int, error) {
 	n, err := w.from.Read(b)
 	w.read += int64(n)
-	if err != nil && err != io.EOF && w.read < w.size {
+	if err != nil && err != io.EOF && w.read < w.size && !w.whole.endedWhole(w.blob) {
 		return n, &cutLayer{read: w.read, size: w.size, err: err}
 	}
 	return n, err

@@ -269,7 +269,7 @@ func fetch(ctx context.Context, reference name.Reference, username, password str
 func asking(ctx context.Context, reference name.Reference, username, password string, r *reach) []remote.Option {
 	return []remote.Option{
 		remote.WithContext(ctx),
-		remote.WithTransport(keptFor(notingRetryAfter{r.transport()}, reference, username != "" || password != "", r.anyTokenHost)),
+		remote.WithTransport(keptFor(notingEnds{notingRetryAfter{r.transport()}}, reference, username != "" || password != "", r.anyTokenHost)),
 		remote.WithAuth(authenticator(username, password)),
 	}
 }
@@ -474,7 +474,8 @@ func virtax_images_from_image(image, digest, username, password, reachText, arch
 	}
 	stalling := watchdog("the registry", stallMillis)
 	defer stalling.stop()
-	img, err := fetch(stalling.ctx, reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), true)
+	whole := &ends{}
+	img, err := fetch(withEnds(stalling.ctx, whole), reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), true)
 	if err != nil {
 		return into.failed(stalling.why(err), reason)
 	}
@@ -482,7 +483,7 @@ func virtax_images_from_image(image, digest, username, password, reachText, arch
 	if err != nil {
 		return into.failed(stalling.why(err), reason)
 	}
-	files, found, err := extracted(img, int64(min(most, math.MaxInt64)), C.GoString(scratch))
+	files, found, err := extracted(img, int64(min(most, math.MaxInt64)), C.GoString(scratch), whole)
 	if err != nil {
 		return into.failed(stalling.why(err), reason)
 	}
@@ -522,7 +523,8 @@ func virtax_images_files(image, digest, username, password, reachText, architect
 	}
 	stalling := watchdog("the registry", stallMillis)
 	defer stalling.stop()
-	img, err := fetch(stalling.ctx, reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), true)
+	whole := &ends{}
+	img, err := fetch(withEnds(stalling.ctx, whole), reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), true)
 	if err != nil {
 		return into.failed(stalling.why(err), reason)
 	}
@@ -530,7 +532,7 @@ func virtax_images_files(image, digest, username, password, reachText, architect
 	if err != nil {
 		return into.failed(stalling.why(err), reason)
 	}
-	files, found, err := extracted(img, 0, C.GoString(scratch))
+	files, found, err := extracted(img, 0, C.GoString(scratch), whole)
 	if err != nil {
 		return into.failed(stalling.why(err), reason)
 	}
