@@ -333,6 +333,11 @@ export interface ControlOptions {
   readonly handlers?: Handlers;
   /** Answers every `machine.exec`: it is given the command, its environment, user, directory and all that was sent on its input, and the machine's files, which are the files `machine.fs` reads and writes; it answers output, errors and an exit code or a signal. */
   readonly exec?: (exec: FakeExec, files: Map<string, FakeEntry>) => FakeRan | Promise<FakeRan>;
+  /** How long, in milliseconds, a machine takes to start (once made, or asked to start) and to stop, as a real one
+   * does: until then it is on its way, and every call on it but a stop is refused with wrong-phase, which names the
+   * phase it is in and the one it is on its way to. A stop is taken at any time and calls off what it was on its way
+   * to. Unless given, a start and a stop take no time. */
+  readonly phasesTake?: number;
 }
 
 export interface Control {
@@ -531,7 +536,7 @@ export function aKey(text: string): boolean {
 
 /** A fake control plane for tests: it keeps what it is told in memory and answers at the wire as the control API does, so a test exercises the real client. While it runs, every client in the process reaches it whatever endpoint it is given. */
 export async function control(options: ControlOptions = {}): Promise<Control> {
-  const { handlers: overrides = {}, exec: scripted, ...at } = options;
+  const { handlers: overrides = {}, exec: scripted, phasesTake, ...at } = options;
   const state: W = {
     networks: new Map<string, W>(),
     disks: new Map<string, W>(),
@@ -659,6 +664,9 @@ export async function control(options: ControlOptions = {}): Promise<Control> {
     ],
   });
   const running = (m: W, ...phases: string[]) => {
+    if (m["wanted"] !== m["phase"]) {
+      throw new Failed("conflict", "the machine cannot do this in the phase it is in", { phase: m["phase"], toward: m["wanted"] });
+    }
     if (!phases.includes(m["phase"])) throw new Failed("conflict", "the machine cannot do this in the phase it is in", { phase: m["phase"] });
   };
   const oci = (m: W) => {
@@ -719,9 +727,26 @@ export async function control(options: ControlOptions = {}): Promise<Control> {
   };
 
   const setPhase = (m: W, phase: string) => {
+    clearTimeout(arriving.get(m["id"]));
+    arriving.delete(m["id"]);
     if (m["phase"] !== phase) happen({ machine_phase: { machine: m["id"], from: m["phase"], to: phase } });
     m["phase"] = phase;
     m["wanted"] = phase;
+    return { machine: m["id"], wanted: phase };
+  };
+
+  // A machine on its way to a phase, when a start or a stop takes time: wanted there now, and there once it has passed.
+  const arriving = new Map<string, ReturnType<typeof setTimeout>>();
+  const toward = (m: W, phase: string) => {
+    if (phasesTake === undefined || m["phase"] === phase) return setPhase(m, phase);
+    clearTimeout(arriving.get(m["id"]));
+    m["wanted"] = phase;
+    const timer = setTimeout(() => {
+      settling.delete(timer);
+      if (state.machines.get(m["id"]) === m && m["wanted"] === phase) setPhase(m, phase);
+    }, phasesTake);
+    arriving.set(m["id"], timer);
+    settling.add(timer);
     return { machine: m["id"], wanted: phase };
   };
 
@@ -1297,6 +1322,10 @@ export async function control(options: ControlOptions = {}): Promise<Control> {
       }
       state.machines.set(m["id"], m);
       happen({ machine_created: { machine: m["id"] } });
+      if (phasesTake !== undefined) {
+        m["phase"] = "PHASE_STOPPED";
+        toward(m, "PHASE_RUNNING");
+      }
       return m;
     },
     "Machine.Get": ({ request }) => machine(request["machine"]),
@@ -1326,9 +1355,9 @@ export async function control(options: ControlOptions = {}): Promise<Control> {
       const m = machine(request["machine"]);
       inDoubt((m["shape"]["devices"] as W[]).filter((device) => device["block"]).map((device) => device["block"]["disk"]));
       running(m, "PHASE_STOPPED");
-      return setPhase(m, "PHASE_RUNNING");
+      return toward(m, "PHASE_RUNNING");
     },
-    "Machine.Stop": ({ request }) => setPhase(machine(request["machine"]), "PHASE_STOPPED"),
+    "Machine.Stop": ({ request }) => toward(machine(request["machine"]), "PHASE_STOPPED"),
     "Machine.Pause": ({ request }) => {
       const m = machine(request["machine"]);
       running(m, "PHASE_RUNNING");

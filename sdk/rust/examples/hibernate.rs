@@ -16,15 +16,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .from_image("docker.io/library/redis:8")
         .await?;
     client.disk(&boot).ready().await?;
-    let machine = client
+    // It is hibernated once it runs: a machine on its way refuses it.
+    let machine = match client
         .machines()
         .create_oci(&boot.id, Size::default())
         .name("sleeper")
         .net(Net::new("main", &network.id))
         .wait()
         .await?
-        .machine()
-        .clone();
+    {
+        Arrival::Arrived(machine) => machine,
+        other => return Err(format!("the machine did not start: {other:?}").into()),
+    };
     let sleeper = client.machine(&machine);
 
     match sleeper.hibernate().wait().await? {

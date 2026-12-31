@@ -15,7 +15,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .from_image("docker.io/library/nginx:1.29")
         .await?;
     client.disk(&boot).ready().await?;
-    let machine = client
+    // It is grown once it runs: a machine on its way refuses it.
+    let machine = match client
         .machines()
         .create_oci(&boot.id, Size::default())
         .most(Most::new().cpus(5).memory(Bytes::gib(9)))
@@ -23,8 +24,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .net(Net::new("main", &network.id))
         .wait()
         .await?
-        .machine()
-        .clone();
+    {
+        Arrival::Arrived(machine) => machine,
+        other => return Err(format!("the machine did not start: {other:?}").into()),
+    };
     let operated = client.machine(&machine);
 
     operated.add_cpus(4).await?;

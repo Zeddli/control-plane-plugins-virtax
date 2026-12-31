@@ -15,15 +15,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .from_image("docker.io/library/nginx:1.29")
         .await?;
     client.disk(&boot.id).ready().await?;
-    let source = client
+    // It is captured once it runs: a machine on its way refuses it.
+    let source = match client
         .machines()
         .create_oci(&boot.id, Size::default())
         .name("source")
         .net(Net::new("main", &network.id))
         .wait()
         .await?
-        .machine()
-        .clone();
+    {
+        Arrival::Arrived(machine) => machine,
+        other => return Err(format!("the machine did not start: {other:?}").into()),
+    };
 
     let point = client
         .machine(&source.id)
