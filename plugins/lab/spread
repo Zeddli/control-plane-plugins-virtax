@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""spread: the four machines of a service are started, one after the other,
+first as virtax places them by itself, then with the plugin `spread`.
+
+One of the two workers has a larger machine already. virtax goes by who was
+given the least memory, so all four go to the other worker, and whatever ends
+that one ends the whole service.
+
+usage: LAB=... plugins/lab/spread
+"""
+
+from collections import Counter
+
+from lab import CONTROLS, IDLE, SMALL, WORKERS
+from lab import clear, disks, ends, install, machines, plugins, remove, say, table, until, vx
+
+MACHINES = 4
+WEB = ("--label", "service=web")
+# More than the four take together.
+LARGER = ("--cpus", 1, "--memory", "1536M")
+
+
+def round_of():
+    """How many machines of the service each worker has once four are made, as
+    every control node knows it."""
+    for disk in disks(MACHINES):
+        vx("machine", "create", disk, *WEB, *SMALL, *IDLE)
+    known = {}
+
+    def same():
+        known.update({at: Counter(machine.get("on") for machine in machines(*WEB, at=at)) for at in CONTROLS})
+        return all(on == known[CONTROLS[0]] and on.total() == MACHINES for on in known.values())
+
+    until("every control node has the four machines", same, seconds=30, but=lambda: known)
+    return known[CONTROLS[0]]
+
+
+def told(name, on):
+    say("  " + ", ".join(f"{on[worker]} on {worker}" for worker in WORKERS), "")
+    most = max(on.values())
+    return [name, *(on[worker] for worker in WORKERS), f"{MACHINES - most} of {MACHINES}"]
+
+
+clear()
+if "spread" in plugins():
+    vx("plugin", "remove", "spread")
+larger = vx("machine", "create", disks(1)[0], "--label", "service=reports", *LARGER, *IDLE)["on"]
+say(f"{larger} has a machine of {LARGER[-1]}iB. A service called web is to have {MACHINES} of {SMALL[-1]}iB.", "")
+
+say("As virtax places them by itself:")
+alone = round_of()
+rows = [told("without the plugin", alone)]
+for machine in machines(*WEB):
+    remove(machine["id"])
+
+say("With the plugin spread:")
+install("spread")
+spread = round_of()
+rows.append(told("with the plugin spread", spread))
+says = {at: vx("plugin", "call", "spread", "services", at=at)["rows"] for at in CONTROLS}
+of_web = {at: [row for row in rows if row["service"] == "web"] for at, rows in says.items()}
+most = max(spread.values())
+right = {"service": "web", "machines": str(MACHINES), "workers": str(len(spread)), "most_on_one": str(most)}
+say("What the plugin says of it, on every control node:")
+table([name.replace("_", " ") for name in right], *([row[name] for name in right] for row in of_web[CONTROLS[0]]))
+say("")
+page = table(["", *(f"web on {worker}" for worker in WORKERS), "left when the one with most is lost"], *rows)
+clear()
+ends(
+    "spread",
+    max(alone.values()) == MACHINES and most == MACHINES // len(WORKERS) and all(row == [right] for row in of_web.values()),
+    f"with the plugin {MACHINES - most} of the service's {MACHINES} machines are left when a worker is lost, "
+    f"without it {MACHINES - max(alone.values())}",
+    page,
+)

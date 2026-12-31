@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""guard: a script that is to clean up removes every machine with its disks, and
+one of them is the shop's database. First without a plugin, then with `guard`,
+which keeps what has the label `protected`.
+
+usage: LAB=... plugins/lab/guard
+"""
+
+import itertools
+
+from lab import CONTROLS, IDLE, SMALL
+from lab import Refused, Typed, at_once, clear, disks, ends, machines, plugins, until, vx
+
+DATABASE, DATA, OTHERS = "shop-db", "orders", 3
+PROTECTED = ("--label", "protected=yes")
+
+page = Typed()
+
+
+def make():
+    """The database's machine and its disk, both of which say that they are
+    protected, and some machines that say nothing."""
+    data, *others = disks(1 + OTHERS)
+    vx("disk", "update", data, "--name", DATA, *PROTECTED)
+    vx("machine", "create", data, "--name", DATABASE, *PROTECTED, *SMALL, *IDLE)
+    for number, disk in enumerate(others, 1):
+        vx("machine", "create", disk, "--name", f"try-{number}", *SMALL, *IDLE)
+
+
+def stopped(machine, at):
+    try:
+        vx("machine", "stop", machine, "--force", "--wait", at=at)
+        return True
+    except Refused:
+        return False
+
+
+def away(asked):
+    """What the script does with a machine."""
+    machine, at = asked
+    until(f"{machine['name']} is stopped", lambda: stopped(machine["id"], at), seconds=300)
+    return vx("machine", "remove", machine["id"], "--disks", "all", at=at)
+
+
+def left(at):
+    """The machines a control node has, and the disks with the shop's data."""
+    of_data = vx("disk", "list", "--name", DATA, at=at)["disks"]
+    return [(one["name"], one["id"]) for one in machines(at=at)], [disk["id"] for disk in of_data]
+
+
+def round_of():
+    """Runs the script. Gives what it was refused, and what is left then."""
+    make()
+    refused = at_once(list(zip(machines(), itertools.cycle(CONTROLS))), away)
+    refused = [str(answer) for answer in refused if isinstance(answer, Refused)]
+    known = {}
+
+    def same():
+        known.update({at: left(at) for at in CONTROLS})
+        return all(of_it == known[CONTROLS[0]] for of_it in known.values())
+
+    until("every control node has the same left", same, seconds=30, but=lambda: known)
+    return refused, *known[CONTROLS[0]]
+
+
+def told_all(*words):
+    """Types a command and tells all it prints. Gives that, and whether it did
+    what it should."""
+    ended, said = page.typed(*words)
+    page.told(*(f"  {line}" for line in said))
+    return ended == 0, " ".join(said)
+
+
+clear()
+if "guard" in plugins():
+    vx("plugin", "remove", "guard")
+page.told(f"{DATABASE} and its disk, {DATA}, have the label protected=yes. {OTHERS} more machines have none.")
+page.told("A script that is to clean up removes every machine, with its disks.", "")
+refused, machines_left, data_left = nothing = round_of()
+page.told(f"Without a plugin {len(machines_left)} machines are left, and {len(data_left)} disks with the shop's data.", "")
+
+page.told("With the plugin guard:")
+installed, _ = told_all("plugin", "install", "--file", "guard.wasm")
+refused, machines_left, data_left = round_of()
+page.told(f"  The script runs again. What is left is {', '.join(name for name, _ in machines_left)}:")
+page.told(*(f"  {why}" for why in refused), "")
+kept = [name for name, _ in machines_left] == [DATABASE] and len(data_left) == 1 and len(refused) == 1
+
+database, data = machines_left[0][1] if machines_left else "", data_left[0] if data_left else ""
+page.told("Somebody takes the label off the machine, and forgets the disk:")
+told_all("machine", "update", database, "--no-labels")
+removed, why = told_all("machine", "remove", database, "--disks", "all")
+_, data_left = left(CONTROLS[0])
+kept_disk = not removed and f"disk {DATA} is protected" in why and data_left == [data]
+page.told("")
+
+page.told("And for a while nothing at all is to be removed:")
+[spare] = disks(1)
+frozen, _ = told_all("plugin", "set", "guard", "frozen=we move to another hall today")
+removed, why = told_all("disk", "remove", spare)
+kept_all = frozen and not removed and "we move to another hall today" in why
+told_all("plugin", "set", "guard", "--unset", "frozen")
+let_go, _ = told_all("disk", "remove", spare)
+
+vx("disk", "update", data, "--no-labels")
+clear()
+vx("disk", "remove", data)
+vx("plugin", "remove", "guard")
+ends(
+    "guard",
+    nothing == ([], [], []) and installed and kept and kept_disk and kept_all and let_go,
+    f"a script that removed everything left nothing without the plugin; with it {DATABASE} and its disk stayed, "
+    "and while it was frozen everything did",
+    page.whole(),
+)

@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -262,6 +263,36 @@ def install(plugin, *settings):
 
 def say(*lines):
     print(*lines, sep="\n", flush=True)
+
+
+class Typed:
+    """What a demo says that types commands as a person would: it is the demo's
+    page, too."""
+
+    def __init__(self):
+        self.lines = []
+
+    def told(self, *lines):
+        say(*lines)
+        self.lines.extend(lines)
+
+    def typed(self, *words):
+        """Says a command of vx and runs it, where the plugins are. Gives how it
+        ended, and the lines it printed."""
+        words = list(map(str, words))
+        self.told(f"  $ vx {shlex.join(words)}")
+        done = subprocess.run(
+            [LAB / "bin/vx", *words],
+            cwd=MODULES,
+            env=surroundings(CONTROLS[0]),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        return done.returncode, (done.stdout + done.stderr).rstrip().splitlines()
+
+    def whole(self):
+        return "\n".join(["```", *self.lines, "```"])
 
 
 def table(head, *rows):
