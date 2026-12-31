@@ -13,9 +13,10 @@ pub const KEPT: usize = 10_000;
 /// long lines costs its machine no more than one that writes short ones
 /// (public 3177). The bound of a kept command's own output.
 pub const KEPT_BYTES: usize = 4 << 20;
-/// The longest line kept, in bytes of its text: longer ones are cut there,
-/// after they are made text, so that bytes that are no text, each made three,
-/// are bounded as text is.
+/// The longest line kept, in bytes of its text: a longer one goes on as the
+/// next line, split at a character's edge and never inside one, nothing of it
+/// left out ([`split_at`]); bytes that are no text count as the replacement
+/// character each run of them is made, so they are bounded as text is.
 pub const LONGEST: usize = 16 * 1024;
 
 pub struct Log {
@@ -254,6 +255,58 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "a".repeat(LONGEST - 1));
         assert_eq!(lines[1], "ébbb");
+    }
+
+    /// A character that comes in two reads, the first ending a line's 16 KiB
+    /// of text but for that character, is waited for and kept whole on its
+    /// line: a line no longer than 16 KiB of text never goes on as the next
+    /// (vf-console's case).
+    #[tokio::test]
+    async fn a_character_split_across_two_reads_is_waited_for_and_kept_on_its_line() {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+        let log = Log::new(Vec::new());
+        let (reading, mut writing) = std::io::pipe().expect("a pipe");
+        let watching = reading.try_clone().expect("the read end again");
+        let pumping =
+            pump(Arc::clone(&log), Stream::Output, OwnedFd::from(reading)).expect("the pump");
+        let e = "é".as_bytes();
+        let mut first = vec![b'a'; LONGEST - 2];
+        first.push(e[0]);
+        writing.write_all(&first).expect("the first read's bytes");
+        // Until the pump has taken them: nothing of them left in the pipe.
+        let started = std::time::Instant::now();
+        loop {
+            let mut unread: libc::c_int = 0;
+            // SAFETY: FIONREAD writes the pipe's unread count to `unread`, a
+            // c_int of ours, on a descriptor this test holds open.
+            let asked =
+                unsafe { libc::ioctl(watching.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
+            assert_eq!(asked, 0, "the pipe's unread bytes are asked");
+            if unread == 0 {
+                break;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "the pump reads nothing"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        writing
+            .write_all(&[e[1], b'z', b'\n'])
+            .expect("the second read's bytes");
+        drop(writing);
+        pumping.await.expect("the pump ends");
+        let lines: Vec<String> = log.read(None).0.into_iter().map(|line| line.line).collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "{:?}",
+            lines.iter().map(String::len).collect::<Vec<_>>()
+        );
+        assert_eq!(lines[0].len(), LONGEST);
+        assert!(lines[0].ends_with('é'));
+        assert_eq!(lines[1], "z");
     }
 
     /// Text longer than a line goes on as the next lines, nothing left out.
