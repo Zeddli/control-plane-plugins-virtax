@@ -22,6 +22,8 @@ mod canonical;
 mod choices;
 #[path = "same_state/generator.rs"]
 mod generator;
+#[path = "plugins/kept.rs"]
+mod kept;
 #[path = "plugins/log.rs"]
 mod log;
 #[path = "plugins/metered.rs"]
@@ -35,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use prost::encoding::{DecodeContext, decode_key, skip_field};
 
-use log::{COUNTS, RULES, SERVICE, SPREADS};
+use log::{COUNTS, GUARDS, PROTECTED, RULES, SERVICE, SPREADS};
 use metered::{Amount, Count};
 use paths::{PATHS, Path, along, along_from, start};
 use virtax_cluster::apply::{Outcome, apply_to};
@@ -190,6 +192,11 @@ struct Seen {
     /// The changes after which some machine is on another worker than virtax
     /// would have chosen, by the kind of the change.
     chosen: BTreeMap<String, usize>,
+    /// The removals of what is protected that were refused for it, by the kind
+    /// of the change.
+    kept: BTreeMap<String, usize>,
+    /// How many things are protected at the end.
+    protected: usize,
     /// The changes that a plugin in shadow would have refused, and those with
     /// a machine it would have put elsewhere.
     in_shadow: (usize, usize),
@@ -218,15 +225,16 @@ fn noted(state: &State) -> BTreeMap<String, (u64, u64)> {
 }
 
 /// Follows the log of `seed`. What its meter says at the end is what a count
-/// beside it comes to, from the log's own times, and what the one that keeps
-/// machines apart says after every change is where they are then, whatever else
-/// the plugins of the log do meanwhile.
+/// beside it comes to, from the log's own times. What the one that keeps
+/// machines apart says after every change is where they are then. And no change
+/// takes anything away that is protected. All that holds whatever else the
+/// plugins of the log do meanwhile.
 fn seen(seed: u64) -> Seen {
     let mut seen = Seen::default();
     let mut state = start(RULES, seed);
     let id = String::from(COUNTS);
     let meter = |state: &State| state.table::<Plugins>().get(&id).cloned();
-    let spreads = String::from(SPREADS);
+    let [spreads, guards] = [SPREADS, GUARDS].map(String::from);
     let mut count: Option<Count> = None;
     for change in log::generated(seed, STEPS) {
         let kind = kind(&change);
@@ -240,6 +248,15 @@ fn seen(seed: u64) -> Seen {
             let had = had.get(&plugin).copied().unwrap_or_default();
             seen.in_shadow.0 += usize::from(refused > had.0);
             seen.in_shadow.1 += usize::from(elsewhere > had.1);
+        }
+        if before.table::<Plugins>().get(&guards).is_some() {
+            let there = kept::all(&state);
+            let mut gone = kept::protected(&before, PROTECTED);
+            gone.retain(|thing| !there.contains(thing));
+            assert!(gone.is_empty(), "{seed}: {change:?} took {gone:?}");
+        }
+        if kept::refused_by("guards", &outcome) {
+            *seen.kept.entry(kind.clone()).or_default() += 1;
         }
         if kind.contains("Plugin") {
             let (done, refused) = seen.of_plugins.entry(kind).or_default();
@@ -282,6 +299,9 @@ fn seen(seed: u64) -> Seen {
     }
     let there = services::there(&state, SERVICE);
     assert_eq!(services::says(&state, SPREADS), there, "{seed}");
+    let protected = kept::protected(&state, PROTECTED);
+    assert_eq!(kept::says(&state, GUARDS), protected, "{seed}");
+    seen.protected = protected.len();
     let meter = meter(&state).expect("a meter counts to the end");
     assert_eq!(meter.health, [], "and was told of everything");
     // Two days from the last change on, in which some machines run.
@@ -339,6 +359,13 @@ fn the_logs_have_plugins_do_all_that_a_plugin_can() {
         assert!(seen.used.len() >= 3, "{seen:?}");
     }
     let sum = |of: &dyn Fn(&Seen) -> usize| seen.iter().map(of).sum::<usize>();
+    let kept = ["RemoveMachine", "RemoveDisk", "RemovePoint"]
+        .map(|kind| sum(&|seen| seen.kept.get(kind).copied().unwrap_or_default()));
+    println!("machines, disks and points that stayed as they are protected: {kept:?}");
+    assert!(kept.iter().all(|kept| *kept >= 10), "{kept:?}");
+    let protected = sum(&|seen| seen.protected);
+    println!("{protected} things are protected at the end");
+    assert!(protected >= 10);
     let chosen = sum(&|seen| seen.chosen.values().sum());
     let said_why = sum(&|seen| seen.refused.values().map(|of| of.0).sum());
     let by_failing = sum(&|seen| seen.refused.values().map(|of| of.1).sum());
@@ -464,7 +491,7 @@ fn plugins_that_are_off_do_nothing() {
             let outcome = apply_to(&mut with, change);
             assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
         }
-        assert_eq!(with.table::<Plugins>().len(), 5);
+        assert_eq!(with.table::<Plugins>().len(), 6);
         let changes = log::asked(seed, generator::generated(seed, STEPS, RULES));
         do_the_same((without, changes.clone()), (with, changes), &OF_THE_PLUGINS);
     });

@@ -66,7 +66,7 @@ pub fn says(state: &State, plugin: &str) -> There {
 }
 
 /// The rows `plugin` answers with, on a node that holds `state`.
-fn asked(state: &State, plugin: &str, call: &str, args: &[(&str, &str)]) -> Vec<Vec<String>> {
+pub fn asked(state: &State, plugin: &str, call: &str, args: &[(&str, &str)]) -> Vec<Vec<String>> {
     let args = args.iter().map(|(name, value)| proto::PluginValue {
         name: String::from(*name),
         value: String::from(*value),

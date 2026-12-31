@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
-use lockstep_built::{CHAOS, METER, NEAR, QUOTA, SPREAD};
+use lockstep_built::{CHAOS, GUARD, METER, NEAR, QUOTA, SPREAD};
 use lockstep_host::limits;
 use lockstep_types::place::{Placing, Why, Worker, write};
 use virtax_cluster::asked::{Envelope, enclosed, opened};
@@ -151,6 +151,7 @@ pub fn installed_and_off() -> Vec<Change> {
         ("quota", QUOTA),
         ("meter", METER),
         ("spread", SPREAD),
+        ("guard", GUARD),
     ];
     all.into_iter()
         .map(|(name, module)| Change {
@@ -317,6 +318,11 @@ pub const COUNTS: &str = "plg-counts";
 pub const SPREADS: &str = "plg-spreads";
 pub const SERVICE: &str = "key-1";
 
+/// And the one that keeps what has the label [`PROTECTED`], one of those that
+/// the generator gives to things of every kind.
+pub const GUARDS: &str = "plg-guards";
+pub const PROTECTED: &str = "k1";
+
 /// [`CHAOS`] in another file: a section that says nothing is added to it.
 fn another_chaos() -> Vec<u8> {
     let name = b"edge";
@@ -333,6 +339,7 @@ enum Module {
     Quota,
     Meter,
     Spread,
+    Guard,
     /// One of [`WRITTEN`], [`REFUSERS`] or [`WATCHERS`]: its name, its hook
     /// and its body.
     Written(&'static str, &'static str, &'static str),
@@ -346,6 +353,7 @@ impl Module {
             Self::Quota => "quota",
             Self::Meter => "meter",
             Self::Spread => "spread",
+            Self::Guard => "guard",
             Self::Written(name, ..) => name,
         }
     }
@@ -358,6 +366,7 @@ impl Module {
             Self::Quota => QUOTA.to_vec(),
             Self::Meter => METER.to_vec(),
             Self::Spread => SPREAD.to_vec(),
+            Self::Guard => GUARD.to_vec(),
             Self::Written(name, hook, body) => written(name, version, hook, body),
         }
     }
@@ -418,9 +427,11 @@ impl Log {
     }
 
     fn begins(&mut self) {
-        self.one_that_counts();
+        self.one_to_the_end(COUNTS, METER, &[]);
         self.one_at_the_edge();
-        self.one_that_spreads();
+        let label = |of: &str| [("label", String::from(of))];
+        self.one_to_the_end(SPREADS, SPREAD, &label(SERVICE));
+        self.one_to_the_end(GUARDS, GUARD, &label(PROTECTED));
         self.install(Module::Near, &[]);
         self.point();
         let calm_enough = [("seed", String::from("1")), ("refuses", String::from("2"))];
@@ -453,6 +464,8 @@ impl Log {
             25..=29 => self.some_call(),
             30 => self.a_watcher_comes_and_goes(),
             31 => self.a_meter_comes_and_goes(),
+            32 => self.a_guard_comes_and_goes(),
+            33 => self.something_protected_is_to_go(),
             _ => self.some_machine_goes_on(),
         }
     }
@@ -490,28 +503,15 @@ impl Log {
         id
     }
 
-    /// Installs a meter ahead of all others, so that it is told first.
-    fn one_that_counts(&mut self) {
+    /// Installs one ahead of all those that come and go, so that it is asked
+    /// and told before them. Nothing in the log touches it.
+    fn one_to_the_end(&mut self, id: &str, module: &[u8], settings: &[(&str, String)]) {
         self.push(C::InstallPlugin(proto::InstallPlugin {
-            id: String::from(COUNTS),
-            module: METER.to_vec(),
-            settings: Vec::new(),
+            id: String::from(id),
+            module: module.to_vec(),
+            settings: set(settings),
             described: Some(model::Described {
-                name: Some(String::from("counts")),
-                ..Default::default()
-            }),
-            mode: PluginMode::On.into(),
-        }));
-    }
-
-    /// Installs a spread ahead of all others that choose workers in earnest.
-    fn one_that_spreads(&mut self) {
-        self.push(C::InstallPlugin(proto::InstallPlugin {
-            id: String::from(SPREADS),
-            module: SPREAD.to_vec(),
-            settings: set(&[("label", String::from(SERVICE))]),
-            described: Some(model::Described {
-                name: Some(String::from("spreads")),
+                name: Some(id.replace("plg-", "")),
                 ..Default::default()
             }),
             mode: PluginMode::On.into(),
@@ -736,6 +736,108 @@ impl Log {
         }));
         self.machine();
         self.goes(plugin);
+    }
+
+    /// Another guard keeps what has some label, and then everything, while
+    /// machines are to go.
+    fn a_guard_comes_and_goes(&mut self) {
+        let label = ("label", format!("key-{}", self.dice.roll(12)));
+        let plugin = self.install(Module::Guard, &[label]);
+        self.some_machine_goes();
+        self.some_machine_goes();
+        self.push(C::ConfigurePlugin(proto::ConfigurePlugin {
+            plugin: plugin.clone(),
+            set: set(&[("frozen", String::from("for now"))]),
+            unset: Vec::new(),
+        }));
+        self.some_machine_goes();
+        self.remove(plugin);
+    }
+
+    /// A disk by itself, a machine, its disk, a point of it and the disk that
+    /// is frozen in that are protected, each by its label. All of them are to
+    /// go, first with the label on and then without.
+    fn something_protected_is_to_go(&mut self) {
+        self.made += 1;
+        let [spare, machine, disk, point, frozen] =
+            ["spare", "own", "own-disk", "own-point", "own-frozen"]
+                .map(|of| format!("{of}-{}", self.made));
+        let described = |on: bool| {
+            let labels = on.then(|| (String::from(PROTECTED), String::from("yes")));
+            Some(model::Described {
+                labels: Some(model::Labels {
+                    labels: labels.into_iter().collect(),
+                }),
+                ..Default::default()
+            })
+        };
+        let labels_disk = |disk: &String, on: bool| {
+            C::UpdateDisk(proto::UpdateDisk {
+                disk: disk.clone(),
+                described: described(on),
+            })
+        };
+        let labels_machine = |on: bool| {
+            C::UpdateMachine(proto::UpdateMachine {
+                machine: machine.clone(),
+                described: described(on),
+            })
+        };
+        let goes = |disk: &String| C::RemoveDisk(proto::RemoveDisk { disk: disk.clone() });
+        let point_goes = || {
+            C::RemovePoint(proto::RemovePoint {
+                point: point.clone(),
+            })
+        };
+        let machine_goes = || {
+            C::RemoveMachine(proto::RemoveMachine {
+                machine: machine.clone(),
+            })
+        };
+
+        self.disk(&spare);
+        self.push(labels_disk(&spare, true));
+        self.push(goes(&spare));
+        self.push(labels_disk(&spare, false));
+        self.push(goes(&spare));
+
+        self.disk(&disk);
+        self.push(labels_disk(&disk, true));
+        self.create(&machine, Self::of_a_disk(&disk), "w1");
+        self.push(labels_machine(true));
+        self.transition(&machine, model::Phase::Running);
+        self.push(C::CaptureMachine(proto::CaptureMachine {
+            machine: machine.clone(),
+            point: point.clone(),
+            described: described(true),
+            disks: vec![proto::CapturedDisk {
+                name: String::from(virtax_cluster::apply::BOOT_BLOCK),
+                disk: frozen.clone(),
+                live: format!("own-live-{}", self.made),
+            }],
+            ..Default::default()
+        }));
+        self.push(labels_disk(&frozen, true));
+        self.push(point_goes());
+        self.push(C::UpdatePoint(proto::UpdatePoint {
+            point: point.clone(),
+            described: described(false),
+        }));
+        self.push(point_goes());
+        self.push(labels_disk(&frozen, false));
+        self.push(point_goes());
+
+        self.push(C::StopMachine(proto::StopMachine {
+            machine: machine.clone(),
+            ..Default::default()
+        }));
+        self.transition(&machine, model::Phase::Stopped);
+        self.push(machine_goes());
+        self.push(labels_machine(false));
+        self.push(machine_goes());
+        self.push(goes(&disk));
+        self.push(labels_disk(&disk, false));
+        self.push(goes(&disk));
     }
 
     fn call(&mut self, plugin: String, call: &str, args: &[(&str, String)]) {
@@ -1036,6 +1138,21 @@ impl Log {
             self.transition(&id, model::Phase::Running);
         }
         self.machines.push(id);
+    }
+
+    /// One of those machines is stopped and removed, and then its disk.
+    fn some_machine_goes(&mut self) {
+        let Some(machine) = self.dice.of(&self.machines).cloned() else {
+            return;
+        };
+        self.push(C::StopMachine(proto::StopMachine {
+            machine: machine.clone(),
+            ..Default::default()
+        }));
+        self.transition(&machine, model::Phase::Stopped);
+        let disk = machine.replace("own-", "own-disk-");
+        self.push(C::RemoveMachine(proto::RemoveMachine { machine }));
+        self.push(C::RemoveDisk(proto::RemoveDisk { disk }));
     }
 
     /// One of those machines stops, starts, hibernates, wakes or moves, or is
