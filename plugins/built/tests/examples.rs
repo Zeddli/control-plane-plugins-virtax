@@ -11,7 +11,7 @@ use lockstep_host::{
 use lockstep_types::place::{Placing, Why, Worker, write};
 use lockstep_types::{
     Action, Admit, Answer, Call, Disk, DiskAltered, Events, Init, Kind, Label, LabelTotal, Machine,
-    MachineAltered, Phase, Step, Total, Value, Verdict, WorkerNode,
+    MachineAltered, Phase, Point, PointAltered, Step, Total, Value, Verdict, WorkerNode,
 };
 use prost::Message;
 
@@ -695,6 +695,16 @@ fn quota_reads_the_most_it_is_told_with_fuel_to_spare() {
 
 /// The input for a change that removes a disk with the label `label`.
 fn removes(label: &str) -> Vec<u8> {
+    Admit {
+        action: Action::RemoveDisk.into(),
+        disks: vec![goes(label)],
+        ..Admit::default()
+    }
+    .encode_to_vec()
+}
+
+/// A disk with the label `label` that is gone after a change.
+fn goes(label: &str) -> DiskAltered {
     let disk = Disk {
         id: String::from("dsk_1"),
         name: String::from("orders"),
@@ -704,15 +714,10 @@ fn removes(label: &str) -> Vec<u8> {
         }],
         ..Disk::default()
     };
-    Admit {
-        action: Action::RemoveDisk.into(),
-        disks: vec![DiskAltered {
-            before: Some(disk),
-            after: None,
-        }],
-        ..Admit::default()
+    DiskAltered {
+        before: Some(disk),
+        after: None,
     }
-    .encode_to_vec()
 }
 
 #[test]
@@ -735,6 +740,35 @@ fn guard_keeps_what_is_protected() {
         Some("disk orders stays, as everything does for now: we move today")
     );
     assert_eq!(admitted(&guard, &creates(&["blue"]), &frozen).0, None);
+}
+
+/// A point goes with the disks that are frozen in it. One of them that is
+/// protected keeps it, and so do some that the plugin is not told of.
+#[test]
+fn guard_keeps_a_point_for_the_disks_in_it() {
+    let guard = Plugin::new(GUARD).expect("guard");
+    let refused = |label: &str, left_out: u32| {
+        let point = Point {
+            id: String::from("pnt_1"),
+            ..Point::default()
+        };
+        let change = Admit {
+            action: Action::RemovePoint.into(),
+            points: vec![PointAltered {
+                before: Some(point),
+                after: None,
+            }],
+            disks: vec![goes(label)],
+            left_out,
+            ..Admit::default()
+        };
+        admitted(&guard, &change.encode_to_vec(), &settings(&[])).0
+    };
+    assert_eq!(refused("team", 0), None);
+    let why = refused("protected", 0).expect("it is refused");
+    assert!(why.starts_with("disk orders is protected"), "{why}");
+    let why = refused("team", 1).expect("it is refused");
+    assert!(why.ends_with("and one of them may be protected"), "{why}");
 }
 
 /// The largest machine can be removed, and with the longest label in the way

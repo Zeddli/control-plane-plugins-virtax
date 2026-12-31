@@ -100,6 +100,7 @@ disk  dsk_0b9f37c2e15a4d6b9e70  orders  yes
 - Any value protects, but `no` and `false`. With `label=keep` it goes by another label.
 - `vx disk update --label` puts the labels it is given in place of all that the disk has: name the others, too.
 - A machine and its disks are removed one after the other. So a disk that is protected stays when its machine goes, and a machine that is protected can still be stopped.
+- A point takes the disks along that are frozen in it, and stays while one of them is protected.
 - `vx plugin set guard "frozen=we move to the new hall today"` has nothing removed at all, and whoever tries is told that. `vx plugin set guard --unset frozen` ends it.
 
 A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off, and whoever may remove a disk may take its label off.

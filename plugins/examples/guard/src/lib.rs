@@ -3,7 +3,8 @@
 //! A machine, a disk or a point with the label `protected` is not removed, and
 //! whoever tries is told why. The label has to come off first, which is a
 //! change of its own. Any value protects but `no` and `false`. A disk that has
-//! the label stays when its machine goes.
+//! the label stays when its machine goes. A point goes with the disks that are
+//! frozen in it, so it stays while one of them has the label.
 //!
 //! While the setting `frozen` is set nothing is removed at all, and its text
 //! is what whoever tries is told.
@@ -68,6 +69,12 @@ fn admit(change: &Admit, cluster: &Cluster) -> Verdict {
                 "{thing} is protected: its label {label}={value} has to come off first"
             );
         }
+    }
+    // Of the disks that go with a point a change tells as many as fit.
+    if change.action() == Action::RemovePoint && change.left_out > 0 {
+        return refuse!(
+            "more disks would go with this point than can be looked at, and one of them may be protected"
+        );
     }
     Verdict::Allow
 }
