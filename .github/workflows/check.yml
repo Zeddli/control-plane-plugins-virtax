@@ -252,7 +252,7 @@ jobs:
             release/{assemble-test,install-virtax-install-test,python-for-test} \
             guest/linux/carries-test \
             worker/try/rollout-{module,record,replay,control-record,gate,large,lists,speaker,rules,controls,shipped}-test \
-            worker/try/{leftover-layers,behind,control-round-trip}-test; do
+            worker/try/{leftover-layers,fork-flows,behind,control-round-trip}-test; do
             echo "::group::$script"
             if "$script" </dev/null >"$RUNNER_TEMP/said" 2>&1; then
               cat "$RUNNER_TEMP/said"
