@@ -21,6 +21,7 @@ It reads the cluster as it is at that place in the log, its own settings and its
 | [`near`](examples/near/src/lib.rs) | Puts a machine on the worker that has the memory it shares with others of the same point |
 | [`quota`](examples/quota/src/lib.rs) | Limits the machines, the processors and the memory a team may have |
 | [`meter`](examples/meter/src/lib.rs) | Adds up the memory and the processor time each team uses |
+| [`spread`](examples/spread/src/lib.rs) | Keeps the machines of one service on different workers, so that no worker takes all of it down |
 | [`chaos`](examples/chaos/src/lib.rs) | Misbehaves in every way a plugin can. It is for the tests |
 
 Build them, and check one with no cluster:
@@ -64,6 +65,23 @@ vx plugin set quota default.machines=5 default.memory=32GiB
 - `label=owner` has another label say whose a machine is, with `quota` and `meter` alike.
 
 `near` keeps the machines of one point together while their worker has room, so they are lost together, too. With `vx plugin set near except=service` it leaves every machine that has a `service` label to the next plugin and to virtax.
+
+`spread` goes by that label. It puts a machine on the worker that has the fewest machines of its service, and of several such workers on the one virtax itself would take:
+
+```
+$ vx plugin install --file spread.wasm
+$ vx machine create dsk_0b9f37c2e15a4d6b9e70 --label service=web
+$ vx plugin call spread services
+SERVICE  MACHINES  WORKERS  MOST ON ONE
+db       3         2        2
+web      4         4        1
+```
+
+- `MOST ON ONE` is how many of a service are lost at most with one worker. `vx plugin call spread workers service=web` says which workers it is on.
+- Of the plugins that choose a worker, the one installed first is asked first, and the first that has an opinion decides. So install `spread` before `near`, or have `near` leave those machines alone.
+- It chooses when a machine is placed, and moves none. Several that waited for room and are placed at once do not see each other.
+- Two teams that both say `web` are one service to it. With `label=app` it goes by another label.
+- When it is installed it counts the machines that are there already. Its fuel lasts for some 5,000.
 
 A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off.
 

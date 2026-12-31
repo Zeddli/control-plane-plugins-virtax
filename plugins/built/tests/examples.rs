@@ -4,24 +4,27 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use lockstep_built::{CHAOS, METER, NEAR, QUOTA};
+use lockstep_built::{CHAOS, METER, NEAR, QUOTA, SPREAD};
 use lockstep_host::{
     CallKind, Cluster, Failure, Held, Hook, Placed, Plugin, Ran, Unfit, Wrote, limits,
 };
 use lockstep_types::place::{Placing, Why, Worker, write};
 use lockstep_types::{
     Action, Admit, Answer, Call, Events, Init, Kind, Label, LabelTotal, Machine, MachineAltered,
-    Phase, Step, Total, Value, Verdict,
+    Phase, Step, Total, Value, Verdict, WorkerNode,
 };
 use prost::Message;
 
-/// A cluster of which a plugin sees its settings, its own rows, and what the
-/// machines of each team come to: `total` for one that is not named.
+/// A cluster of which a plugin sees its settings, its own rows, its machines
+/// and workers, encoded, and what the machines of each team come to: `total`
+/// for one that is not named.
 #[derive(Default)]
 struct Settings {
     of: BTreeMap<&'static str, String>,
     total: Total,
     teams: BTreeMap<String, Total>,
+    machines: BTreeMap<String, Vec<u8>>,
+    workers: BTreeMap<String, Vec<u8>>,
     rows: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
@@ -53,7 +56,7 @@ impl Cluster for Settings {
         let teams = self.teams.iter();
         let teams =
             teams.filter(move |(team, _)| kind == Kind::LabelTotal && team.as_str() > after);
-        Box::new(teams.map(|(team, total)| {
+        let teams = teams.map(|(team, total)| {
             let total = LabelTotal {
                 value: team.clone(),
                 machines: total.machines,
@@ -61,7 +64,16 @@ impl Cluster for Settings {
                 memory: total.memory,
             };
             Some((team.clone(), total.encode_to_vec()))
-        }))
+        });
+        let things = match kind {
+            Kind::Machine => Some(&self.machines),
+            Kind::Worker => Some(&self.workers),
+            _ => None,
+        };
+        let after = (Bound::Excluded(after), Bound::Unbounded);
+        let things = things.map(|things| things.range::<str, _>(after));
+        let things = things.into_iter().flatten();
+        Box::new(teams.chain(things.map(|(id, thing)| Some((id.clone(), thing.clone())))))
     }
 
     fn total(&self, _: &str, team: &str) -> Total {
@@ -154,6 +166,7 @@ fn virtax_takes_every_example() {
         (NEAR, "near", 32 << 10),
         (QUOTA, "quota", 64 << 10),
         (METER, "meter", 128 << 10),
+        (SPREAD, "spread", 128 << 10),
         (CHAOS, "chaos", 256 << 10),
     ] {
         let plugin = Plugin::new(module).expect(name);
@@ -234,6 +247,184 @@ fn near_chooses_among_ten_thousand_workers_with_fuel_to_spare() {
         let more = looks.fuel - ran.fuel;
         println!("  and {more} to look for a label");
         assert!(more < limits::fuel::PLACE / 20, "{more} fuel");
+    }
+}
+
+/// A machine of `service`, on this worker when there is one.
+fn of_service(id: usize, service: &str, on: Option<&str>) -> Machine {
+    Machine {
+        id: format!("mch_{id:020x}"),
+        name: format!("machine-{id}"),
+        labels: [
+            ("env", "production"),
+            ("service", service),
+            ("team", "blue"),
+        ]
+        .map(|(key, value)| Label {
+            key: String::from(key),
+            value: String::from(value),
+        })
+        .to_vec(),
+        cpus: 2,
+        memory: 4 * GIB,
+        wanted: Phase::Running.into(),
+        on: on.map(String::from),
+        ..Machine::default()
+    }
+}
+
+/// `spread` installed in a cluster that has these machines, and the workers
+/// they are on.
+fn spread_over(spread: &Plugin, machines: impl IntoIterator<Item = Machine>) -> (Settings, u64) {
+    let mut of = Settings::default();
+    for machine in machines {
+        if let Some(name) = machine.on.clone() {
+            let worker = WorkerNode {
+                name: name.clone(),
+                ..WorkerNode::default()
+            };
+            of.workers.insert(name, worker.encode_to_vec());
+        }
+        of.machines
+            .insert(machine.id.clone(), machine.encode_to_vec());
+    }
+    let init = Init {
+        step: Step::Installed.into(),
+        ..Init::default()
+    };
+    let ran = spread.init(&init.encode_to_vec(), &of).expect("it runs");
+    assert_eq!(ran.answer, Ok(Verdict::default()));
+    of.takes(ran.wrote);
+    (of, ran.fuel)
+}
+
+#[test]
+fn spread_puts_a_machine_where_the_fewest_of_its_service_are() {
+    let spread = Plugin::new(SPREAD).expect("spread");
+    let on = [Some("000"), Some("000"), Some("002"), Some("001"), None];
+    let machines = on.iter().zip(0..);
+    let (of, _) = spread_over(&spread, machines.map(|(on, at)| of_service(at, "web", *on)));
+    let place = |service: &str, workers: usize| {
+        let input = input_for(&of_service(9, service, None), workers, 3, 7);
+        asked_of(&spread, workers, &input, &of).answer
+    };
+    // Worker 0 has nothing given and 2 has more than 1, and so on: but 0 has
+    // two of the service, 1 and 2 have one each, and 3 has none.
+    assert_eq!(place("web", 4), Ok(Placed::On(3)));
+    assert_eq!(place("web", 3), Ok(Placed::On(2)));
+    assert_eq!(place("api", 4), Ok(Placed::NoOpinion));
+    let services = calls(&spread, CallKind::Query, &called("services", 0, &[]), &of);
+    assert_eq!(rows(services), ["web 4 3 2"]);
+    let web = called("workers", 0, &[("service", "web")]);
+    let workers = calls(&spread, CallKind::Query, &web, &of);
+    assert_eq!(rows(workers), ["000 2", "001 1", "002 1"]);
+}
+
+/// Ten thousand workers, and at the worst each is one that virtax would rather
+/// take than all before it, while thousands have machines of the service: as
+/// many as the row of one can name.
+#[test]
+fn spread_chooses_among_ten_thousand_workers_with_fuel_to_spare() {
+    let spread = Plugin::new(SPREAD).expect("spread");
+    for (workers, long, have_some) in [
+        (3, 10, 2),
+        (1_000, 10, 20),
+        (10_000, 10, 3),
+        (10_000, 10, 4_000),
+        (10_000, 63, 900),
+    ] {
+        let machines =
+            (0..have_some).map(|at| of_service(at, "web", Some(&format!("{at:0long$}"))));
+        let (of, _) = spread_over(&spread, machines);
+        let mut machine = largest("");
+        machine.labels[62] = of_service(0, "web", None).labels.remove(1);
+        let names: Vec<String> = (0..workers).map(|at| format!("{at:0long$}")).collect();
+        for better_and_better in [false, true] {
+            let candidates: Vec<Worker<'_>> = names
+                .iter()
+                .zip(0u64..)
+                .map(|(name, at)| Worker {
+                    name,
+                    memory: 64 * GIB,
+                    given: match better_and_better {
+                        true => 64 * GIB - at,
+                        false => (at * 37 % 64) * GIB,
+                    },
+                    ..Worker::default()
+                })
+                .collect();
+            let placing = Placing {
+                why: Why::Create,
+                cpus: 2,
+                memory: GIB,
+                view: &machine.encode_to_vec(),
+            };
+            let input = write(&placing, &candidates).expect("short enough");
+            let ran = asked_of(&spread, workers, &input, &of);
+            println!(
+                "{workers} workers, names of {long}, {have_some} have some, each better: {better_and_better}: {} fuel",
+                ran.fuel
+            );
+            assert!(matches!(ran.answer, Ok(Placed::On(_))), "{:?}", ran.answer);
+            assert!(ran.fuel < limits::fuel::PLACE * 9 / 10, "{} fuel", ran.fuel);
+        }
+    }
+}
+
+/// It goes through every machine there is when it is installed, and when it is
+/// turned on again.
+#[test]
+fn spread_counts_five_thousand_machines_with_fuel_to_spare() {
+    let spread = Plugin::new(SPREAD).expect("spread");
+    for (machines, services) in [(1_000, 1), (3_000, 3_000), (5_000, 1_000)] {
+        let each = (0..machines).map(|at| {
+            let service = format!("service-{}", at * 7 % services);
+            of_service(at, &service, Some(&format!("worker-{:05}", at % 1_000)))
+        });
+        let (of, fuel) = spread_over(&spread, each);
+        println!(
+            "{machines} machines of {services} services: {fuel} fuel, {:?}",
+            of.held()
+        );
+        assert!(fuel < limits::fuel::INIT * 9 / 10, "{fuel} fuel");
+        assert_eq!(of.rows.len(), services + 1);
+        // It was off for a while, and counts all of them anew.
+        let init = Init {
+            step: Step::TurnedOn.into(),
+            off_since: Some(1),
+            ..Init::default()
+        };
+        let ran = spread.init(&init.encode_to_vec(), &of).expect("it runs");
+        println!("  and anew: {} fuel", ran.fuel);
+        assert_eq!(ran.answer, Ok(Verdict::default()));
+        assert!(ran.fuel < limits::fuel::INIT * 9 / 10, "{} fuel", ran.fuel);
+        // As many as a change can tell of, all of one service or each of its own.
+        for one in [true, false] {
+            let mut change = Events::default();
+            for at in 0.. {
+                let service = match one {
+                    true => String::from("service-1"),
+                    false => format!("service-{}", at % services),
+                };
+                let machine = of_service(at, &service, Some("worker-00001"));
+                change.machines.push(MachineAltered {
+                    before: None,
+                    after: Some(machine),
+                });
+                if change.encoded_len() > limits::ALTERED {
+                    change.machines.pop();
+                    break;
+                }
+            }
+            let ran = tells(&spread, &change.encode_to_vec(), &of);
+            println!(
+                "  a change of {} machines: {} fuel",
+                change.machines.len(),
+                ran.fuel
+            );
+            assert_eq!(ran.answer, Ok(()));
+            assert!(ran.fuel < limits::fuel::EVENT * 9 / 10, "{} fuel", ran.fuel);
+        }
     }
 }
 
