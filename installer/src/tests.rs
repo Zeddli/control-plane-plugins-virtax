@@ -1708,3 +1708,23 @@ fn one_file_written_two_ways_is_one_file() {
     ))
     .expect("two files");
 }
+
+/// A dead_after under three of a node's reports is refused in its words; 30
+/// and more are taken.
+#[test]
+fn a_dead_after_under_three_reports_is_refused() {
+    for seconds in [0, 5, 29] {
+        let input = format!("[cluster]\ndead_after = {seconds}\n\n{}", controls(1));
+        let error = ClusterSpec::parse(&input).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cluster.dead_after = {seconds} is less than 30 seconds: a worker or an ingress node reports every ten seconds, and one under three reports would be found dead between two of them"
+            )
+        );
+    }
+    for seconds in [30, 90] {
+        let input = format!("[cluster]\ndead_after = {seconds}\n\n{}", controls(1));
+        ClusterSpec::parse(&input).expect("taken");
+    }
+}
