@@ -16,7 +16,7 @@ import pytest
 
 import virtax
 from virtax._async import _wire as asyncio_wire
-from virtax._proto.virtax.control import fs_pb2
+from virtax._proto.virtax.control import fs_pb2, inside_pb2
 from virtax._proto.virtax.machine import model_pb2
 from virtax._sync import _wire as blocking_wire
 
@@ -202,3 +202,41 @@ def test_the_asyncio_read_gives_it_up_too(held: threading.Event) -> None:
 
 async def _all(items: AsyncIterator[T]) -> list[T]:
     return [item async for item in items]
+
+
+LOGS = "virtax.control.inside.Inside/Logs"
+
+
+def a_line_then_nothing(let_go: threading.Event) -> Callable[[bytes, grpc.ServicerContext], Iterator[object]]:
+    def answer(request: bytes, context: grpc.ServicerContext) -> Iterator[object]:
+        yield inside_pb2.Line(line="first")
+        let_go.wait(30)
+
+    return answer
+
+
+def test_logs_not_followed_are_due_at_once(held: threading.Event) -> None:
+    with serving() as (fake, at), virtax.Client(at) as client:
+        fake.answer(LOGS, a_line_then_nothing(held))
+
+        def read() -> list[object]:
+            with client.inside.logs("mch_1") as lines:
+                return list(lines)
+
+        with pytest.raises(virtax.Unavailable) as failed:
+            within(5, read)
+        lost(failed.value)
+
+
+def test_logs_followed_wait_by_design(held: threading.Event) -> None:
+    async def run() -> None:
+        with serving() as (fake, at):
+            fake.answer(LOGS, a_line_then_nothing(held))
+            async with virtax.AsyncClient(at) as client:
+                lines = await client.inside.logs("mch_1", follow=True)
+                async with lines:
+                    assert (await lines.__anext__()).line == "first"
+                    with pytest.raises(asyncio.TimeoutError):
+                        await asyncio.wait_for(lines.__anext__(), BOUND * 4)
+
+    asyncio.run(run())

@@ -474,13 +474,14 @@ class AsyncInside:
         self, machine: MachineRef, *, follow: bool | None = None, tail: int | None = None
     ) -> AsyncStream[Line]:
         """What the machine's command has written since the machine started, or only its last `tail` lines, and
-        then, with `follow`, each line as it is written."""
+        then, with `follow`, each line as it is written. Without `follow` each line is due at once, within 60 s;
+        followed, the stream waits by design."""
         request = inside_pb2.LogsRequest(machine=ref(machine, "machine"))
         if follow is not None:
             request.follow = _given.flag("follow", follow)
         if tail is not None:
             request.tail = _given.uint32("tail", tail)
-        return await self._wire.stream(LOGS, request, lambda line: decode(Line, line))
+        return await self._wire.stream(LOGS, request, lambda line: decode(Line, line), due=follow is not True)
 
     async def call(self, machine: MachineRef, service: ServiceName | str, method: str) -> AsyncChunks:
         """One call to an operation of a guest service the machine has; the service opens no network port for it.
