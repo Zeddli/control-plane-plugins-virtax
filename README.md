@@ -1,6 +1,8 @@
 # Control-plane plugins for virtax
 
-**This is a changed copy of [virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25), not virtax's own repository.** It is a hackathon entry. Working name: Lockstep.
+**This is a changed copy of [virtax v0.1.28](https://github.com/boxd-sh/virtax/tree/v0.1.28), not virtax's own repository.** It is a hackathon entry. Working name: Lockstep.
+
+**On 31 December 2026 it moved from virtax 0.1.25 to 0.1.28.** The figures on these pages were measured before that, and are being measured again.
 
 virtax [works on](#what-we-are-working-on-next) plugins for placement, custom API endpoints and metering next. This entry has all three, for its control plane.
 
@@ -18,11 +20,11 @@ Three come with it. This is what they did on 39 real clusters, each started anew
 
 - **A node of virtax's own 0.1.25 stays out.** It knows no plugins. Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
 - **What it costs:** a node needs 184 to 393 µs to make a machine on GitHub's AMD processors, and each of the three plugins adds 11 to 31 % to that. On Intel ones it needs about 250 µs, and each adds 51 to 62 %. [The figures](plugins/README.md#what-it-costs).
-- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.25, and virtax's own tests of all that is changed here pass. [What was run](plugins/README.md#virtaxs-own-tests).
+- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.28, and virtax's own tests of all that is changed here pass. [What was run](plugins/README.md#virtaxs-own-tests).
 - **A plugin can be tried first.** In shadow it is asked like any other, and its answers do not count: `vx plugin get` says [what it would have refused](plugins/README.md#trying-one).
 - **Programs use them, too:** `client.plugin` in the TypeScript SDK ([an example](sdk/typescript/examples/plugins.ts)) and `client.plugins()` in the Rust crate.
 - **Not in it:** plugins for virtax's other layers (ingress, worker, network, storage).
-- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.25` (`git diff v0.1.25`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.28` (`git diff v0.1.28`). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
 To build the examples and check one on your own computer, with Rust and a C compiler and no cluster:
 

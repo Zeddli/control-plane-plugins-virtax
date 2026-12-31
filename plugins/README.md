@@ -168,11 +168,14 @@ All of them are in [`limits.rs`](host/src/limits.rs), with the reasons. They are
 
 The claim is one sentence: the same log gives the same state on every node, whatever a plugin does. Each of these can be run again.
 
+**On 31 December 2026 this copy moved from virtax 0.1.25 to 0.1.28.** What was measured before that, here and under [What it costs](#what-it-costs), is being measured again.
+
 | What | How | Where |
 | --- | --- | --- |
 | Every way to a state leads to the same one | Four logs of thousands of changes, in which plugins are installed, changed, fail and are removed: applied once, repeated on a spare copy, and by a node that starts again every few changes. The states are compared after every change | [`plugins.rs`](../cluster/tests/plugins.rs) |
 | So does every build | Eight such logs on x86-64 and arm64, by an optimised build and by one with its checks: the four came to the same after each of 53,375 changes | [`agree.yml`](../.github/workflows/agree.yml), with [`one_log.rs`](../cluster/examples/one_log.rs) |
 | A plugin that is only tried changes nothing | Each of the four logs with all of its plugins in shadow, beside the same log with all of them off: what differs is what the cluster keeps of the plugins themselves | [`plugins.rs`](../cluster/tests/plugins.rs) |
+| A cluster takes up what is new in virtax, and its plugins stay as they are | In the middle of each of the four logs, with plugins on, a cluster of the build before this one goes from its rules to this one's. Every way to a state still leads to the same one, and the plugins keep their settings and rows | [`plugins.rs`](../cluster/tests/plugins.rs), [`admit_tests.rs`](../cluster/src/apply/plugin/admit_tests.rs) |
 | Nodes that agree over the network come to the same | Three control nodes, of which a follower and then the leader is stopped and started again, and a worker that joins late and is sent the whole state | [`plugins_nodes.rs`](../cluster/tests/plugins_nodes.rs) |
 | These tests would notice | What keeps nodes the same is taken away, one thing at a time, and each time they fail | [`plugins_planted.rs`](../cluster/tests/plugins_planted.rs) |
 | A node that cannot run a plugin does not guess | It stops and says so, the others go on, and it catches up | the same |
@@ -248,7 +251,7 @@ What 16 clients see that make machines at once, through three control nodes on t
 
 - The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use that computer as well, which is why the rounds differ.
 - Every call gets a new memory, which the node clears first. So a plugin should ask for no more than it needs: its `build.rs` says how much.
-- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.25.
+- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.28.
 
 [`cost.yml`](../.github/workflows/cost.yml) measures it whenever code is pushed.
 
