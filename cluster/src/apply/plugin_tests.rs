@@ -322,7 +322,7 @@ fn a_plugin_is_kept_with_what_its_module_says_of_itself() {
     let answer: proto::KeptPlugin = done(install(
         &mut state,
         proto::InstallPlugin {
-            settings: vec![setting("owner", "ops"), setting("full_at", "90")],
+            settings: vec![setting("full_at", "90"), setting("except", "service")],
             described: Some(model::Described {
                 tags: Some(model::Tags {
                     tags: vec![String::from("placement")],
@@ -341,12 +341,15 @@ fn a_plugin_is_kept_with_what_its_module_says_of_itself() {
     assert_eq!(kept.order, 1);
     assert_eq!(
         kept.settings,
-        [setting("full_at", "90"), setting("owner", "ops")],
+        [setting("except", "service"), setting("full_at", "90")],
         "by key"
     );
     let manifest = kept.manifest.as_ref().expect("a manifest");
-    assert_eq!(manifest.hooks, [i32::from(PluginHook::Place)]);
-    assert_eq!(manifest.settings.len(), 1);
+    assert_eq!(
+        manifest.hooks,
+        [PluginHook::Init, PluginHook::Place].map(i32::from)
+    );
+    assert_eq!(manifest.settings.len(), 2);
     assert_eq!(kept.module, lockstep_host::digest(NEAR));
     let module = state
         .table::<PluginModules>()

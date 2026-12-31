@@ -1,7 +1,7 @@
 //! The `place` hook: which worker a machine goes on.
 
 use lockstep_types::place::Input;
-use lockstep_types::{Machine, Read};
+use lockstep_types::{Machine, Read, label_of};
 
 /// One worker the machine fits on.
 pub use lockstep_types::place::Candidate as Worker;
@@ -41,6 +41,13 @@ impl<'a> Place<'a> {
     #[must_use]
     pub fn memory(&self) -> u64 {
         self.input.memory()
+    }
+
+    /// The value of the machine's label `key`. It is read where it lies, for a
+    /// small part of what the whole [`machine`](Self::machine) costs.
+    #[must_use]
+    pub fn label(&self, key: &str) -> Option<&'a str> {
+        label_of(self.input.view(), key)
     }
 
     /// The machine: its name, its labels and the rest. It is read anew by

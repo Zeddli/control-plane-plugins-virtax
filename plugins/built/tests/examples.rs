@@ -151,7 +151,7 @@ fn asked_of(plugin: &Plugin, workers: usize, input: &[u8], of: &Settings) -> Ran
 #[test]
 fn virtax_takes_every_example() {
     for (module, name, most) in [
-        (NEAR, "near", 8 << 10),
+        (NEAR, "near", 32 << 10),
         (QUOTA, "quota", 64 << 10),
         (METER, "meter", 128 << 10),
         (CHAOS, "chaos", 256 << 10),
@@ -174,6 +174,12 @@ fn near_puts_a_machine_beside_its_memory() {
     // At full_at 0 every worker given anything is full: 0 is still not.
     let ran = asked(&near, 20, 3, &settings(&[("full_at", "0")]));
     assert_eq!(ran.answer, Ok(Placed::On(0)));
+    // One that has the label an operator names is none of its business.
+    let except = settings(&[("except", "team")]);
+    assert_eq!(asked(&near, 20, 3, &except).answer, Ok(Placed::On(0)));
+    let labelled = input_for(&largest("worker-1"), 20, 3, 7);
+    let ran = asked_of(&near, 20, &labelled, &except);
+    assert_eq!(ran.answer, Ok(Placed::NoOpinion));
 }
 
 /// The largest machine there can be: as many labels and tags as one may have,
@@ -221,6 +227,13 @@ fn near_chooses_among_ten_thousand_workers_with_fuel_to_spare() {
         );
         assert_eq!(ran.answer, Ok(Placed::On(0)), "{workers} workers");
         assert!(ran.fuel < limits::fuel::PLACE * 9 / 10, "{} fuel", ran.fuel);
+        // To look through as many labels as there can be takes little of it.
+        let except = settings(&[("except", "none of its labels")]);
+        let looks = asked_of(&near, workers, &input, &except);
+        assert_eq!(looks.answer, ran.answer);
+        let more = looks.fuel - ran.fuel;
+        println!("  and {more} to look for a label");
+        assert!(more < limits::fuel::PLACE / 20, "{more} fuel");
     }
 }
 

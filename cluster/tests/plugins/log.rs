@@ -541,8 +541,9 @@ impl Log {
         }
         match self.dice.roll(8) {
             0 => {
-                let full_at = self.dice.roll(120).to_string();
-                self.install(Module::Near, &[("full_at", full_at)]);
+                let full_at = ("full_at", self.dice.roll(120).to_string());
+                let except = ("except", format!("key-{}", self.dice.roll(12)));
+                self.install(Module::Near, &[full_at, except]);
             }
             1 | 2 => {
                 let refuses = ("refuses", self.dice.roll(8).to_string());

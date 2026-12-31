@@ -15,6 +15,11 @@
 //!
 //! Where the first worker has none of that memory, the plugin has no opinion:
 //! virtax's own order finds the same one.
+//!
+//! So the machines of one point are together on one worker while it has room,
+//! and are lost together with it. Machines that must not be have a label, any
+//! that the setting `except` names, and the plugin has no opinion on them: the
+//! next plugin is asked, and then virtax.
 
 #![no_std]
 
@@ -25,15 +30,37 @@ use lockstep_plugin::prelude::*;
 plugin! {
     name: "near",
     about: "Puts a machine beside the memory it shares",
-    hooks: { place },
+    hooks: { init, place },
     settings: {
         "full_at": "The percentage of its memory a worker may have given before others come first: 85 when it is not set",
+        "except": "A label: machines that have it, whatever its value, are left to the next plugin and to virtax",
     },
 }
 
 const FULL_AT: u64 = 85;
 
+/// Refuses settings it could not go by: one with a typing mistake would be as
+/// if it were not set, and nobody would know.
+fn init(init: &Init, _: &Cluster) -> Verdict {
+    for Label { key, value } in &init.settings {
+        match key.as_str() {
+            "full_at" if Setting::of(value).percent().is_none() => {
+                return refuse!("full_at must be a percentage such as 85, not {value:?}");
+            }
+            "except" if value.is_empty() => return refuse!("except names no label"),
+            "full_at" | "except" => {}
+            _ => return refuse!("there is no setting {key}: there are full_at and except"),
+        }
+    }
+    Verdict::Allow
+}
+
 fn place<'a>(asked: &Place<'a>, cluster: &Cluster) -> Option<Worker<'a>> {
+    if let Some(except) = cluster.setting("except").text()
+        && asked.label(except).is_some()
+    {
+        return None;
+    }
     let full_at = cluster.setting("full_at").percent().unwrap_or(FULL_AT);
     // Most workers have none of the memory, and one look at each is all they
     // cost. Of two that are equal the first that is listed stays, as with
@@ -70,7 +97,8 @@ fn fuller(one: &Worker<'_>, other: &Worker<'_>, full_at: u64) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use lockstep_plugin::trial::{On, Trial};
+    use lockstep_plugin::prelude::*;
+    use lockstep_plugin::trial::{On, Trial, running};
 
     const GIB: u64 = 1 << 30;
 
@@ -126,6 +154,44 @@ mod tests {
         assert_eq!(on("lots").as_deref(), Some("half"), "no percentage: 85");
         assert_eq!(on("0").as_deref(), Some("empty"));
         assert_eq!(on("500").as_deref(), Some("half"));
+    }
+
+    #[test]
+    fn a_machine_that_is_an_exception_is_left_to_the_next() {
+        let on = |labels: &[(&str, &str)]| {
+            Trial::new()
+                .setting("except", "service")
+                .machine(running("m1", labels), Why::Create)
+                .worker(worker("empty", 0, 0))
+                .worker(worker("has-it", 20, 4))
+                .place(super::place)
+        };
+        assert_eq!(on(&[("service", "web"), ("team", "blue")]), None);
+        assert_eq!(on(&[("service", "")]), None, "whatever its value");
+        assert_eq!(on(&[("team", "service")]).as_deref(), Some("has-it"));
+        assert_eq!(on(&[]).as_deref(), Some("has-it"));
+    }
+
+    #[test]
+    fn settings_nobody_could_go_by_are_refused() {
+        let init = |key: &str, value: &str| Trial::new().setting(key, value).init(super::init);
+        assert_eq!(Trial::new().init(super::init), Verdict::Allow);
+        for (key, value) in [
+            ("full_at", "50"),
+            ("full_at", "50 %"),
+            ("except", "service"),
+        ] {
+            assert_eq!(init(key, value), Verdict::Allow, "{key}={value}");
+        }
+        assert_eq!(
+            init("full_at", "lots"),
+            refuse!("full_at must be a percentage such as 85, not \"lots\"")
+        );
+        assert_eq!(init("except", ""), refuse!("except names no label"));
+        assert_eq!(
+            init("ful_at", "50"),
+            refuse!("there is no setting ful_at: there are full_at and except")
+        );
     }
 
     #[test]

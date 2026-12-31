@@ -63,6 +63,8 @@ vx plugin set quota default.machines=5 default.memory=32GiB
 - `team.blue.machines=unlimited` takes the default off a team.
 - `label=owner` has another label say whose a machine is, with `quota` and `meter` alike.
 
+`near` keeps the machines of one point together while their worker has room, so they are lost together, too. With `vx plugin set near except=service` it leaves every machine that has a `service` label to the next plugin and to virtax.
+
 A limit stops mistakes and races, and nobody who means to get past it. virtax has no roles: whoever may start a machine may also change `quota`, or turn it off.
 
 ### Asking a plugin

@@ -226,6 +226,31 @@ reads! {
     Rows { 1 rows, 2 more }
 }
 
+/// The value of the label `key` of the encoded [`Machine`] in `machine`, read
+/// where it lies: nothing is copied, and of the rest no more is looked at than
+/// where it ends.
+#[must_use]
+pub fn label_of<'a>(mut machine: &'a [u8], key: &str) -> Option<&'a str> {
+    while !machine.is_empty() {
+        let (3, label) = Field::first(&mut machine)? else {
+            continue;
+        };
+        // Its key is written first, and a value only when it has letters.
+        let mut label = label.bytes()?;
+        let (1, named) = Field::first(&mut label)? else {
+            continue;
+        };
+        if named.bytes()? == key.as_bytes() {
+            let value = match label.is_empty() {
+                true => label,
+                false => Field::first(&mut label)?.1.bytes()?,
+            };
+            return core::str::from_utf8(value).ok();
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::format;
@@ -240,6 +265,40 @@ mod tests {
         // SAFETY: every message here is one that `prost` wrote, with its end
         // cut off or bytes added where no text is.
         unsafe { T::read(bytes) }
+    }
+
+    #[test]
+    fn a_label_is_found_where_it_lies() {
+        let label = |key: &str, value: &str| Label {
+            key: String::from(key),
+            value: String::from(value),
+        };
+        let machine = Machine {
+            id: String::from("mch_1"),
+            name: String::from("team"),
+            labels: vec![
+                label("env", "team"),
+                label("none", ""),
+                label("team", "bl\u{fc}e"),
+                label("team-2", "red"),
+            ],
+            tags: vec![String::from("team")],
+            cpus: 2,
+            memory: 1 << 30,
+            on: Some(String::from("worker-1")),
+            ..Machine::default()
+        };
+        let bytes = machine.encode_to_vec();
+        for key in ["env", "none", "team", "team-2", "tea", "", "blue"] {
+            assert_eq!(label_of(&bytes, key), machine.label(key), "{key:?}");
+        }
+        assert_eq!(label_of(&bytes, "none"), Some(""));
+        assert_eq!(label_of(&[], "team"), None);
+        // Cut short, it has the label whole or not at all.
+        for end in 0..bytes.len() {
+            let value = label_of(&bytes[..end], "team");
+            assert!(value.is_none() || value == Some("bl\u{fc}e"), "{value:?}");
+        }
     }
 
     /// Reads `message` with every field set, as `prost` writes it.
