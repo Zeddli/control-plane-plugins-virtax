@@ -255,7 +255,7 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### virtax's own tests
 
-[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,694 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,695 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
 
 Some of virtax's tests of the worker do not pass every time. When this copy was still one of virtax 0.1.25, two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they were here:
 
@@ -303,6 +303,8 @@ plugins/lab/down LAB                              # takes all of it away
 ### For hours
 
 `MINUTES=30 plugins/lab/here soak` keeps such a cluster busy with all five plugins on, while the program of one node after the other is killed, the next one once the last is back. [`soak`](lab/soak) has six callers make machines, end them, change labels and settings and ask the plugins, as fast as the cluster answers. All the while nobody may be told anything but what they asked for, a refusal that has its reason, or to ask again; no team may have more than its limit; and what is protected has to be there. At the end every node has to keep the same state, row by row, and none may have grown without end. [`soak.yml`](../.github/workflows/soak.yml) does it for five hours, twice.
+
+[The last time](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606046), on 1 January 2027, 124,596 machines were made, and a node was killed 456 times, 88 times the one that led. Of 1,376,637 answers none was wrong, and the five nodes kept the same state, row by row, after 746,040 changes on one cluster and 614,151 on the other. No node took more than 306 MiB of memory.
 
 ## What it costs
 
