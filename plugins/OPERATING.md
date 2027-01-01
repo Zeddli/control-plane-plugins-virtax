@@ -65,7 +65,9 @@ virtax-install up cluster.toml
 
 The control nodes are updated one after the other, then the workers. Each worker's machines move to the others first and run on. If there is no room for them, or only one worker, `virtax-install` says so and changes nothing: stop or hibernate those machines, or add a worker.
 
-On three clusters of five virtual machines each on one of GitHub's computers this took 42 to 46 s, over as well as back. A control node answered again after 0.5 s at most, and no machine paused for longer than 3 s. Larger machines take longer to move.
+On three clusters of five virtual machines each on one of GitHub's computers this took 42 to 46 s, over as well as back. A control node answered again after 0.5 s at most, and the longest pause measured in a machine was 3 s. Larger machines take longer to move.
+
+**A machine may start anew on the way over**, which those measurements could not see. So go over at a time when that does no harm. On 17 clusters that we tried later ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52975545054), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52980235354), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52987388121), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52996026414), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606031)) it happened on two, to one of four machines each: it restarted by itself a second after others had moved to its worker, which still ran virtax's own 0.1.29. We do not know why. On 8 clusters where nothing of this release was there yet, no machine did when a worker was emptied. On workers that run this release we have not seen it.
 
 **3. Look at it:**
 
