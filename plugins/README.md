@@ -267,25 +267,25 @@ So `check.yml` tries what failed or never ended once more, alone, and the same w
 
 ### On real machines
 
-[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888571) made sixteen clusters:
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672377) made eighteen clusters:
 
 | Test | What it does | What came of it |
 | --- | --- | --- |
-| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 16 of 16 clusters one worker loaded the point's memory in place of two, and the workers held 256 to 261 MiB in place of 472 to 478 |
-| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 16 of 16 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
-| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 16 of 16 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
-| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 16 of 16 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
-| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 16 of 16 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
-| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 16 of 16 all five were made, every control node noted the two it would have refused, and the sixth was refused |
-| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 16 of 16 all of it went as it should |
-| [`off`](lab/off) | Has every plugin turned off by `virtax-install plugins-off`, the way out should plugins ever stop all nodes, on a cluster that is well | On 16 of 16 all of them were off from the same change on, on every node, and a machine ran on. Turned on again, `quota` held its limit |
-| [`stock`](lab/stock) | Puts virtax's own 0.1.30 on the cluster, by its installer and then by hand | On 16 of 16 it was refused both ways, and the node caught up once it had this build again |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 18 of 18 clusters one worker loaded the point's memory in place of two, and the workers held 256 to 263 MiB in place of 473 to 479 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 18 of 18 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 18 of 18 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
+| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 18 of 18 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
+| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 18 of 18 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
+| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 18 of 18 all five were made, every control node noted the two it would have refused, and the sixth was refused |
+| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 18 of 18 all of it went as it should |
+| [`off`](lab/off) | Has every plugin turned off by `virtax-install plugins-off`, the way out should plugins ever stop all nodes, on a cluster that is well | On 18 of 18 all of them were off from the same change on, on every node, and a machine ran on. Turned on again, `quota` held its limit |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.30 on the cluster, by its installer and then by hand | On 18 of 18 it was refused both ways, and the node caught up once it had this build again |
 
-`near` saves memory, and no time. Of 160 starts with it and 160 without, half took up to 0.83 s. virtax's own release 0.1.30 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.78 s.
+`near` saves memory, and no time. Of 180 starts with it and 180 without, half took up to 0.85 s. virtax's own release 0.1.30 started the same ten machines on a cluster of its own on each of these computers, and there it was 0.85 s, too.
 
 Now and then a start takes 3 s more. That is `vx` and not the machine: `vx machine create --wait` hears from the node it asks that the machine runs, and reads it from the one that leads. When that one is a moment behind, `vx` [reads it again](../cli/src/arrive.rs) after 3 s. virtax's own build does the same. We put control nodes of both builds of 0.1.29 on one computer: when the one that was asked did not lead, 24 of 1,040 waits took 3 s more with virtax's and 29 of 1,040 with ours. When it led, none of 120 did with either.
 
-This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A test waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here none did.
+This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. The servers' memory is set aside before they start, so that it stays in its place: on 9 of these 18 computers a machine within a machine goes on reading a page that Linux has moved, as [a small program](lab/nested/try) shows that runs there first. A test waits 90 seconds for a machine that hangs, says what the cluster knows of it, and goes on without it. Here none did.
 
 It runs on a computer of your own as well: an Ubuntu with such a processor, `sudo` without a password, KVM, 14 GiB of memory and 25 GB of disk. A run of `lab.yml` keeps the programs of this build for a week, as its artifacts `built-worker`, `built-nodes` and `built-tools`. With the contents of all three in one folder, `BUILT`:
 
@@ -378,7 +378,7 @@ To build it, copy the folder [`modules/near`](modules/near) and put this in its 
 | [`host`](host) | What runs a module: the checks before it is installed, the fuel, the functions it may call |
 | [`sdk`](sdk) | `lockstep-plugin` |
 | [`modules`](modules), [`built`](built) | The five plugins, and what the tests take them from. A sixth, [`chaos`](modules/chaos/src/lib.rs), misbehaves in every way a plugin can: it is for the tests alone, and no release has it |
-| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a test of each plugin on them, what becomes of a node without plugins, and how a cluster of virtax's own goes over |
+| [`lab`](lab) | Three control nodes and two workers as virtual machines on one computer, a test of each plugin on them, what becomes of a node without plugins, and how a cluster of virtax's own goes over. [`nested`](lab/nested) says whether a machine within a machine can be relied on |
 | [`release`](release) | What makes a release of this build, installs it on an operator's computer and publishes it |
 | [`try`](try) | virtax's own, for guest services. It has nothing to do with these plugins |
 

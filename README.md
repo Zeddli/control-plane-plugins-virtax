@@ -17,14 +17,14 @@ virtax [works on](#what-we-are-working-on-next) plugins for placement, custom AP
 
 ![Three nodes replay the same log of five changes. The second installs the plugin quota, which allows three machines. Each node runs it, and each refuses the fourth machine](plugins/lab/how.png)
 
-Five come with it. This is what they did on 16 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
+Five come with it. This is what they did on 18 real clusters, each started anew, with three control nodes and two workers in [five virtual machines](plugins/lab) on one of GitHub's computers ([the runs](plugins/README.md#on-real-machines)):
 
 | Plugin | What was tried | What came of it |
 | --- | --- | --- |
-| [`near`](plugins/modules/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 472 to 478 MiB held. With `near` all are on one worker, which loads it once: **256 to 261 MiB** |
+| [`near`](plugins/modules/near/src/lib.rs) puts a machine on the worker that has the memory it shares | Ten machines from one point | virtax alone puts 5 on each worker, and both load the point's memory: 473 to 479 MiB held. With `near` all are on one worker, which loads it once: **256 to 263 MiB** |
 | [`spread`](plugins/modules/spread/src/lib.rs) keeps the machines of one service on different workers | Four machines of one service, while one worker has a larger machine already | virtax alone goes by memory and puts all 4 on the other worker. With `spread` there are **2 on each**: two are left if a worker is lost |
-| [`quota`](plugins/modules/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 80 to 100 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
-| [`meter`](plugins/modules/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 114 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
+| [`quota`](plugins/modules/quota/src/lib.rs) limits what each team may have | 100 creates at once, through three control nodes, for a team that may have 10 machines | When each caller counts first, 76 to 99 go ahead, and 30 machines fill the workers. With `quota` there are **10 machines**, the same on every node |
+| [`meter`](plugins/modules/meter/src/lib.rs) adds up what each team uses, and what that costs | Up to 123 starts and stops, while the leader is killed twice | **The same sums** on every node, and the same as a second count from each node's log |
 | [`guard`](plugins/modules/guard/src/lib.rs) keeps what has the label `protected` from being removed | A script that removes every machine with its disks | Without a plugin nothing is left. With `guard` **the database and its disk stay**, and the script is told why |
 
 ## How to run it
@@ -102,7 +102,7 @@ Everything in the table above is a run on GitHub that anybody can open, and star
 
 | What | Where |
 | --- | --- |
-| Every plugin on real machines, on new clusters | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888571) of [`lab.yml`](.github/workflows/lab.yml) |
+| Every plugin on real machines, on new clusters | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672377) of [`lab.yml`](.github/workflows/lab.yml) |
 | The release, installed on new clusters, on a bare server and on running clusters of virtax's own | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970) of [`release-with-plugins.yml`](.github/workflows/release-with-plugins.yml) |
 | Five hours of work, twice, while nodes are killed | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606046) of [`soak.yml`](.github/workflows/soak.yml) |
 
