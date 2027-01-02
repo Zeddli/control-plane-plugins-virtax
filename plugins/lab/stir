@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""stir: has this computer's kernel move the memory of the lab's servers to
+other places, all of it, over and over, while they run. The kernel does so by
+itself with some memory of any program, now and then: it parts 2 MiB that lie
+together into small pages, and joins small pages to 2 MiB somewhere else. Here
+it is asked to do both with all of it, a little at a time.
+
+usage: sudo LAB=... plugins/lab/stir [TIMES]
+
+It goes on until it is ended, or that many times round, and says each time
+how much lies elsewhere than before. Memory that is set aside (plugins/lab/up)
+stays where it is, whatever is asked.
+"""
+
+import ctypes
+import os
+import pathlib
+import re
+import struct
+import sys
+import time
+
+LARGE, SMALL = 2 << 20, 4 << 10
+SOME = 32 * LARGE
+PAUSE = 0.05
+PIDFD_OPEN, PROCESS_MADVISE, COLD, COLLAPSE = 434, 440, 20, 25
+SPLITS = "/sys/kernel/debug/split_huge_pages"
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+class Part(ctypes.Structure):
+    _fields_ = [("at", ctypes.c_size_t), ("size", ctypes.c_size_t)]
+
+
+def memory(process):
+    """Where a server's memory is in its process: the largest part there is."""
+    parts = re.findall(r"^([0-9a-f]+)-([0-9a-f]+) rw", pathlib.Path(f"/proc/{process}/maps").read_text(), re.M)
+    first, last = max(((int(a, 16), int(b, 16)) for a, b in parts), key=lambda part: part[1] - part[0])
+    return (first + LARGE - 1) // LARGE * LARGE, last // LARGE * LARGE
+
+
+def places(process, first, last):
+    """In which page of the computer's memory some of its pages are."""
+    found = {}
+    with open(f"/proc/{process}/pagemap", "rb", buffering=0) as pages:
+        for at in range(first + 7 * SMALL, last, LARGE):
+            entry = struct.unpack("Q", os.pread(pages.fileno(), 8, at // SMALL * 8))[0]
+            if entry >> 63:
+                found[at] = entry & ((1 << 55) - 1)
+    return found
+
+
+def stirs(process, first, last):
+    """Parts all of it and joins it again, and says what did not go."""
+    pid, wrong = libc.syscall(PIDFD_OPEN, process, 0), 0
+    if pid < 0:
+        raise ProcessLookupError(process)
+    try:
+        for at in range(first, last, SOME):
+            part = Part(at, min(SOME, last - at))
+            try:
+                with open(SPLITS, "w") as splits:
+                    splits.write(f"{process},{part.at:#x},{part.at + part.size:#x}")
+            except OSError:
+                # Where nobody may ask for that, a word on one small page of
+                # each large one parts it, too.
+                small = [Part(page, SMALL) for page in range(part.at, part.at + part.size, LARGE)]
+                if libc.syscall(PROCESS_MADVISE, pid, (Part * len(small))(*small), ctypes.c_size_t(len(small)), COLD, 0) < 0:
+                    wrong += 1
+            if libc.syscall(PROCESS_MADVISE, pid, ctypes.byref(part), ctypes.c_size_t(1), COLLAPSE, 0) < 0:
+                wrong += 1
+            time.sleep(PAUSE)
+    finally:
+        os.close(pid)
+    return wrong
+
+
+def main():
+    times, lab = int(sys.argv[1]) if len(sys.argv) > 1 else 1 << 30, pathlib.Path(os.environ["LAB"])
+    began = time.monotonic()
+    for at in range(1, times + 1):
+        said = []
+        for name in sorted(lab.glob("*.pid")):
+            try:
+                process = int(name.read_text())
+                first, last = memory(process)
+                before = places(process, first, last)
+                wrong = stirs(process, first, last)
+                after = places(process, first, last)
+            except (OSError, ValueError) as error:
+                said.append(f"{name.stem}: {error}")
+                continue
+            both = before.keys() & after.keys()
+            elsewhere = sum(before[page] != after[page] for page in both)
+            said.append(f"{name.stem} {elsewhere} of {len(both)}" + (f" ({wrong} parts did not go all the way)" if wrong else ""))
+        print(f"{time.monotonic() - began:6.0f} s  time {at}, pages that lie elsewhere now: {', '.join(said)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

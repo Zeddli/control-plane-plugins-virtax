@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""stirred: who runs on when this computer's kernel moves the memory of the
+lab's servers, all of it, again and again (plugins/lab/stir), on virtax's own
+release with nothing of this one there.
+
+First the servers have no machine within them. Then two of virtax's machines
+run on each worker, and none on the control nodes. Nobody starts, moves or
+removes a machine meanwhile. After each time round every server and every
+machine has to answer, and to be the same start of itself as before. It ends
+with the first that is not, or when the times are over.
+
+usage: LAB=... [HOW=moves] [TIMES=12] plugins/lab/stirred
+
+HOW names the kind of lab, for what is said at the end.
+"""
+
+import os
+import re
+import subprocess
+import time
+
+from lab import CONTROLS, LAB, NODES, OFFICIAL, PLUGINS, SMALL, WORKERS, Refused, at_once, disks, ends, machines, say, surroundings, table, vx
+
+HOW, TIMES, ALONE = os.environ.get("HOW", ""), int(os.environ.get("TIMES", 12)), 3
+ID = "/proc/sys/kernel/random/boot_id"
+HURT = r"Oops|BUG:|general protection|segfault|trap invalid|Kernel panic|Bad page|unable to handle"
+
+
+def asked(call, seconds=40):
+    """The first line that a command prints, asked again until it does, or None."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            done = subprocess.run(call, env=surroundings(CONTROLS[0]), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=12)
+            if done.returncode == 0 and done.stdout.strip():
+                return done.stdout.strip().splitlines()[0]
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() > end:
+            return None
+        time.sleep(1)
+
+
+def server(name):
+    return asked([LAB / "bin/ssh", "-o", "ConnectTimeout=5", NODES[name], f"cat {ID}"])
+
+
+def machine(name):
+    return asked([LAB / "bin/vx", "machine", "exec", name, "--no-terminal", "--", "cat", ID])
+
+
+def hurt(name):
+    """What a server's serial port and its kernel's log say went wrong."""
+    console = (LAB / f"{name}.console").read_text(errors="replace")
+    try:
+        call = [LAB / "bin/ssh", "-o", "ConnectTimeout=5", NODES[name], "sudo dmesg"]
+        console += subprocess.run(call, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=12).stdout
+    except subprocess.TimeoutExpired:
+        pass
+    plain = re.sub(r"\x1b\[[0-9;]*m|[^\n -~]", "", console)
+    return list(dict.fromkeys(line.strip()[:170] for line in plain.splitlines() if re.search(HURT, line)))
+
+
+def stir():
+    """Once round: how many of the pages looked at lie elsewhere after it."""
+    said = subprocess.run(["sudo", "env", f"LAB={LAB}", PLUGINS / "lab/stir", "1"], capture_output=True, text=True, timeout=600)
+    say("    " + (said.stdout.strip() or said.stderr.strip()[-400:]))
+    found = [tuple(map(int, one)) for one in re.findall(r"(\d+) of (\d+)", said.stdout)]
+    return sum(one[0] for one in found), sum(one[1] for one in found)
+
+
+def through(what, times, within):
+    """Stirs that often, and after each time asks all who is still there."""
+    of = {**{name: (server, name) for name in NODES}, **{name: (machine, name) for name in within}}
+    before = dict(zip(of, at_once(list(of), lambda one: of[one][0](of[one][1])), strict=True))
+    began, elsewhere, looked = time.monotonic(), 0, 0
+    for at in range(1, times + 1):
+        moved, seen = stir()
+        elsewhere, looked = elsewhere + moved, looked + seen
+        now = dict(zip(of, at_once(list(of), lambda one: of[one][0](of[one][1])), strict=True))
+        lost = {one: "no longer answers" if now[one] is None else "started anew" for one in of if before[one] and now[one] != before[one]}
+        say(f"{time.monotonic() - began:5.0f} s  {what}, time {at}: " + (", ".join(f"{one} {why}" for one, why in lost.items()) or "all run on"))
+        if lost:
+            break
+    share = f"{100 * elsewhere // looked} %" if looked else "unknown"
+    gone = {kind: sum(one in lost for one in names) for kind, names in (("control", CONTROLS), ("worker", WORKERS), ("machine", within))}
+    page = [f"{one} {why}" for one, why in lost.items()]
+    for name in NODES:
+        page += [f"{name} says: {line}" for line in hurt(name)[:5]]
+    return at, share, gone, page
+
+
+def runs():
+    """Four machines that run, two on each worker. One that does not start is
+    given another go: that is no word on what this is about."""
+    for _ in range(4):
+        made = [vx("machine", "create", disk, *SMALL, "--", "sleep", "infinity")["id"] for disk in disks(4)]
+        waits = at_once(made, lambda one: vx("machine", "wait", one, "running", seconds=60))
+        there = [one for one, said in zip(made, waits, strict=True) if not isinstance(said, Refused) and machine(one)]
+        if len(there) == len(made):
+            return made
+        say(f"{len(made) - len(there)} of {len(made)} did not start, so all are made again")
+        for one in made:
+            vx("machine", "stop", one, "--force", "--wait")
+            vx("machine", "remove", one, "--disks", "all")
+    raise SystemExit("no four machines start here")
+
+
+def main():
+    linux = os.uname().release
+    say(f"Linux {linux}, whose kernel moves the memory of {len(NODES)} servers; kind of lab: {HOW}")
+    rows, pages = [], []
+    times, share, gone, page = through("nothing within the servers", ALONE, [])
+    rows.append(["no machine", times, share, f"{gone['control']} of {len(CONTROLS)}", f"{gone['worker']} of {len(WORKERS)}", "-"])
+    pages += page
+    if not any(gone.values()):
+        within = runs()
+        on = [one["on"] for one in machines()]
+        say("machines on each worker: " + ", ".join(f"{worker} {on.count(worker)}" for worker in WORKERS))
+        times, share, gone, page = through("machines on the workers", TIMES, within)
+        cells = f"{gone['control']} of {len(CONTROLS)}", f"{gone['worker']} of {len(WORKERS)}", f"{gone['machine']} of {len(within)}"
+        rows.append(["two on each worker", times, share, *cells])
+        pages += page
+    head = ["within the servers", "times round", "pages that lay elsewhere after each", "control nodes lost", "workers lost", "machines lost"]
+    found = f"{HOW} on {linux}: virtax's own {OFFICIAL}, " + "; ".join(f"{row[0]}: lost {row[3]} control nodes, {row[4]} workers, {row[5]} machines in {row[1]} times round" for row in rows)
+    told = table(head, *rows)
+    say(*pages)
+    ends("stirred", True, found, told + "\n\n" + "\n".join(pages)[:2400])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,19 +1,16 @@
-# Why a machine starts anew by itself, or hangs as it starts: plugins/lab/anew
-# on virtax's own release with nothing of this one on it, in three kinds of
-# lab. Their servers are virtual machines on one of GitHub's computers.
+# What becomes of virtax's machines when the computer underneath moves the
+# memory of the lab's servers: plugins/lab/stirred, on virtax's own release with
+# nothing of this one on it, in two kinds of lab. Their servers are virtual
+# machines on one of GitHub's computers.
 #
 # - moves: that computer's kernel may take the servers' pages from their
-#   places, as it does those of any program.
-# - flushed: it may, and its KVM has processors forget all they know of a
-#   machine's pages whenever another machine has its turn.
+#   places, as it does those of any program now and then. Here it is asked to
+#   move all of them, again and again.
 # - aside: the servers' memory is set aside and stays in its place, as that of
-#   a real server does.
+#   a real server does. The kernel is asked for the same.
 #
-# In all three that kernel is then asked to join pages with the same content
-# and to part them again once one is written to, all the time. Without that
-# none of 992 machines was lost in half an hour on each of six clusters, in a
-# lab of the kind "moves": those we had lost before were lost in a cluster's
-# first minutes, or while servers took up new memory.
+# GitHub's computers are of two kinds as well: some run on Microsoft's Hyper-V
+# and some at Amazon, which has none of it. The name of the kernel says which.
 #
 # It is for this branch alone, and nothing that is released is made of it.
 name: Anew
@@ -25,39 +22,10 @@ on:
 permissions: {}
 
 jobs:
-  # Another matter: a test of virtax's DNS server sends it 261 questions at
-  # once. How many does a socket keep that nobody has read yet?
-  sockets:
-    name: sockets, try ${{ matrix.try }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    strategy:
-      matrix:
-        try: [1, 2, 3]
-    steps:
-      - run: |
-          cat >"$RUNNER_TEMP/sockets.py" <<'EOF'
-          import os, socket
-          def kept():
-              there, here = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
-              there.bind(("127.0.0.1", 0)); there.setblocking(False)
-              for _ in range(261): here.sendto(bytes(31), there.getsockname())
-              many = 0
-              while True:
-                  try: there.recv(64); many += 1
-                  except BlockingIOError: return many
-          room = lambda: open("/proc/sys/net/core/rmem_default").read().strip()
-          said = f"Linux {os.uname().release}: a socket with room for {room()} bytes keeps {kept()} of 261 questions"
-          os.system("sudo sysctl -qw net.core.rmem_default=1048576")
-          print(f"::notice title=sockets::{said}, one with room for {room()} bytes keeps {kept()}")
-          EOF
-          python3 "$RUNNER_TEMP/sockets.py"
-
   tries:
     name: ${{ matrix.how }}, try ${{ matrix.try }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     # Runners differ, and virtax's machines start in some and not in others.
     continue-on-error: true
     permissions:
@@ -65,35 +33,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-        how: [moves, flushed, aside]
-        # Some of the third kind have had their run already.
-        exclude:
-          - { how: aside, try: 7 }
-          - { how: aside, try: 8 }
-          - { how: aside, try: 9 }
-          - { how: aside, try: 10 }
-          - { how: aside, try: 11 }
-          - { how: aside, try: 12 }
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        how: [moves, aside]
     env:
       LAB: ${{ github.workspace }}/lab
       HOW: ${{ matrix.how }}
-      TRY: ${{ matrix.try }}
       MEMORY: ${{ matrix.how == 'aside' && 'aside' || 'moves' }}
-      MINUTES: 15
+      TIMES: 12
       UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
     steps:
-      # On AMD's processors virtax's machines never came up in the lab. Some
-      # tries see whether they do now that memory stays in its place.
+      # On AMD's processors most of virtax's machines hang in the lab as they
+      # start, and that is another matter.
       - name: Look at the processor
         id: processor
         run: |
           lscpu | sed -n 's/^Model name: *//p' | tee -a "$GITHUB_STEP_SUMMARY"
           if grep -qw vmx /proc/cpuinfo; then
             echo "fits=intel" >>"$GITHUB_OUTPUT"
-          elif [ "$HOW" = aside ] && [ "$TRY" -le 4 ]; then
-            echo "fits=amd" >>"$GITHUB_OUTPUT"
-            echo "MINUTES=8" >>"$GITHUB_ENV"
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,12 +79,6 @@ jobs:
           mkdir "$RUNNER_TEMP/nested"
           { uname -r; KEEP="$RUNNER_TEMP/nested" plugins/lab/nested/try; } | tee said/nested || true
           annotate "a page that moves%2C $HOW" <said/nested
-          if [ "$HOW" = flushed ]; then
-            # What KVM has for those who look for faults of this kind.
-            echo Y | sudo tee /sys/module/kvm/parameters/flush_on_reuse
-            plugins/lab/nested/try | tee said/nested-flushed || true
-            annotate "a page that moves%2C once KVM flushes at each turn" <said/nested-flushed
-          fi
 
       - name: Have the kernel count why it takes pages from programs with machines
         if: steps.processor.outputs.fits
@@ -154,24 +104,16 @@ jobs:
             for case in 0 1 2 3; do echo "$case: $(sudo timeout 60 ./host machine $case 2000 2>&1)"; done' | tee said/nested-server || true
           echo "::notice title=a page that moves%2C on a server of the lab%2C $HOW::$(awk '{ printf "%s%%0A", $0 }' said/nested-server)"
 
-      - name: Have the kernel join pages with the same content, and part them again
+      - name: Move the memory of all servers, again and again
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        run: |
-          cd /sys/kernel/mm/ksm
-          echo 2000 | sudo tee pages_to_scan
-          echo 20 | sudo tee sleep_millisecs
-          echo 1 | sudo tee run
-
-      - name: Start machines and have others come to them, over and over
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        timeout-minutes: 45
-        run: script -qefc plugins/lab/anew -O said/anew -T said/anew.timing
+        timeout-minutes: 20
+        run: script -qefc plugins/lab/stirred -O said/stirred -T said/stirred.timing
 
       - name: Keep what the nodes say, and why pages moved
         if: ${{ !cancelled() && steps.processor.outputs.fits }}
+        timeout-minutes: 5
         run: |
           sudo cat /sys/kernel/tracing/events/kvm/kvm_unmap_hva_range/hist >said/moved || true
-          grep -H . /sys/kernel/mm/ksm/* || true
           plugins/lab/logs said
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
