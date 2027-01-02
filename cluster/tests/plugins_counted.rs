@@ -104,17 +104,23 @@ fn a_question_counts_once_for_each_change_that_is_agreed() {
 
     provider.force_flush().expect("it is told");
     let mut told = told.0.lock().expect("what was told").clone();
-    let mut of = |name: &str| {
-        let by = "virtax.plugin.hook=place virtax.plugin.name=near-1 virtax.plugin.shadow=false";
+    let mut of = |hook: &str, name: &str| {
+        let by = format!(
+            "virtax.plugin.hook={hook} virtax.plugin.name=near-1 virtax.plugin.shadow=false"
+        );
         let told = told.remove(&format!("virtax.plugin.{name}{by}"));
         told.unwrap_or_default()
     };
+    // What it makes of its settings, when it is installed.
+    assert_eq!(of("init", "calls virtax.outcome=allowed "), 1);
+    assert_eq!(of("init", "time "), 1);
+    assert!(of("init", "fuel ") > 1);
     // Where the first machine goes nothing is shared yet, so it has no opinion.
     let asked = u64::try_from(MACHINES).expect("a number");
-    assert_eq!(of("calls virtax.outcome=no_opinion "), 1);
-    assert_eq!(of("calls virtax.outcome=chosen "), asked - 1);
-    assert_eq!(of("time "), asked);
-    assert!(of("fuel ") > asked);
+    assert_eq!(of("place", "calls virtax.outcome=no_opinion "), 1);
+    assert_eq!(of("place", "calls virtax.outcome=chosen "), asked - 1);
+    assert_eq!(of("place", "time "), asked);
+    assert!(of("place", "fuel ") > asked);
     told.retain(|name, _| name.starts_with("virtax.plugin."));
     assert_eq!(told, BTreeMap::new(), "and nothing else");
 }
