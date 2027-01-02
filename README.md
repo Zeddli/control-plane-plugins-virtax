@@ -158,7 +158,7 @@ This is what shows that it holds. GitHub tries it again whenever code is pushed.
 - **The tests would notice.** What keeps the nodes the same is taken away, one thing at a time, and each time they fail.
 - **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.30, and virtax's own tests of all that is changed here pass: with ours 4,692. [What was run](plugins/README.md#virtaxs-own-tests).
 - **A node of virtax's own release stays out.** Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
-- **What it costs:** on GitHub's computers a node needs 189 to 401 µs to make a machine. Each of the five plugins adds 12 to 48 % to that with an AMD processor, and 46 to 128 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
+- **What it costs:** on GitHub's computers a node needs 254 to 405 µs to make a machine. Each of the five plugins adds 10 to 44 % to that with an AMD processor, and 34 to 130 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
 
 ## Business value for virtax's ecosystem
 

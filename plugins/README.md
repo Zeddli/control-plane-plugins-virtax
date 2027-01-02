@@ -308,27 +308,29 @@ plugins/lab/down LAB                              # takes all of it away
 
 ## What it costs
 
-Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834670) measured it on six computers, on each by itself: two had an AMD EPYC 9V74, two an Intel Xeon 6975P-C, one an AMD EPYC 7763 and one an AMD EPYC 9V45. All 1,000 machines are one team's, so `quota`, `meter` and `spread` have the most to count.
+Making a machine asks the most of plugins: `place`, `admit` and `event` all have a part in it. They cost more on some processors than on others, and nobody can ask GitHub for one by its processor. So [one run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888580) measured it on six computers, on each by itself: two had an AMD EPYC 7763, one an AMD EPYC 9V74, one an Intel Xeon 6973P-C, one an Intel Xeon 6975P-C and one an Intel Xeon Platinum 8573C. All 1,000 machines are one team's, so `quota`, `meter` and `spread` have the most to count.
 
 What one node does for each of these machines, which start from one point. Every node does it. Half of the machines take up to this long without a plugin, and so much more with one:
 
 | Processor | Computers | No plugin | `near` | `quota` | `meter` | `spread` | `guard` | All five |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 7763 | 1 | 401 µs | +13 % | +23 % | +24 % | +41 % | +16 % | +87 % |
-| AMD EPYC 9V45 | 1 | 189 µs | +12 % | +21 % | +23 % | +42 % | +17 % | +91 % |
-| AMD EPYC 9V74 | 2 | 281 to 292 µs | +12 to 16 % | +23 to 24 % | +25 to 29 % | +42 to 48 % | +16 to 19 % | +89 to 96 % |
-| Intel Xeon 6975P-C | 2 | 263 to 265 µs | +50 to 51 % | +53 to 55 % | +57 to 58 % | +125 to 128 % | +46 % | +195 to 208 % |
+| AMD EPYC 7763 | 2 | 397 to 405 µs | +10 to 13 % | +19 to 22 % | +22 to 24 % | +39 to 42 % | +15 to 16 % | +83 to 89 % |
+| AMD EPYC 9V74 | 1 | 374 µs | +15 % | +26 % | +27 % | +44 % | +17 % | +93 % |
+| Intel Xeon 6973P-C | 1 | 254 µs | +54 % | +53 % | +58 % | +130 % | +46 % | +198 % |
+| Intel Xeon 6975P-C | 1 | 264 µs | +49 % | +52 % | +56 % | +122 % | +46 % | +180 % |
+| Intel Xeon Platinum 8573C | 1 | 349 µs | +36 % | +42 % | +45 % | +99 % | +34 % | +164 % |
 
-The slowest 1 % of them take from 401 to 787 µs without a plugin, and from 592 to 1,210 µs with all five.
+The slowest 1 % of them take from 607 to 812 µs without a plugin, and from 1,124 to 1,372 µs with all five.
 
 What 16 clients see that make machines at once, through three control nodes on that one computer. These machines share no memory, so `near` looks at every worker and leaves the choice to the next. Machines a second, each the middle of 15 rounds:
 
 | Processor | Computers | No plugin | `near` | `quota` | `meter` | `spread` | `guard` | All five |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| AMD EPYC 7763 | 1 | 1,079 | 929 | 913 | 900 | 786 | 940 | 609 |
-| AMD EPYC 9V45 | 1 | 1,619 | 1,383 | 1,353 | 1,354 | 1,209 | 1,458 | 994 |
-| AMD EPYC 9V74 | 2 | 787 to 1,190 | 673 to 992 | 634 to 984 | 668 to 971 | 678 to 857 | 728 to 1,056 | 528 to 673 |
-| Intel Xeon 6975P-C | 2 | 1,361 to 1,397 | 996 to 1,030 | 1,044 to 1,045 | 1,003 to 1,026 | 733 to 821 | 1,053 to 1,100 | 572 to 580 |
+| AMD EPYC 7763 | 2 | 1,041 to 1,055 | 903 to 919 | 881 to 889 | 862 to 882 | 768 to 775 | 911 to 913 | 612 to 623 |
+| AMD EPYC 9V74 | 1 | 1,015 | 905 | 877 | 842 | 742 | 911 | 615 |
+| Intel Xeon 6973P-C | 1 | 1,201 | 955 | 958 | 963 | 768 | 984 | 623 |
+| Intel Xeon 6975P-C | 1 | 1,402 | 1,072 | 1,041 | 1,036 | 787 | 1,099 | 561 |
+| Intel Xeon Platinum 8573C | 1 | 916 | 743 | 745 | 726 | 609 | 768 | 470 |
 
 - The three control nodes and the clients share four processors there, so what the plugins add counts three times. Others use these computers as well, so compare the figures of one row.
 - `spread` adds the most, as it is asked twice for a machine: where it goes, and once it is there. The others are asked once.
