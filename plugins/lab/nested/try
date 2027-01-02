@@ -1,0 +1,49 @@
+#!/bin/bash
+# Whether a machine within a machine can be relied on here. In the lab the
+# servers are virtual, so virtax's machines on them are machines within
+# machines. This starts such a pair with KVM and nothing else, exchanges one
+# page of memory underneath them, as Linux does now and then with the pages of
+# any program, and counts how often they then read a page that was there
+# before.
+#
+# On Hyper-V they do. WSL runs on it, and GitHub's computers. There KVM has to
+# tell Hyper-V that a page has moved, and it tells it only for the one of the
+# two machines that ran last (hv_flush_remote_tlbs, in Linux's
+# arch/x86/kvm/kvm_onhyperv.c). The other one goes on with the old page, which
+# by then may be anyone's. A server of metal has one machine less, and so none
+# of this.
+#
+# usage: plugins/lab/nested/try [TIMES]
+#
+# It needs an Intel processor, a /dev/kvm that is yours to use, and gcc. With
+# KEEP=FOLDER it leaves the two programs there. It ends with 0 when no page
+# read was an old one, with 1 when one was, and with 2 when it could not find
+# out.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+times=${1:-2000}
+built=$(mktemp -d)
+trap 'rm -rf "$built"' EXIT
+gcc -O1 -Wall -ffreestanding -fno-pic -no-pie -mno-red-zone -mgeneral-regs-only -fno-stack-protector \
+    -fcf-protection=none -fno-asynchronous-unwind-tables -nostdlib -static \
+    -Wl,--build-id=none,-z,noexecstack,-Ttext=0x100000,-e,start -o "$built/machine" "$here/machine.c"
+gcc -O2 -Wall -static -o "$built/host" "$here/host.c"
+if [ -n "${KEEP:-}" ]; then cp "$built/host" "$built/machine" "$KEEP"; fi
+
+echo "A page was exchanged $times times in each row. So often the old one was read:"
+echo
+echo "| Who read it | Times |"
+echo "| --- | --- |"
+ends=0
+while IFS='|' read -r case who; do
+    old=$(timeout 60 "$built/host" "$built/machine" "$case" "$times") || exit 2
+    echo "| $who | $old |"
+    [ "$old" = 0 ] || ends=1
+done <<CASES
+0|A machine with none within it
+1|A machine within another
+2|The same, when the outer one has the processor forget all pages first
+3|The outer one, when the page was exchanged while the one within it ran
+CASES
+exit "$ends"
