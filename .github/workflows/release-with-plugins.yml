@@ -289,7 +289,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [new, move, one]
+        what: [new, move, next, one]
         # About one in three runners fits, and with eight tries of each it came
         # to a single one of a kind.
         try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
@@ -327,18 +327,26 @@ jobs:
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
           mkdir said
 
-      # A new cluster gets this release. The next one gets virtax's own, and
-      # goes over to this one while its machines run. And one is a single
-      # server that has nothing yet.
+      # A new cluster gets this release. One gets virtax's own, and goes over
+      # to this one while its machines run. One gets our release before this
+      # one from its page, as an operator does, and goes on to this one with its
+      # plugins on. And one is a single server that has nothing yet.
       - name: Start the servers, and install a release on them
         id: up
         if: steps.processor.outputs.fits
         timeout-minutes: 25
+        env:
+          PAGE: https://github.com/${{ github.repository }}/releases/download
         run: |
           set -euo pipefail
           case $WHAT in
           new) plugins/lab/up ours "$LAB" 2>&1 | tee said/up ;;
           move) { plugins/lab/release own own && RAISE_AFTER=3600 plugins/lab/up own "$LAB"; } 2>&1 | tee said/up ;;
+          next)
+            before=$(cat plugins/release/before)
+            mkdir before
+            (cd before && curl -fsSL "$PAGE/releases/$before/install.sh" | VIRTAX_INSTALL_DIR=$PWD/bin VIRTAX_BASE_URL=$PAGE sh)
+            VERSION=$before FROM=$PAGE plugins/lab/up before "$LAB" 2>&1 | tee said/up ;;
           one) ONE=yes plugins/lab/up ours "$LAB" 2>&1 | tee said/up ;;
           esac
 
@@ -362,6 +370,11 @@ jobs:
           plugins/lab/down "$LAB"
           RAISE_AFTER=3600 plugins/lab/up own "$LAB" 2>&1 | tee said/up
           moves
+
+      - name: Move it on from our release before this one, back, and on again
+        if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'next' }}
+        timeout-minutes: 50
+        run: MODULES=$PWD/before/virtax-plugins script -qefc plugins/lab/move -O said/move -T said/move.timing
 
       - name: Do what the README says for one server
         if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'one' }}
@@ -414,14 +427,16 @@ jobs:
           done
           moves=$(find tried -maxdepth 1 -name 'tried-move-*' | wc -l)
           moved=$(held tried/tried-move-*/move.json)
+          nexts=$(find tried -maxdepth 1 -name 'tried-next-*' | wc -l)
+          went=$(held tried/tried-next-*/move.json)
           ones=$(find tried -maxdepth 1 -name 'tried-one-*' | wc -l)
           one=$(held tried/tried-one-*/readme.json)
-          said="on $new of $news new clusters the five plugins did what they are for, one command turned them all off, and virtax's own release was kept out; $moved of $moves clusters of virtax's own went over to this release, back and over again while their machines ran; and on $one of $ones bare servers the README's commands came to what it says"
+          said="on $new of $news new clusters the five plugins did what they are for, one command turned them all off, and virtax's own release was kept out; $moved of $moves clusters of virtax's own went over to this release, back and over again while their machines ran; $went of $nexts clusters of our release before this one did so with their plugins on; and on $one of $ones bare servers the README's commands came to what it says"
           for try in tried/tried-*; do
             [ -d "$try" ] || continue
             case $try in
             */tried-new-*) tests="meter near quota spread guard off stock" ;;
-            */tried-move-*) tests=move ;;
+            */tried-move-* | */tried-next-*) tests=move ;;
             *) tests=readme ;;
             esac
             for test in $tests; do
@@ -435,7 +450,7 @@ jobs:
           # host gives up on one, two virtual machines deep. So not all have to
           # have done it, but most.
           most() { [ $(($1 * 2)) -gt "$2" ]; }
-          if most "$new" "$news" && most "$moved" "$moves" && most "$one" "$ones"; then echo "::notice title=tried::$said"; else echo "::error title=tried::$said"; exit 1; fi
+          if most "$new" "$news" && most "$moved" "$moves" && most "$went" "$nexts" && most "$one" "$ones"; then echo "::notice title=tried::$said"; else echo "::error title=tried::$said"; exit 1; fi
 
   publish:
     name: Publish the release

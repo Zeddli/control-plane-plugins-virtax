@@ -102,7 +102,7 @@ virtax-install up cluster.toml
 
 This has to be the `virtax-install` of this release, which you have from the way over. virtax's own cannot find out what this release knows, and refuses a file that has `raise_after` or some other keys in it.
 
-**After it there is no way back.** The cluster's log may then hold what only this build can apply. `virtax-install` refuses, virtax's own too, and a node that is given virtax's own program by hand refuses to start and leaves its state as it was. What remains is to go on to later releases of this one, or to move the machines to another cluster.
+**After it there is no way back.** The cluster's log may then hold what only this build can apply. `virtax-install` refuses, virtax's own too, and a node that is given virtax's own program by hand refuses to start and leaves its state as it was. What remains is to [go on to later releases of this one](#updating), or to move the machines to another cluster.
 
 A plugin itself can be turned off or removed at any time.
 
@@ -185,5 +185,9 @@ If a host is gone, name its nodes with `--without ctl-2`. Such a node must not r
 ## Updating
 
 Put the later version into `cluster.toml`, get its `vx` and `virtax-install` with its `install.sh`, and run `virtax-install up cluster.toml`. As with virtax's own releases, a cluster takes up new rules `raise_after` after its last node has them.
+
+**The plugins stay on all the while,** with their settings and what they have written down: a limit holds while some of the nodes have the one release and some the other. The cluster keeps the plugins' files that it has. You put those of the later release in their place, [one by one](#putting-a-plugin-to-work), when you want to.
+
+The way back is the same, with the older number in `cluster.toml` and the later `virtax-install`, as long as the older release knows the rules that the cluster has taken up by then. When it does not, `virtax-install` says so and changes nothing.
 
 A release here follows a release of virtax's. A cluster with plugins can take virtax's fixes only from here, so before you depend on it, decide who will bring them over: [the page about plugins](README.md) says where this build differs from virtax's.

@@ -14,10 +14,15 @@ Before that, with nothing of this release there, a worker of virtax's own is
 emptied as an installer empties it, and it is noted whether machines run on
 through that: what is lost there is not lost by this release.
 
-usage: LAB=... OURS=... plugins/lab/move
-  LAB    a lab of virtax's own release (plugins/lab/release own), brought up
-         with RAISE_AFTER=3600
-  OURS   the folder plugins/lab/release made of this build
+Or the cluster is on the release of this repository before this one, with the
+five plugins on. It goes over, back and over again, too, and the plugins have
+to be as they were after each, and do what they are for.
+
+usage: LAB=... OURS=... [MODULES=...] plugins/lab/move
+  LAB       a lab of virtax's own release (plugins/lab/release own), brought
+            up with RAISE_AFTER=3600, or of our release before this one
+  OURS      the folder plugins/lab/release made of this build
+  MODULES   the plugins to install, when not those of this build
 """
 
 import atexit
@@ -32,32 +37,34 @@ import time
 
 OURS = pathlib.Path(os.environ.get("OURS") or sys.exit("OURS is not set: it is the folder plugins/lab/release made")).resolve()
 # The plugins as they are in the release.
-os.environ["MODULES"] = str(next(OURS.glob("releases/*")))
+os.environ.setdefault("MODULES", str(next(OURS.glob("releases/*"))))
 
 from lab import CONTROLS, LAB, NODES, OFFICIAL, SMALL, VERSION, Refused  # noqa: E402
 from lab import booted, clear, disks, ends, events_of, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
 
 INSTALLER = LAB / "bin/virtax-install"
+# The release that the cluster has, and where it came from.
+HAS, THERE = (re.search(rf'(?m)^{key} = "(.*)"$', (LAB / "cluster.toml").read_text()).group(1) for key in ("version", "url"))
 MACHINES = 4
 PAYMENTS = ("--label", "team=payments")
 BEATS = ("--", "sh", "-c", "while :; do date +%s >>/tmp/beats; sleep 1; done")
 
 
 class Asks(threading.Thread):
-    """Someone who asks for the cluster's machines twice a second, through
-    another control node when one does not answer in two seconds, and notes the
-    longest time without an answer."""
+    """Someone who asks for the cluster's machines twice a second, or for what
+    else there is to ask, through another control node when one does not answer
+    in two seconds, and notes the longest time without an answer."""
 
-    def __init__(self):
+    def __init__(self, ask=lambda at: vx("machine", "list", at=at, seconds=2)):
         super().__init__(daemon=True)
-        self.longest, self.over = 0.0, threading.Event()
+        self.ask, self.longest, self.over = ask, 0.0, threading.Event()
 
     def run(self):
         last = time.monotonic()
         while not self.over.wait(0.5):
             for at in CONTROLS:
                 try:
-                    vx("machine", "list", at=at, seconds=2)
+                    self.ask(at)
                 except Refused:
                     continue
                 now = time.monotonic()
@@ -138,7 +145,7 @@ def ran_on(way, since=None):
     say(*(f"  {line}" for line in page))
     found = f"{len(anew)} of the {MACHINES} machines were started anew on the way {way}: {', '.join(anew)}"
     if since and all(before_ours(machine, since) for machine in anew):
-        found += f". It was while their worker still ran virtax's own {OFFICIAL}, before this release came to it"
+        found += f". It was while their worker still ran {HAS}, before this release came to it"
     ends("move", False, found, "```\n" + "\n".join(page)[-12000:] + "\n```")
 
 
@@ -170,11 +177,12 @@ def named(release, url, raise_after):
 def goes_to(release, *there):
     """Puts a release on the cluster, and notes what that was like."""
     say(f"virtax-install up, with {release} in the cluster file:")
-    before, asks, began = where(), Asks(), time.monotonic()
+    before, asks, began = where(), [Asks(), *map(Asks, besides)], time.monotonic()
     since = {node: int(ssh(node, "date +%s")) for node in NODES if node not in CONTROLS}
-    asks.start()
+    for one in asks:
+        one.start()
     code, said = installs(INSTALLER, named(release, *there))
-    took, unanswered = time.monotonic() - began, asks.ends()
+    took, [unanswered, *_] = time.monotonic() - began, [one.ends() for one in asks]
     (LAB / f"move-{len(rows) + 1}.said").write_text(said)
     if code:
         say(*said.splitlines()[-40:])
@@ -196,25 +204,122 @@ def goes_to(release, *there):
     rows.append([f"to {release}", f"{took:.0f} s", f"{unanswered:.1f} s", f"{paused} s"])
 
 
-theirs = re.search(r'(?m)^url = "(.*)"$', (LAB / "cluster.toml").read_text()).group(1)
-# Ours is served where virtax's own is not, as it is on the internet.
-host = theirs.removeprefix("http://").split(":")[0]
+def brings():
+    """What an operator does first: vx and virtax-install of this release."""
+    for program in (OURS / "bin").iterdir():
+        (LAB / "bin" / program.name).unlink(missing_ok=True)
+        (LAB / "bin" / program.name).symlink_to(program)
+
+
+# Ours is served where the other is not, as it is on the internet: by this
+# computer, which is the first of the lab's network.
+host = NODES[CONTROLS[0]].rpartition(".")[0] + ".1"
 serves = [sys.executable, "-m", "http.server", "8001", "--bind", host, "--directory", OURS]
 atexit.register(subprocess.Popen(serves, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).kill)
 ours = f"http://{host}:8001"
 
-rows, agreed = [], rules()
+rows, agreed, besides = [], rules(), []
+
+if HAS != OFFICIAL:
+    say(
+        f"The cluster has {HAS}, our release before this one, and rules {agreed}. Its five plugins are turned on, "
+        f"and {MACHINES} machines of team payments start."
+    )
+    for plugin, *settings in (["quota", f"default.machines={MACHINES}"], ["meter"], ["spread"], ["near"], ["guard"]):
+        install(plugin, *settings)
+    made = [booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES)]
+    starts = {machine: start_of(machine) for machine in made}
+    spare, data = disks(2)
+    vx("disk", "update", data, "--label", "protected=yes")
+    MORE = ("machine", "create", spare, *PAYMENTS, *SMALL, "--", "sleep", "infinity")
+
+    def had():
+        """What no release may change of the plugins."""
+        return {one["name"]: [one.get(word) for word in ("id", "enabled", "config", "digest")] for one in vx("plugin", "list")["plugins"]}
+
+    def counted():
+        """For how many seconds the team's machines ran, as meter has counted
+        them, and when it was asked."""
+        [ms] = [row["cpu_ms"] for row in vx("plugin", "call", "meter", "usage", "exact=yes")["rows"] if row["team"] == "payments"]
+        return int(ms) / 1000, time.monotonic()
+
+    def does(what, of, *words):
+        """What is wrong when a plugin does not refuse this, asked of each
+        control node."""
+        for at in CONTROLS:
+            try:
+                vx(*words, at=at)
+                yield f"{at} did not refuse {what}"
+            except Refused as why:
+                if of not in str(why):
+                    yield f"{at} on {what}: {why}"
+
+    def stands(release):
+        """Ends the test unless the plugins are as they were, and do what they
+        are for."""
+        wrong = [] if had() == first else [f"the plugins were {first}, and are {had()}"]
+        wrong += does("one more machine", f"would have {MACHINES + 1} machines", *MORE)
+        wrong += does("the end of a protected disk", "is protected", "disk", "remove", data)
+        ran, at = counted()
+        ran, passed = ran - since[0], MACHINES * (at - since[1])
+        # A plugin has no clock: it knows the time of the last change.
+        if abs(ran - passed) > MACHINES * 5:
+            wrong.append(f"the machines ran for {passed:.0f} s since the beginning, and meter counted {ran:.0f}")
+        if rules() != agreed:
+            wrong.append(f"the cluster had rules {agreed}, and has {rules()}")
+        if wrong:
+            ends("move", False, f"on {release}: {'; '.join(wrong)}", json.dumps(vx("plugin", "list")))
+        say(
+            "  The five plugins are as they were. One more machine is refused, and so is the end of a protected disk. "
+            f"meter counted {ran:.0f} s of {passed:.0f}.",
+            "",
+        )
+
+    def one_more(at):
+        """Asks for one machine more than the team may have, all the way. One
+        that was made would be there at the end of it."""
+        try:
+            vx(*MORE, at=at, seconds=5)
+        except Refused as why:
+            if f"would have {MACHINES + 1} machines" not in str(why):
+                raise
+            refused.append(at)
+
+    first, since, refused = had(), counted(), []
+    besides.append(one_more)
+    stands(HAS)
+    brings()
+    for release, url in ((VERSION, ours), (HAS, THERE), (VERSION, ours)):
+        asked = len(refused)
+        goes_to(release, url, 0)
+        if len(refused) == asked:
+            ends("move", False, f"nobody was refused one more machine on the way to {release}", "")
+        say(f"  One more machine was asked for all the way, and refused {len(refused) - asked} times.")
+        stands(release)
+    ran_on("and after it")
+    paused = max(map(longest_pause, made))
+    clear()
+    states, differ = kept()
+    at = {one["applied"] for one in states.values()}
+    say(f"What the {len(NODES)} nodes keep, at change {', '.join(map(str, at))}: {'the same on each' if not differ else f'not the same on {differ}'}.", "")
+    ends(
+        "move",
+        not differ and len(at) == 1 and until("a node leads", leader),
+        f"a cluster of {HAS} with the five plugins on went over to {VERSION}, back and over again. The plugins stayed as they were "
+        f"and did what they are for: one machine more than the team may have was refused {len(refused)} times on the way. "
+        f"Its {MACHINES} machines ran on, with a pause of {paused} s at most, "
+        f"a control node always answered within {max(float(row[2].split()[0]) for row in rows):.1f} s, "
+        f"and at the end the {len(NODES)} nodes keep the same state",
+        table(["virtax-install up", "took", "no control node answered for", "longest pause of a machine"], *rows),
+    )
+
 alone()
 say(f"The cluster has virtax's own {OFFICIAL}, and rules {agreed}. {MACHINES} machines of team payments start.")
 made = [booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES)]
 starts = {machine: start_of(machine) for machine in made}
 say(*(f"  {machine} on {worker}" for machine, worker in where().items()), "")
 
-# What an operator does first: vx and virtax-install of this release.
-for program in (OURS / "bin").iterdir():
-    (LAB / "bin" / program.name).unlink(missing_ok=True)
-    (LAB / "bin" / program.name).symlink_to(program)
-
+brings()
 goes_to(VERSION, ours, 3600)
 
 
@@ -234,7 +339,7 @@ except Refused as refused:
     early = f"{refused.kind}: {refused}"
 say(f"It could take up rules {version['raise']['to']} now, and waits an hour before it does. A plugin until then:", f"  {early}", "")
 
-goes_to(OFFICIAL, theirs, 3600)
+goes_to(OFFICIAL, THERE, 3600)
 goes_to(VERSION, ours, 0)
 
 until("the cluster takes up the rules", lambda: rules() > 1000)
@@ -247,7 +352,7 @@ except Refused as why:
     refused = str(why)
 say(f"  One more for team payments: {refused}", "")
 
-code, said = installs(INSTALLER, named(OFFICIAL, theirs, 0), seconds=300)
+code, said = installs(INSTALLER, named(OFFICIAL, THERE, 0), seconds=300)
 no_way_back = code != 0 and f"agreed: rules {rules()}" in " ".join(said.split())
 say(f"virtax's own {OFFICIAL} can no longer take its place. The installer says:", *(f"  {line}" for line in said.splitlines()[-6:]), "")
 
