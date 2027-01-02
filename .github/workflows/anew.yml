@@ -1,7 +1,7 @@
 # What becomes of virtax's machines when the computer underneath moves the
 # memory of the lab's servers: plugins/lab/stirred, on virtax's own release with
-# nothing of this one on it, in two kinds of lab. Their servers are virtual
-# machines on one of GitHub's computers.
+# nothing of this one on it. The servers are virtual machines on one of GitHub's
+# computers, in two kinds of lab:
 #
 # - moves: that computer's kernel may take the servers' pages from their
 #   places, as it does those of any program now and then. Here it is asked to
@@ -11,6 +11,8 @@
 #
 # GitHub's computers are of two kinds as well: some run on Microsoft's Hyper-V
 # and some at Amazon, which has none of it. The name of the kernel says which.
+# One with Hyper-V has both kinds of lab, one after the other, and every other
+# computer begins with the other kind.
 #
 # It is for this branch alone, and nothing that is released is made of it.
 name: Anew
@@ -23,9 +25,9 @@ permissions: {}
 
 jobs:
   tries:
-    name: ${{ matrix.how }}, try ${{ matrix.try }}
+    name: try ${{ matrix.try }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     # Runners differ, and virtax's machines start in some and not in others.
     continue-on-error: true
     permissions:
@@ -33,32 +35,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-        how: [moves, aside]
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     env:
       LAB: ${{ github.workspace }}/lab
-      HOW: ${{ matrix.how }}
-      MEMORY: ${{ matrix.how == 'aside' && 'aside' || 'moves' }}
-      TIMES: 12
+      TRY: ${{ matrix.try }}
+      TIMES: 20
       UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
     steps:
       # On AMD's processors most of virtax's machines hang in the lab as they
       # start, and that is another matter.
-      - name: Look at the processor
-        id: processor
+      - name: Look at the computer
+        id: computer
         run: |
+          uname -r
           lscpu | sed -n 's/^Model name: *//p' | tee -a "$GITHUB_STEP_SUMMARY"
-          if grep -qw vmx /proc/cpuinfo; then
-            echo "fits=intel" >>"$GITHUB_OUTPUT"
-          fi
+          grep -qw vmx /proc/cpuinfo || exit 0
+          kinds=moves
+          case $(uname -r) in
+          *-azure) if [ $((TRY % 2)) = 1 ]; then kinds='moves aside'; else kinds='aside moves'; fi ;;
+          esac
+          echo "kinds=$kinds" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.processor.outputs.fits
+        if: steps.computer.outputs.kinds
         with:
           persist-credentials: false
 
       - name: Make room, and install what runs virtual machines
-        if: steps.processor.outputs.fits
+        if: steps.computer.outputs.kinds
         run: |
           set -euo pipefail
           sudo chmod 666 /dev/kvm
@@ -66,59 +70,89 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
           mkdir said
-          uname -r
           sudo journalctl -k -b --no-pager -o cat | grep -i 'hyper-v' | head -n 12 || true
           free -m
-          swapon --show
-          cat /sys/kernel/mm/transparent_hugepage/enabled
 
       - name: See what becomes of a page that moves under a machine within a machine
-        if: steps.processor.outputs.fits == 'intel'
+        if: steps.computer.outputs.kinds
         run: |
-          annotate() { echo "::notice title=$1::$(sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"; }
-          mkdir "$RUNNER_TEMP/nested"
-          { uname -r; KEEP="$RUNNER_TEMP/nested" plugins/lab/nested/try; } | tee said/nested || true
-          annotate "a page that moves%2C $HOW" <said/nested
-
-      - name: Have the kernel count why it takes pages from programs with machines
-        if: steps.processor.outputs.fits
-        run: |
-          echo 'hist:keys=common_stacktrace:size=4096' |
-            sudo tee /sys/kernel/tracing/events/kvm/kvm_unmap_hva_range/trigger || true
-
-      - name: Start the servers, and install virtax's own release on them
-        id: up
-        if: steps.processor.outputs.fits
-        timeout-minutes: 25
-        run: |
-          set -euo pipefail
-          { plugins/lab/release own own && plugins/lab/up own "$LAB"; } 2>&1 | tee said/up
-
-      # There it is a machine on the KVM of a server, which has no Hyper-V
-      # right below it.
-      - name: See the same on one of the servers
-        if: ${{ !cancelled() && steps.up.outcome == 'success' && steps.processor.outputs.fits == 'intel' }}
-        run: |
-          tar -cC "$RUNNER_TEMP/nested" host machine | "$LAB/bin/ssh" lab@172.30.0.21 '
-            tar -x; uname -r
-            for case in 0 1 2 3; do echo "$case: $(sudo timeout 60 ./host machine $case 2000 2>&1)"; done' | tee said/nested-server || true
-          echo "::notice title=a page that moves%2C on a server of the lab%2C $HOW::$(awk '{ printf "%s%%0A", $0 }' said/nested-server)"
+          { uname -r; plugins/lab/nested/try; } | tee said/nested || true
+          echo "::notice title=a page that moves::$(awk '{ printf "%s%%0A", $0 }' said/nested)"
 
       - name: Move the memory of all servers, again and again
-        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
-        timeout-minutes: 20
-        run: script -qefc plugins/lab/stirred -O said/stirred -T said/stirred.timing
-
-      - name: Keep what the nodes say, and why pages moved
-        if: ${{ !cancelled() && steps.processor.outputs.fits }}
-        timeout-minutes: 5
+        if: steps.computer.outputs.kinds
+        timeout-minutes: 65
+        env:
+          KINDS: ${{ steps.computer.outputs.kinds }}
         run: |
-          sudo cat /sys/kernel/tracing/events/kvm/kvm_unmap_hva_range/hist >said/moved || true
-          plugins/lab/logs said
+          set -uo pipefail
+          plugins/lab/release own own || exit 1
+          for kind in $KINDS; do
+            mkdir "said/$kind"
+            echo "::group::The servers start, and their memory: $kind"
+            if MEMORY=$kind plugins/lab/up own "$LAB" 2>&1 | tee "said/$kind/up"; then
+              echo "::endgroup::"
+              HOW=$kind TO="$PWD/said/$kind.json" plugins/lab/stirred 2>&1 | tee "said/$kind/stirred" || true
+            else
+              echo "::endgroup::"
+              echo "::warning title=$kind::the cluster did not come up, so there is nothing to see here"
+            fi
+            timeout 120 plugins/lab/logs "said/$kind" >/dev/null 2>&1 || true
+            plugins/lab/down "$LAB" || true
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.processor.outputs.fits }}
+        if: ${{ !cancelled() && steps.computer.outputs.kinds }}
         with:
-          name: anew-${{ matrix.how }}-${{ matrix.try }}
+          name: stirred-${{ matrix.try }}
           path: said
           retention-days: 14
+
+  all:
+    name: What it came to
+    needs: tries
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: stirred-*
+          path: tried
+      - name: Add it all up
+        shell: python3 -I {0}
+        run: |
+          import collections, json, os, pathlib
+          kinds = {"moves": "may move", "aside": "is set aside"}
+          sums = collections.defaultdict(collections.Counter)
+          for file in sorted(pathlib.Path("tried").glob("*/*.json")):
+              if file.stem not in kinds:
+                  continue
+              one = json.loads(file.read_text())
+              under = "with Hyper-V" if one["linux"].endswith("-azure") else "without"
+              for phase in one["phases"]:
+                  to = sums[under, one["kind"], bool(phase["within"])]
+                  to["clusters"] += 1
+                  to["hurt clusters"] += any(phase[who][0] for who in ("control", "worker", "machine"))
+                  to["times"] += phase["times"]
+                  for who in ("control", "worker", "machine"):
+                      to[who] += phase[who][0]
+                      to[f"all {who}"] += phase[who][1]
+                  for how in ("wrong", "anew", "gone"):
+                      to[how] += phase[how]
+          rows = [
+              ["the computer", "the servers' memory", "within the servers", "clusters", "of them hurt", "machines hurt", "workers hurt", "control nodes hurt", "read something else, started anew, gone", "times round"],
+              ["---"] * 10,
+          ]
+          for (under, kind, within), to in sorted(sums.items()):
+              rows.append([
+                  under, kinds[kind], "machines on the workers" if within else "nothing", to["clusters"], to["hurt clusters"],
+                  *(f"{to[who]} of {to[f'all {who}']}" for who in ("machine", "worker", "control")), f"{to['wrong']}, {to['anew']}, {to['gone']}", to["times"],
+              ])
+          page = "\n".join("| " + " | ".join(map(str, row)) + " |" for row in rows)
+          print(page)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as to:
+              to.write(page + "\n")
+          told = page.replace("%", "%25").replace("\n", "%0A")
+          print(f"::notice title=stirred::{told}")
