@@ -14,6 +14,7 @@ usage: LAB=... [MINUTES=30] plugins/lab/anew
 """
 
 import atexit
+import bisect
 import collections
 import itertools
 import os
@@ -23,7 +24,25 @@ import subprocess
 import tempfile
 import time
 
-from lab import CONTROLS, LAB, OFFICIAL, SMALL, WORKERS, Refused, at_once, clear, disks, ends, inside, machines, say, ssh, surroundings, table, vx
+from lab import (
+    CONTROLS,
+    LAB,
+    OFFICIAL,
+    SMALL,
+    WORKERS,
+    Refused,
+    at_once,
+    clear,
+    disks,
+    ends,
+    inside,
+    machines,
+    say,
+    ssh,
+    surroundings,
+    table,
+    vx,
+)
 
 MINUTES = float(os.environ.get("MINUTES", 30))
 MACHINES = 4
@@ -48,12 +67,15 @@ while sleep 1; do ln -f /run/virtax/vmm/*.log {KEPT}/ || true; done"""
 KNOWN = f"""cd {TRACE} || exit 0
 log=$(grep -l MACHINE {KEPT}/*.log | tail -n 1)
 [ -n "$log" ] || exit 0
-echo "the program that runs it wrote:"; tail -n 14 "$log"
+echo "the program that runs it wrote:"; tail -n 6 "$log"
 pid=$(pgrep -f "$(basename "$log" .log).sock" | head -n 1)
+short() {{
+    sed -E 's/^.* ([0-9]+\\.[0-9]+): /\\1 /; s/ (intr_info|error_code|requests|info1|info2) 0x0+\\b//g; s/0x0+([0-9a-f])/0x\\1/g'
+}}
 if [ "$(cat tracing_on)" = 0 ]; then
     echo "a processor came to its end, after this:"
     of=$(grep -v '^#' trace | tail -n 1 | sed -E 's/^ *(virtax-cpu-[0-9]+-[0-9]+) .*/\\1/')
-    grep -F -- "$of " trace | tail -n 40
+    grep -F -- "$of " trace | tail -n 24 | short
 elif [ -n "$pid" ] && [ HUNG = yes ]; then
     ps -L -o tid,comm,stat,pcpu,cputimes,wchan:32 -p "$pid"
     for task in /proc/$pid/task/*; do
@@ -65,7 +87,11 @@ elif [ -n "$pid" ] && [ HUNG = yes ]; then
             paste -sd ' ' | sed 's/ reason /\\nreason /g' | sort | uniq -c | sort -rn | head -n 12
     done
 fi
+echo "the worker's kernel, last:"; dmesg | tail -n 4
 """
+# The functions of a machine's kernel, each with how far it is from the first,
+# and where the last one ends. Where the first one is differs by machine.
+FUNCTIONS, FIRST = [], {}
 AGAIN = f"echo >{TRACE}/trace; echo 1 >{TRACE}/tracing_on"
 
 
@@ -98,14 +124,58 @@ class Port:
         return [line[:200] for line in lines[-40:]] or ["nothing"]
 
 
+def functions(machine):
+    """Reads which functions the kernel of a machine has, once."""
+    of = re.findall(r"^([0-9a-f]{16}) (\w) (\S+)", inside(machine, "cat", "/proc/kallsyms") or "", re.M)
+    at = {name: int(where, 16) for where, _, name in of}
+    if at.get("_text") and at.get("_etext"):
+        whole = range(at["_text"], at["_etext"] + 1)
+        FUNCTIONS.extend(sorted((int(where, 16) - whole[0], name) for where, kind, name in of if kind in "tTwW" and int(where, 16) in whole))
+
+
+def named(line, first):
+    """A line of the trace with the function a processor was in, when it was
+    in the machine's kernel and it is known where that is."""
+
+    def of(found):
+        far = int(found[1], 16) - first
+        if not FUNCTIONS or not 0 <= far < FUNCTIONS[-1][0]:
+            return found[0]
+        where, name = FUNCTIONS[bisect.bisect(FUNCTIONS, (far, "\x7f")) - 1]
+        return f"rip {name}+{far - where:#x}"
+
+    return re.sub(r"rip (0x[0-9a-f]+)", of, line) if first else line
+
+
+def guessed(lines):
+    """Where the processor of a machine was that never answered: the kernel
+    begins at some multiple of 2 MiB, and few of them fit all that was seen."""
+    at = sorted({int(one, 16) for one in re.findall(r"rip (0xffffffff[0-9a-f]{8})\b", "\n".join(lines))})[:6]
+    for first in range(0xFFFFFFFF80000000, 0xFFFFFFFFC0000000, 1 << 21):
+        if at and FUNCTIONS and all(0 <= one - first < FUNCTIONS[-1][0] for one in at):
+            yield f"if its kernel begins at {first:#x}: " + ", ".join(named(f"rip {one:#x}", first)[4:] for one in at)
+
+
 def known(machine, port, hung=False):
     """All there is on a machine that did not run on."""
-    page = ["its serial port, last:", *(f"  {line}" for line in port.last())]
+    page = []
     for worker in WORKERS:
         script = KNOWN.replace("MACHINE", machine).replace("HUNG", "yes" if hung else "no")
         if said := asks(worker, script):
-            page += [f"on {worker}:", *(f"  {line}" for line in said)]
-    return page
+            page += [f"on {worker}:", *(f"  {named(line, FIRST.get(machine))}" for line in said)]
+    if not FIRST.get(machine):
+        page += guessed(page)
+    return [*page, "its serial port, last:", *(f"  {line}" for line in port.last())]
+
+
+def noted(what, page):
+    """Says it in the run, and as a note on the run's page, which can be read
+    without the run's logs and has no room for more."""
+    say(f"{time.monotonic() - began:5.0f} s  {what}", *(f"    {line}" for line in page))
+    if len(NOTED) < 8:
+        NOTED.append(what)
+        told = "\n".join(page)[:3500].replace("%", "%25").replace("\n", "%0A")
+        say(f"::notice title={what.replace(':', '%3A').replace(',', '%2C')}::{told}")
 
 
 def boots(disk):
@@ -114,12 +184,16 @@ def boots(disk):
     port = Port(machine)
     try:
         vx("machine", "wait", machine, "running", seconds=45)
-        return machine, port, inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=30)
     except Refused:
         return machine, port, None
+    start = inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=30)
+    if first := re.match(r"[0-9a-f]{16} ", inside(machine, "grep", " _text$", "/proc/kallsyms") or ""):
+        FIRST[machine] = int(first[0], 16)
+    return machine, port, start
 
 
-began, tried, found, pages = time.monotonic(), collections.Counter(), collections.defaultdict(list), []
+NOTED = []
+began, tried, found = time.monotonic(), collections.Counter(), collections.defaultdict(list)
 for worker in WORKERS:
     # It goes on by itself, and its own shell is what root runs there.
     ssh(worker, "sudo tee /run/watches >/dev/null", WATCHES.encode())
@@ -133,11 +207,11 @@ for at, (ran, empties) in enumerate(itertools.cycle(ROUNDS)):
     there = {machine: (port, start) for machine, port, start in at_once(disks(MACHINES), boots)}
     hung = [machine for machine, (_, start) in there.items() if not start]
     tried["started"] += MACHINES
+    if not FUNCTIONS and len(hung) < MACHINES:
+        functions(next(machine for machine in there if machine not in hung))
     for machine in hung:
         found["hung"].append(f"round {at}")
-        page = known(machine, there[machine][0], hung=True)
-        say(f"{time.monotonic() - began:5.0f} s  round {at}: {machine} hung as it started", *(f"    {line}" for line in page))
-        pages.append([f"{machine} hung as it started", *page])
+        noted(f"round {at}: {machine} hung as it started", known(machine, there[machine][0], hung=True))
     if not hung:
         time.sleep(ran)
         on = {machine["id"]: machine["on"] for machine in machines()}
@@ -154,14 +228,16 @@ for at, (ran, empties) in enumerate(itertools.cycle(ROUNDS)):
             if now != start:
                 found[kind, place].append(f"round {at}")
                 what = f"{machine} " + ("started anew" if now else "no longer answers") + f": {kind}; {place}"
-                page = known(machine, port, hung=not now)
-                say(f"{time.monotonic() - began:5.0f} s  round {at}: {what}", *(f"    {line}" for line in page))
-                pages.append([what, *page])
+                noted(f"round {at}: {what}", known(machine, port, hung=not now))
         if empties:
             vx("node", "undrain", "worker-0")
     for port, _ in there.values():
         port.ends()
-    clear()
+    try:
+        clear()
+    except SystemExit:
+        say(f"{time.monotonic() - began:5.0f} s  round {at}: its machines cannot be removed, so it ends here")
+        break
     say(f"{time.monotonic() - began:5.0f} s  round {at} is over: {kind}")
 
 kinds = [key for key in tried if key != "started"]
@@ -171,5 +247,10 @@ page = table(
     ["they start", "any", tried["started"], f"{len(found['hung'])} hung"],
 )
 lost = sum(len(found[key]) for key in kinds)
-parts = "\n\n".join("```\n" + "\n".join(part)[:7000] + "\n```" for part in pages[:6])
-ends("anew", True, f"virtax's own {OFFICIAL}: {lost} of {sum(tried[key] for key in kinds)} machines did not run on, and {len(found['hung'])} of {tried['started']} hung as they started", f"{page}\n\n{parts}")
+ends(
+    "anew",
+    True,
+    f"virtax's own {OFFICIAL}: {lost} of {sum(tried[key] for key in kinds)} machines did not run on, "
+    f"and {len(found['hung'])} of {tried['started']} hung as they started",
+    page,
+)
