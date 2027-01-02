@@ -298,6 +298,7 @@ jobs:
       OURS: ${{ github.workspace }}/ours
       UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
       WHAT: ${{ matrix.what }}
+      PAGE: https://github.com/${{ github.repository }}/releases/download
     steps:
       - name: Look at the processor
         id: processor
@@ -335,8 +336,6 @@ jobs:
         id: up
         if: steps.processor.outputs.fits
         timeout-minutes: 25
-        env:
-          PAGE: https://github.com/${{ github.repository }}/releases/download
         run: |
           set -euo pipefail
           case $WHAT in
@@ -351,16 +350,24 @@ jobs:
           esac
 
       - name: Move it over, back, and over again
-        if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'move' }}
+        if: ${{ !cancelled() && steps.up.outcome == 'success' && (matrix.what == 'move' || matrix.what == 'next') }}
         timeout-minutes: 50
         run: |
           set -euo pipefail
+          case $WHAT in
+          move) again() { RAISE_AFTER=3600 plugins/lab/up own "$LAB"; } ;;
+          next)
+            before=$(cat plugins/release/before)
+            again() { VERSION=$before FROM=$PAGE plugins/lab/up before "$LAB"; }
+            # The plugins that are on are those of the release it has.
+            export MODULES=$PWD/before/virtax-plugins ;;
+          esac
           moves() { script -qefc plugins/lab/move -O said/move -T said/move.timing; }
           ! moves || exit 0
           # Two virtual machines deep, the kernel of this runner can give up on
           # a processor of a machine, which virtax then stops, and a machine can
-          # start anew by itself while its worker still runs virtax's own
-          # release. Neither says anything about the way over, so it is gone
+          # start anew by itself while its worker still runs the release that
+          # was there. Neither says anything about the way over, so it is gone
           # once more, on servers that are new. What comes of that counts.
           why=$(grep -aoF -m 1 -e 'KVM internal error' -e 'before this release came to it' said/move | head -n 1)
           [ -n "$why" ] || exit 1
@@ -368,13 +375,8 @@ jobs:
           plugins/lab/logs said/before >/dev/null || true
           mv said/move said/move.timing said/before/
           plugins/lab/down "$LAB"
-          RAISE_AFTER=3600 plugins/lab/up own "$LAB" 2>&1 | tee said/up
+          again 2>&1 | tee said/up
           moves
-
-      - name: Move it on from our release before this one, back, and on again
-        if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'next' }}
-        timeout-minutes: 50
-        run: MODULES=$PWD/before/virtax-plugins script -qefc plugins/lab/move -O said/move -T said/move.timing
 
       - name: Do what the README says for one server
         if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.what == 'one' }}
