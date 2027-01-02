@@ -37,3 +37,5 @@ virtax's core is under the PolyForm Noncommercial License 1.0.0 with virtax's ex
 ```bash
 gh attestation verify FILE --repo @REPOSITORY@
 ```
+
+Seven of the files are virtax's own, and attested there: the two of the guest and the two of its sources (`virtax-guest-*`), the two of the host's kernel module (`virtax-host-dkms*`) and `LICENSES.tar.gz`. For these, put `--repo boxd-sh/virtax`.
