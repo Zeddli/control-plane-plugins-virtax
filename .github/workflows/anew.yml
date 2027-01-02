@@ -10,9 +10,10 @@
 #   a real server does.
 #
 # In all three that kernel is then asked to join pages with the same content
-# and to part them again once one is written to, all the time. Without that no
-# machine of 1,000 was lost in half an hour on each of six clusters: pages
-# hardly move any more once the servers have been up for some minutes.
+# and to part them again once one is written to, all the time. Without that
+# none of 992 machines was lost in half an hour on each of six clusters, in a
+# lab of the kind "moves": those we had lost before were lost in a cluster's
+# first minutes, or while servers took up new memory.
 #
 # It is for this branch alone, and nothing that is released is made of it.
 name: Anew
