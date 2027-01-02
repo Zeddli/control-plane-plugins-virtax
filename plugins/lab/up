@@ -112,6 +112,16 @@ if [ "${MEMORY:-}" != moves ] && [ -d "$pool" ]; then
     fi
 fi
 
+# Starts the server whose turn it is, with options of qemu's besides.
+starts() {
+    qemu-system-x86_64 -name "$name" -enable-kvm -cpu host -smp 2 -m "$memory" \
+        -display none -daemonize -pidfile "$lab/$name.pid" -serial "file:$lab/$name.console" \
+        -drive "file=$lab/$name.img,if=virtio,cache=unsafe,discard=unmap,detect-zeroes=unmap" \
+        -drive "file=$lab/$name.seed,if=virtio,format=raw,readonly=on" \
+        -netdev "tap,id=net,ifname=tap-$name,script=no,downscript=no" \
+        -device "virtio-net-pci,netdev=net,mac=52:54:00:77:00:$number" "$@" </dev/null
+}
+
 while read -r name number memory disk; do
     say "$name starts, with $memory MiB"
     echo "$name $net.$number" >>"$lab/nodes"
@@ -141,15 +151,13 @@ NETWORK
     qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$lab/$name.img" "$disk"
     sudo ip tuntap add "tap-$name" mode tap user "$(id -un)"
     sudo ip link set "tap-$name" master lab0 up
-    held=()
-    [ -z "$aside" ] ||
-        held=(-object "memory-backend-memfd,id=memory,size=${memory}M,hugetlb=on,hugetlbsize=2M,prealloc=on" -machine memory-backend=memory)
-    qemu-system-x86_64 -name "$name" -enable-kvm -cpu host -smp 2 -m "$memory" "${held[@]}" \
-        -display none -daemonize -pidfile "$lab/$name.pid" -serial "file:$lab/$name.console" \
-        -drive "file=$lab/$name.img,if=virtio,cache=unsafe,discard=unmap,detect-zeroes=unmap" \
-        -drive "file=$lab/$name.seed,if=virtio,format=raw,readonly=on" \
-        -netdev "tap,id=net,ifname=tap-$name,script=no,downscript=no" \
-        -device "virtio-net-pci,netdev=net,mac=52:54:00:77:00:$number" </dev/null
+    if [ -n "$aside" ] && ! starts -machine memory-backend=memory \
+        -object "memory-backend-memfd,id=memory,size=${memory}M,hugetlb=on,hugetlbsize=2M,prealloc=on"; then
+        say "$name cannot have the memory that is set aside, so it starts without"
+        echo "$had" | sudo tee "$pool/nr_hugepages" >/dev/null
+        aside=''
+    fi
+    [ -n "$aside" ] || starts
 done <<<"$nodes"
 
 while read -r name address; do
