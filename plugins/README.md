@@ -255,7 +255,7 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### virtax's own tests
 
-[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,695 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,782 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
 
 Some of virtax's tests of the worker do not pass every time. When this copy was still one of virtax 0.1.25, two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they were here:
 
@@ -263,25 +263,27 @@ Some of virtax's tests of the worker do not pass every time. When this copy was 
 - Now and then the tests never end. After two hours 2 of 8 jobs with 0.1.25 were still at it, and 3 of 8 with this copy.
 - One more had failed once in this copy. It failed in none of these 33 rounds of all the tests.
 
-So `check.yml` tries what failed or never ended once more, alone. If it passes then, the run counts as passed, and its page names the test. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834653) no test needed it.
+So `check.yml` tries what failed or never ended once more, alone, and the same with the tests of the TypeScript SDK. If it passes then, the run counts as passed, and its page names the test. A test of the plugins gets no second try. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928232) no test needed one.
 
 ### On real machines
 
-[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52952834688) made seventeen clusters:
+[`lab.yml`](../.github/workflows/lab.yml) starts five virtual machines on one of GitHub's computers, has virtax's own installer make a cluster of three control nodes and two workers of them, and starts real machines on it from a real image. One [such run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888571) made sixteen clusters:
 
 | Test | What it does | What came of it |
 | --- | --- | --- |
-| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 17 of 17 clusters one worker loaded the point's memory in place of two, and the workers held 255 to 261 MiB in place of 472 to 479 |
-| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 17 of 17 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
-| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 17 of 17 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
-| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 17 of 17 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
-| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 17 of 17 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
-| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 17 of 17 all five were made, every control node noted the two it would have refused, and the sixth was refused |
-| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 17 of 17 all of it went as it should |
-| [`off`](lab/off) | Has every plugin turned off by `virtax-install plugins-off`, the way out should plugins ever stop all nodes, on a cluster that is well | On 17 of 17 all of them were off from the same change on, on every node, and a machine ran on. Turned on again, `quota` held its limit |
-| [`stock`](lab/stock) | Puts virtax's own 0.1.29 on the cluster, by its installer and then by hand | On 17 of 17 it was refused both ways, and the node caught up once it had this build again |
+| [`near`](lab/near) | Starts ten machines from one point, first without the plugin | On 16 of 16 clusters one worker loaded the point's memory in place of two, and the workers held 256 to 261 MiB in place of 472 to 478 |
+| [`quota`](lab/quota) | Asks for 100 machines at once, for a team that may have 10 | On 16 of 16 there were 10 machines, the same on every control node, and 90 creates were refused. A team that nobody gave a limit got the two that were the default |
+| [`meter`](lab/meter) | Has three teams start and stop machines for a minute, and kills the leader twice. Then asks what it costs | On 16 of 16 every control node had the same sums, and so had a count of its log by another program. The costs were right, too |
+| [`spread`](lab/spread) | Starts the four machines of a service while one worker has a larger machine, first without the plugin | On 16 of 16 virtax alone put all four on the other worker, and with `spread` there were two on each. Every control node said so |
+| [`guard`](lab/guard) | Runs a script that removes every machine with its disks, first without the plugin | On 16 of 16 nothing was left without it. With `guard` the database and its disk stayed, and while it was frozen everything did |
+| [`shadow`](lab/shadow) | Tries `quota` in shadow with a limit of three machines, makes five, then turns it on | On 16 of 16 all five were made, every control node noted the two it would have refused, and the sixth was refused |
+| [`typescript`](lab/typescript) | Has a program install, ask, set, try and remove a plugin through the TypeScript SDK | On 16 of 16 all of it went as it should |
+| [`off`](lab/off) | Has every plugin turned off by `virtax-install plugins-off`, the way out should plugins ever stop all nodes, on a cluster that is well | On 16 of 16 all of them were off from the same change on, on every node, and a machine ran on. Turned on again, `quota` held its limit |
+| [`stock`](lab/stock) | Puts virtax's own 0.1.30 on the cluster, by its installer and then by hand | On 16 of 16 it was refused both ways, and the node caught up once it had this build again |
 
-`near` saves memory, and no time. Of 170 starts with it and 170 without, half took up to 0.87 s and 0.88 s. virtax's own release 0.1.29 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.85 s. None of the first and two of the second took 3 s more. In those that runs before this one looked into, that was only so for `vx`: the cluster had the machine running within 1.1 s of making it. `vx machine create --wait` hears of that and reads the machine from a node that may be a moment behind. When it is, `vx` [reads it again](../cli/src/arrive.rs) after 3 s.
+`near` saves memory, and no time. Of 160 starts with it and 160 without, half took up to 0.83 s. virtax's own release 0.1.30 started the same ten machines on a cluster of its own on each of these computers: there half took up to 0.78 s.
+
+Now and then a start takes 3 s more. That is `vx` and not the machine: `vx machine create --wait` hears from the node it asks that the machine runs, and reads it from the one that leads. When that one is a moment behind, `vx` [reads it again](../cli/src/arrive.rs) after 3 s. virtax's own build does the same. We put control nodes of both builds of 0.1.29 on one computer: when the one that was asked did not lead, 24 of 1,040 waits took 3 s more with virtax's and 29 of 1,040 with ours. When it led, none of 120 did with either.
 
 This needs an Intel processor. On AMD's, virtax's machines hang while they boot in a virtual machine inside another, so a run asks for forty-eight computers and uses those that fit. On Intel's one hangs now and then, too: virtax's `init` inside it does not answer, and the worker keeps asking. A test waits 90 seconds for such a machine, says what the cluster knows of it, and goes on without it. Here none did.
 
