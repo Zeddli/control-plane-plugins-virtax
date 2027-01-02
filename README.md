@@ -31,7 +31,7 @@ Five come with it. This is what they did on 18 real clusters, each started anew,
 
 [The release, 0.1.30-lockstep.1](https://github.com/Zeddli/control-plane-plugins-virtax/releases/tag/releases/0.1.30-lockstep.1), goes on servers of your own, as virtax's own releases do: over SSH, from one file that describes the cluster. The commands for servers below install it. To see the plugins without a server, start a cluster [on your own computer](#on-your-own-computer-without-kvm-or-root).
 
-Before it was published, [a run on GitHub](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970) installed it on 6 new clusters and 5 bare servers, and took 8 running clusters of virtax's own release over to it, back, and over again. Then the same run installed it from its public page three times more, once on a bare server with the commands below. All of it worked.
+Before it was published, [a run on GitHub](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672345) installed it on 4 new clusters and 9 bare servers. It took 7 running clusters of virtax's own release over to it, back, and over again, and 9 of our release before it, with the plugins on. The run that publishes it does all of that once more, and then installs it from its public page three times, once on a bare server with the commands below.
 
 The teams are yours to name: a machine belongs to whatever its label `team=` says. In the commands below the team is `payments`.
 
@@ -103,7 +103,7 @@ Everything in the table above is a run on GitHub that anybody can open, and star
 | What | Where |
 | --- | --- |
 | Every plugin on real machines, on new clusters | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672377) of [`lab.yml`](.github/workflows/lab.yml) |
-| The release, installed on new clusters, on a bare server and on running clusters of virtax's own | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970) of [`release-with-plugins.yml`](.github/workflows/release-with-plugins.yml) |
+| The release, installed on new clusters, on a bare server and on running clusters of virtax's own | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672345) of [`release-with-plugins.yml`](.github/workflows/release-with-plugins.yml) |
 | Five hours of work, twice, while nodes are killed | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606046) of [`soak.yml`](.github/workflows/soak.yml) |
 
 [`plugins/lab`](plugins/README.md#on-real-machines) does the same on a computer with Ubuntu, an Intel processor, KVM and 14 GiB of memory.
