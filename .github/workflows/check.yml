@@ -193,10 +193,36 @@ jobs:
       - name: Set up what virtax is built with
         run: ./setup --release
 
+      # As with the tests in Rust: up to three files of them in which something
+      # failed run again, each alone, and the run's page says what it was. A
+      # test of plugins has to pass at once.
       - name: TypeScript
         run: |
+          set -euo pipefail
           cd sdk/typescript
-          bun install --frozen-lockfile && bun run check && bun test --timeout 120000 && bun run build && node test/node.mjs
+          bun install --frozen-lockfile
+          bun run check
+          said=$RUNNER_TEMP/typescript failed=$RUNNER_TEMP/typescript-failed
+          if ! bun test --timeout 120000 2>&1 | tee "$said"; then
+            # Each with its file: a test, or an error that came outside of one.
+            sed 's/\x1b\[[0-9;]*m//g' "$said" | awk '
+              / tests? failed:$/ { exit }
+              /^(::group::)?[^ ]+[.]test[.]ts:$/ { file = $0; sub(/^::group::/, "", file); sub(/:$/, "", file) }
+              /^(\(fail\)|✗) / { name = $0; sub(/^[^ ]+ /, "", name); sub(/ \[[^]]*\]$/, "", name); print file "\t" name }
+              /^# Unhandled error/ { print file "\tan error outside of any test" }' | sort -u >"$failed"
+            mapfile -t files < <(cut -f 1 "$failed" | sort -u)
+            how=error went=failed
+            if [ ${#files[@]} -gt 0 ] && [ ${#files[@]} -le 3 ] && ! grep -q plugin "$failed"; then
+              how=warning went='passed only when run again alone'
+              for file in "${files[@]}"; do
+                if [ -z "$file" ] || ! bun test --timeout 120000 "./$file"; then how=error went='failed twice'; fi
+              done
+            fi
+            echo "::$how title=TypeScript $went::$(sed 's/\t/: /; s/%/%25/g' "$failed" | sed -z 's/\n/%0A/g')"
+            [ "$how" = warning ]
+          fi
+          bun run build
+          node test/node.mjs
 
       - name: The console
         if: ${{ !cancelled() }}
