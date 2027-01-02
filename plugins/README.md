@@ -255,7 +255,7 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ### virtax's own tests
 
-[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,782 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
+[`check.yml`](../.github/workflows/check.yml) runs virtax's own tests of everything that is changed here, together with ours: 4,787 in all, with virtax's lints and the checks of its other clients. It leaves out the crates that no change here reaches, the arm64 half of virtax's `./check`, and the tests that run as root or boot a kernel.
 
 Some of virtax's tests of the worker do not pass every time. When this copy was still one of virtax 0.1.25, two runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52790931906), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52791424833)) tried them again and again, as 0.1.25 has them and as they were here:
 
@@ -263,7 +263,9 @@ Some of virtax's tests of the worker do not pass every time. When this copy was 
 - Now and then the tests never end. After two hours 2 of 8 jobs with 0.1.25 were still at it, and 3 of 8 with this copy.
 - One more had failed once in this copy. It failed in none of these 33 rounds of all the tests.
 
-So `check.yml` tries what failed or never ended once more, alone, and the same with the tests of the TypeScript SDK. If it passes then, the run counts as passed, and its page names the test. A test of the plugins gets no second try. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928232) no test needed one.
+So `check.yml` tries what failed or never ended once more, alone, and the same with the tests of the TypeScript SDK. If it passes then, the run counts as passed, and its page names the test. A test of the plugins gets no second try. In [the run of this version](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53256395017) no test needed one.
+
+One more, in 0.1.30, depends on the computer. It asks virtax's DNS server 261 questions at once and wants the last five refused. On some of GitHub's computers a socket [keeps only 221](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53256403255) that nobody has read yet: the rest is lost, and none is refused. So `check.yml` gives sockets more room first.
 
 ### On real machines
 
