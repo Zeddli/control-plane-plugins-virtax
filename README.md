@@ -71,7 +71,7 @@ On AWS, GCP and other clouds that translate addresses, the address you sign in a
 
 For work that matters: three control nodes, so that one may fail, two workers or more, and storage that all of them reach over NVMe-oF. `virtax-install init` writes a file for that, which explains itself. The rest is the same. Given a bare address, as above, `vx` sends its key unencrypted, which is for a trial or a network of your own. To reach a cluster over the internet, give its API a name in the file (`[cluster.api]`), and `vx` that name with `https://` before it.
 
-**A cluster that runs virtax's own release goes over to this one while its machines run**, and for an hour, or as long as you say, back again. [Running a cluster with plugins](plugins/OPERATING.md) has that step by step, and says [how often a machine started anew on the way](plugins/OPERATING.md#a-cluster-that-runs-virtaxs-own-release), as happens on virtax's own release, too. It also says how to try a plugin before it counts, who may change plugins, what to watch, what to do when something is wrong, and how to update.
+**A cluster that runs virtax's own release goes over to this one while its machines run**, and for an hour, or as long as you say, back again. [Running a cluster with plugins](plugins/OPERATING.md) has that step by step, and what to look out for when your servers are virtual machines themselves. It also says how to try a plugin before it counts, who may change plugins, what to watch, what to do when something is wrong, and how to update.
 
 ### On your own computer, without KVM or root
 
@@ -107,6 +107,8 @@ Everything in the table above is a run on GitHub that anybody can open, and star
 | Five hours of work, twice, while nodes are killed | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606046) of [`soak.yml`](.github/workflows/soak.yml) |
 
 [`plugins/lab`](plugins/README.md#on-real-machines) does the same on a computer with Ubuntu, an Intel processor, KVM and 14 GiB of memory.
+
+**What the lab taught us.** Now and then one of virtax's machines crashed or started anew on it, with virtax's own release, too. It was neither virtax nor the plugins: many of GitHub's computers are virtual machines on Hyper-V, and there a machine within a machine may go on with a page of its memory that Linux has moved. [A small program](plugins/lab/nested/try) of ours shows that within seconds. [The guide](plugins/OPERATING.md#a-cluster-that-runs-virtaxs-own-release) says whom it concerns, and what it came to before and after the lab had its memory stay in place.
 
 **The tests** need no more than Rust and a C compiler. [plugins/README.md](plugins/README.md#what-shows-that-it-holds) says what each of them shows:
 
@@ -156,7 +158,7 @@ This is what shows that it holds. GitHub tries it again whenever code is pushed.
 - **An install is on every node or on none**, though the leader is killed in the middle of it, 50 times.
 - **No module harms a node.** Programs put together at random are refused, or come to the same every time. 200,000 were tried once, and 800 are at every run.
 - **The tests would notice.** What keeps the nodes the same is taken away, one thing at a time, and each time they fail.
-- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.30, and virtax's own tests of all that is changed here pass: with ours 4,782. [What was run](plugins/README.md#virtaxs-own-tests).
+- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.30, and virtax's own tests of all that is changed here pass: with ours 4,787. [What was run](plugins/README.md#virtaxs-own-tests).
 - **A node of virtax's own release stays out.** Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
 - **What it costs:** on GitHub's computers a node needs 254 to 405 µs to make a machine. Each of the five plugins adds 10 to 44 % to that with an AMD processor, and 34 to 130 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
 

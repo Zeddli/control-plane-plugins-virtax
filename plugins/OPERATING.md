@@ -65,16 +65,21 @@ virtax-install up cluster.toml
 
 The control nodes are updated one after the other, then the workers. Each worker's machines move to the others first and run on. If there is no room for them, or only one worker, `virtax-install` says so and changes nothing: stop or hibernate those machines, or add a worker.
 
-On twelve clusters of five virtual machines each, every one on one of GitHub's computers, this took 42 to 60 s, over as well as back ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888612), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250)). A control node answered again after 1.1 s at most, and the longest pause measured in a machine was 3 s. Larger machines take longer to move.
+On thirty clusters of five virtual machines each, every one on one of GitHub's computers, this took 42 to 60 s, over as well as back ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888612), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53249509207), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53251408842), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672345)). A control node answered again after 1.1 s at most, and the longest pause measured in a machine was 3 s. Larger machines take longer to move.
 
-**A machine may start anew on the way**, by itself, a second after others have moved to its worker. The pauses above do not count that. So go over at a time when it does no harm. We do not know why it happens. virtax's own release does it without this one, too. In these two runs and six of 0.1.29 before them ([3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52975545054), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52980235354), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52987388121), [6](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52996026414), [7](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606031), [8](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970)) it came to this:
+**If your servers are virtual machines on a computer of your own, read this first.** In our tests a machine crashed, hung or started anew now and then, most often just after it had come to another worker. virtax's own release did it without this one, too. It was the computer underneath. Our servers are virtual machines on GitHub's computers, and many of those are virtual machines themselves, on Hyper-V. When Linux there moves a page of a server's memory, a machine on that server may go on with the old place, and with whatever is there by then.
 
-| What was done | On how many clusters one of four machines started anew |
-| --- | --- |
-| A worker with virtax's own 0.1.29 or 0.1.30 is emptied, and nothing of this release is there | 2 of 28 |
-| virtax's own 0.1.29 goes over to this release's 0.1.29 | 2 of 25, on a worker that still ran virtax's own |
-| virtax's own 0.1.30 goes over to this release's 0.1.30 | none of 12 |
-| This release goes from 0.1.29 on to 0.1.30 | 1 of 4, on a worker that still ran the one before |
+- [A small program](lab/nested/try) shows it within seconds, with nothing of virtax in it. On [9 of 18](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672377) of GitHub's computers the machine within another one read the old place, and then nearly every time.
+- [A run of its own](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53258922464) has Linux move all of the servers' memory again and again, with virtax's own release on them and two machines on each worker. On both computers with Hyper-V one of the four machines started anew by itself, the 5th and the 7th time round. In twelve times round none did on four computers without Hyper-V, and none on four where the memory is set aside, two of them with Hyper-V.
+
+So have your servers' memory set aside, in pages of 2 MiB that Linux leaves where they are. libvirt calls it `<memoryBacking><hugepages/></memoryBacking>`. [Our lab](lab/up) does it by now, and this is what it came to:
+
+| On how many clusters a machine was lost | While the memory could move (runs 1 to 4) | Since it stays (run 5) |
+| --- | --- | --- |
+| virtax's own 0.1.30: a worker is emptied, then all go over to this release, back, and over again | 6 of 26, each time on a worker that still ran virtax's own | none of 7 |
+| This release goes from 0.1.29 on to 0.1.30, back, and on again | 6 of 20 | none of 9 |
+
+It takes three layers: Hyper-V, Linux with KVM on it, and your servers on that. Servers of metal have none of them. On a virtual machine that you rent, virtax's machines have one layer less. There the program counts 0 of 2,000, and the servers of the run above, which are as deep, all ran on. We had neither to try a whole cluster on.
 
 **3. Look at it:**
 
@@ -195,7 +200,7 @@ Put the later version into `cluster.toml`, get its `vx` and `virtax-install` wit
 
 **The plugins stay on all the while,** with their settings and what they have written down: a limit holds while some of the nodes have the one release and some the other. The cluster keeps the plugins' files that it has. You put those of the later release in their place, [one by one](#putting-a-plugin-to-work), when you want to.
 
-This was tried from this release's 0.1.29 on to its 0.1.30, with the five plugins on, [on four clusters](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250). On three a team could not have a machine too many at any time: between 448 and 559 creates were refused in the three ways over, back and over again. Each way took 75 to 102 s, as every worker builds virtax's module for its kernel anew. On the fourth [a machine started anew](#a-cluster-that-runs-virtaxs-own-release), and the test ends then.
+This was tried from this release's 0.1.29 on to its 0.1.30, with the five plugins on, in four runs ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53249509207), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53251408842), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672345)). On 23 clusters all three ways, over, back and over again, went to their end. At no time could a team have a machine too many: between 425 and 589 creates were refused on each of them on the way. Each way took 72 to 106 s, as every worker builds virtax's module for its kernel anew. On the others [a machine was lost](#a-cluster-that-runs-virtaxs-own-release) to the computer underneath, and the test ends then.
 
 The way back is the same, with the older number in `cluster.toml` and the later `virtax-install`, as long as the older release knows the rules that the cluster has taken up by then. When it does not, `virtax-install` says so and changes nothing.
 
