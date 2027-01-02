@@ -16,7 +16,7 @@ The teams are yours to name: a machine belongs to whatever its label `team=` say
 
 ## What you install
 
-A release here is virtax's own release of the same number, such as 0.1.29, with five programs built from this repository in place of virtax's: `virtax-control`, `virtax-worker`, `virtax-ingress`, `vx` and `virtax-install`. The guest's kernel, the module for the workers' kernel and everything else are virtax's own files, byte for byte.
+A release here is virtax's own release of the same number, such as 0.1.30, with five programs built from this repository in place of virtax's: `virtax-control`, `virtax-worker`, `virtax-ingress`, `vx` and `virtax-install`. The guest's kernel, the module for the workers' kernel and everything else are virtax's own files, byte for byte.
 
 **It is a changed copy. virtax's authors neither made nor checked it, and nobody but its author has reviewed it.** What is tested, and how, is in [the page about plugins](README.md#what-shows-that-it-holds). Whatever is not about plugins is as in virtax's own release, its license and the hourly usage report to its makers too (`usage_reports` in `cluster.toml`).
 
@@ -25,7 +25,7 @@ It needs what virtax needs of servers. To update a cluster while its machines ru
 On the computer you work from, which reaches the servers over SSH:
 
 ```bash
-curl -fsSL https://github.com/Zeddli/control-plane-plugins-virtax/releases/download/releases/0.1.29-lockstep.1/install.sh | sh
+curl -fsSL https://github.com/Zeddli/control-plane-plugins-virtax/releases/download/releases/0.1.30-lockstep.1/install.sh | sh
 ```
 
 This puts `vx` and `virtax-install` into `~/.local/bin` and the five plugins into `./virtax-plugins`. It holds every file against the release's `SHA256SUMS`. Use these two from now on: virtax's own `vx` knows no plugins.
@@ -44,14 +44,14 @@ virtax-install up cluster.toml
 
 ## A cluster that runs virtax's own release
 
-It can run 0.1.29 or an older one whose rules are 5 or later: `vx cluster version` says "It applies changes by rules 16" for 0.1.29. The way over from 0.1.29 is the one we try for every release.
+It can run 0.1.30 or an older one whose rules are 5 or later: `vx cluster version` says "It applies changes by rules 16" for 0.1.30. The way over from 0.1.30 is the one we try for every release.
 
 **1. Name this release in the cluster's `cluster.toml`**, the one it was installed with, beside its `.virtax-state`:
 
 ```toml
 [release]
 url = "https://github.com/Zeddli/control-plane-plugins-virtax/releases/download"
-version = "0.1.29-lockstep.1"
+version = "0.1.30-lockstep.1"
 
 [cluster]
 raise_after = 86400   # a day to go back in. An hour when this is not given
@@ -93,7 +93,7 @@ To have them sooner, set `raise_after = 0` and run `virtax-install up` again.
 ```toml
 [release]
 url = "https://storage.googleapis.com/virtax-releases"
-version = "0.1.29"
+version = "0.1.30"
 ```
 
 ```bash

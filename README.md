@@ -2,7 +2,7 @@
 
 **Small programs that take part in what a virtax cluster decides.** Each is one WebAssembly file, installed with one command. From then on it runs on every node, inside the cluster's replicated state: it chooses the worker for a machine, refuses a change, counts what is used or answers calls. There is no service beside the cluster that could be down, late or out of step.
 
-This is a hackathon entry, working name Lockstep. It is a changed copy of [virtax v0.1.29](https://github.com/boxd-sh/virtax/tree/v0.1.29), not virtax's own repository. It installs on your own servers like virtax itself, and a cluster that runs virtax's own release can go over to it.
+This is a hackathon entry, working name Lockstep. It is a changed copy of [virtax v0.1.30](https://github.com/boxd-sh/virtax/tree/v0.1.30), not virtax's own repository. It installs on your own servers like virtax itself, and a cluster that runs virtax's own release can go over to it.
 
 [What it does](#what-it-does) · [How to run it](#how-to-run-it) · [What is new](#what-is-new) · [Why it is hard](#why-it-is-hard) · [How it is built](#how-it-is-built) · [Business value](#business-value-for-virtaxs-ecosystem) · [Limits and licenses](#limits-and-licenses)
 
@@ -29,7 +29,7 @@ Five come with it. This is what they did on 17 real clusters, each started anew,
 
 ## How to run it
 
-[The release, 0.1.29-lockstep.1](https://github.com/Zeddli/control-plane-plugins-virtax/releases/tag/releases/0.1.29-lockstep.1), goes on servers of your own, as virtax's own releases do: over SSH, from one file that describes the cluster. The commands for servers below install it. To see the plugins without a server, start a cluster [on your own computer](#on-your-own-computer-without-kvm-or-root).
+[The release, 0.1.30-lockstep.1](https://github.com/Zeddli/control-plane-plugins-virtax/releases/tag/releases/0.1.30-lockstep.1), goes on servers of your own, as virtax's own releases do: over SSH, from one file that describes the cluster. The commands for servers below install it. To see the plugins without a server, start a cluster [on your own computer](#on-your-own-computer-without-kvm-or-root).
 
 Before it was published, [a run on GitHub](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970) installed it on 6 new clusters and 5 bare servers, and took 8 running clusters of virtax's own release over to it, back, and over again. Then the same run installed it from its public page three times more, once on a bare server with the commands below. All of it worked.
 
@@ -40,7 +40,7 @@ The teams are yours to name: a machine belongs to whatever its label `team=` say
 A whole cluster on a single server, to see all of it at work. The server needs Ubuntu 24.04 or later or a relative of it, KVM, a generic kernel of 6.17 or later, 4 GiB of memory, 90 GB of disk, and a user who may use `sudo` without a password. From your own computer, with Linux or on a Mac:
 
 ```bash
-curl -fsSL https://github.com/Zeddli/control-plane-plugins-virtax/releases/download/releases/0.1.29-lockstep.1/install.sh | sh
+curl -fsSL https://github.com/Zeddli/control-plane-plugins-virtax/releases/download/releases/0.1.30-lockstep.1/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 
 # cluster.toml, with your server's address, its user, and the network card that ip -4 addr shows there.
@@ -118,7 +118,7 @@ cargo test -p virtax-control --test plugins --test plugins_crash
 
 ## What is new
 
-virtax 0.1.29 has nothing of this:
+virtax 0.1.30 has nothing of this:
 
 | New | Where |
 | --- | --- |
@@ -147,7 +147,7 @@ The nodes of a virtax cluster agree on one log, and each applies it by itself. T
 
 ## How it is built
 
-It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 260 are changed or gone: `git diff v0.1.29` shows everything. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
+It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 260 are changed or gone: `git diff v0.1.30` shows everything. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
 
 This is what shows that it holds. GitHub tries it again whenever code is pushed.
 
@@ -156,7 +156,7 @@ This is what shows that it holds. GitHub tries it again whenever code is pushed.
 - **An install is on every node or on none**, though the leader is killed in the middle of it, 50 times.
 - **No module harms a node.** Programs put together at random are refused, or come to the same every time. 200,000 were tried once, and 800 are at every run.
 - **The tests would notice.** What keeps the nodes the same is taken away, one thing at a time, and each time they fail.
-- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.29, and virtax's own tests of all that is changed here pass: with ours 4,692. [What was run](plugins/README.md#virtaxs-own-tests).
+- **virtax still does what it did.** Without plugins every change does what it does in virtax 0.1.30, and virtax's own tests of all that is changed here pass: with ours 4,692. [What was run](plugins/README.md#virtaxs-own-tests).
 - **A node of virtax's own release stays out.** Its installer refuses to put it on this cluster, and a control node that is given its program by hand leaves the state alone and says why.
 - **What it costs:** on GitHub's computers a node needs 189 to 401 µs to make a machine. Each of the five plugins adds 12 to 48 % to that with an AMD processor, and 46 to 128 % with an Intel one. [The figures](plugins/README.md#what-it-costs).
 
@@ -177,7 +177,7 @@ virtax is built to be built on, usually for a product with many customers. It kn
 - **It follows virtax by hand.** A cluster with plugins gets virtax's fixes from here alone, one release after virtax's own.
 - **virtax has no roles for the rest.** Only the operator changes plugins, but whoever may use the cluster may write any label, another team's too. A limit stops mistakes and races, and nobody who means to get past it.
 - **Only the control plane has plugins:** virtax's ingress, worker, network and storage have none.
-- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.29`. The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.30`. The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
 [plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
 

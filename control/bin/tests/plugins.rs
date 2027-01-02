@@ -39,7 +39,7 @@ const AT_ONCE: usize = 100;
 const LIMIT: usize = 10;
 const RUNS: usize = 20;
 
-/// The rules virtax's own 0.1.29 says its nodes can apply: it knows nothing
+/// The rules virtax's own 0.1.30 says its nodes can apply: it knows nothing
 /// of plugins.
 const VIRTAX_S_OWN: Applies = Applies { from: 5, to: 16 };
 

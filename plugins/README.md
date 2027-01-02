@@ -334,7 +334,7 @@ What 16 clients see that make machines at once, through three control nodes on t
 - `spread` adds the most, as it is asked twice for a machine: where it goes, and once it is there. The others are asked once.
 - Among all five `spread` comes before `near`. It always has a worker to choose here, so `near` is not asked.
 - Every call gets a new memory, which the node clears first. So a plugin should ask for no more than it needs: its `build.rs` says how much.
-- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.29.
+- With no plugin on there is nobody to ask, and every change does what it does in virtax 0.1.30.
 
 [`cost.yml`](../.github/workflows/cost.yml) measures it whenever code is pushed.
 
