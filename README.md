@@ -71,7 +71,7 @@ On AWS, GCP and other clouds that translate addresses, the address you sign in a
 
 For work that matters: three control nodes, so that one may fail, two workers or more, and storage that all of them reach over NVMe-oF. `virtax-install init` writes a file for that, which explains itself. The rest is the same. Given a bare address, as above, `vx` sends its key unencrypted, which is for a trial or a network of your own. To reach a cluster over the internet, give its API a name in the file (`[cluster.api]`), and `vx` that name with `https://` before it.
 
-**A cluster that runs virtax's own release goes over to this one while its machines run**, and for an hour, or as long as you say, back again. [Running a cluster with plugins](plugins/OPERATING.md) has that step by step. It also says how to try a plugin before it counts, who may change plugins, what to watch, what to do when something is wrong, and how to update.
+**A cluster that runs virtax's own release goes over to this one while its machines run**, and for an hour, or as long as you say, back again. [Running a cluster with plugins](plugins/OPERATING.md) has that step by step, and says [how often a machine started anew on the way](plugins/OPERATING.md#a-cluster-that-runs-virtaxs-own-release), as happens on virtax's own release, too. It also says how to try a plugin before it counts, who may change plugins, what to watch, what to do when something is wrong, and how to update.
 
 ### On your own computer, without KVM or root
 
@@ -147,7 +147,7 @@ The nodes of a virtax cluster agree on one log, and each applies it by itself. T
 
 ## How it is built
 
-It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 260 are changed or gone: `git diff ffa62d951`, which is virtax v0.1.30, shows everything. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
+It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 260 are changed or gone: `git diff ffa62d951`, which is virtax v0.1.30, shows everything. From 0.1.29 to 0.1.30 virtax changed 245 files, and bringing that in here met one conflict, in a test. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
 
 This is what shows that it holds. GitHub tries it again whenever code is pushed.
 
