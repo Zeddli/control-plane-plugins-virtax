@@ -109,11 +109,23 @@ def used(at):
     return {row["team"]: (int(row["mib_ms"]), int(row["cpu_ms"])) for row in rows}
 
 
+def log_of(at):
+    """A control node's log as it is, packed. The node runs on, and when it
+    wrote to its log meanwhile tar ends with 1: it is packed again then."""
+    try:
+        return ssh(at, "sudo tar -C /var/lib/virtax/control -cf - log")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        say(f"  {at} wrote to its log while it was copied: {error.stderr.decode(errors='replace').strip()[:200]}")
+        return None
+
+
 def counted(at):
     """The same from the log of a control node: a copy of it, applied from its
     first change on by plugins' own example `metered`. And how many changes
     that is."""
-    log = ssh(at, "sudo tar -C /var/lib/virtax/control -cf - log")
+    log = until(f"the log of {at} is copied", lambda: log_of(at))
     with tempfile.TemporaryDirectory() as copy:
         subprocess.run(["tar", "-xf", "-", "-C", copy], input=log, check=True)
         count = subprocess.run([LAB / "bin/metered", copy, "meter"], capture_output=True, text=True)
