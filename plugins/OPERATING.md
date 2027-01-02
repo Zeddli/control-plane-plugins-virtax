@@ -195,7 +195,7 @@ Put the later version into `cluster.toml`, get its `vx` and `virtax-install` wit
 
 **The plugins stay on all the while,** with their settings and what they have written down: a limit holds while some of the nodes have the one release and some the other. The cluster keeps the plugins' files that it has. You put those of the later release in their place, [one by one](#putting-a-plugin-to-work), when you want to.
 
-This was tried from 0.1.29-lockstep.1 to 0.1.30-lockstep.1, with the five plugins on, [on four clusters](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250). On three a team could not have a machine too many at any time: between 448 and 559 creates were refused in the three ways over, back and over again. Each way took 75 to 102 s, as every worker builds virtax's module for its kernel anew. On the fourth [a machine started anew](#a-cluster-that-runs-virtaxs-own-release), and the test ends then.
+This was tried from this release's 0.1.29 on to its 0.1.30, with the five plugins on, [on four clusters](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250). On three a team could not have a machine too many at any time: between 448 and 559 creates were refused in the three ways over, back and over again. Each way took 75 to 102 s, as every worker builds virtax's module for its kernel anew. On the fourth [a machine started anew](#a-cluster-that-runs-virtaxs-own-release), and the test ends then.
 
 The way back is the same, with the older number in `cluster.toml` and the later `virtax-install`, as long as the older release knows the rules that the cluster has taken up by then. When it does not, `virtax-install` says so and changes nothing.
 
