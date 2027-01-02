@@ -147,7 +147,7 @@ The nodes of a virtax cluster agree on one log, and each applies it by itself. T
 
 ## How it is built
 
-It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 260 are changed or gone: `git diff v0.1.30` shows everything. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
+It touches little of virtax, so that virtax could take it over. The host, the messages and the crate for plugins stand by themselves, what asks a plugin while a change is applied is in one folder, and of virtax's own lines about 260 are changed or gone: `git diff ffa62d951`, which is virtax v0.1.30, shows everything. The interpreter is pinned to one release, and a test fails when any limit or price changes, since that takes a new number for the cluster's rules.
 
 This is what shows that it holds. GitHub tries it again whenever code is pushed.
 
@@ -177,7 +177,7 @@ virtax is built to be built on, usually for a product with many customers. It kn
 - **It follows virtax by hand.** A cluster with plugins gets virtax's fixes from here alone, one release after virtax's own.
 - **virtax has no roles for the rest.** Only the operator changes plugins, but whoever may use the cluster may write any label, another team's too. A limit stops mistakes and races, and nobody who means to get past it.
 - **Only the control plane has plugins:** virtax's ingress, worker, network and storage have none.
-- **What is ours:** `plugins/`, all but `plugins/try`, and every change since the tag `v0.1.30`. The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
+- **What is ours:** `plugins/`, all but `plugins/try`, and every change since [virtax v0.1.30](https://github.com/boxd-sh/virtax/commit/ffa62d95155b3dc170f036f0379750c07e4de904). The new crates are under Apache-2.0. The files of virtax changed here keep virtax's own licenses: see [LICENSE](LICENSE).
 
 [plugins/README.md](plugins/README.md) says the rest: what a plugin can and cannot do, what happens when one fails, its limits, and how to write one.
 
