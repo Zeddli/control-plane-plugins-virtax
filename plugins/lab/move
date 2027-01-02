@@ -50,6 +50,9 @@ HAS, THERE = (re.search(rf'(?m)^{key} = "(.*)"$', (LAB / "cluster.toml").read_te
 MACHINES = 4
 PAYMENTS = ("--label", "team=payments")
 BEATS = ("--", "sh", "-c", "while :; do date +%s >>/tmp/beats; sleep 1; done")
+# Where a worker keeps the logs of its machines, and how its kernel's is asked.
+KEPT = "/run/kept-logs"
+KERNEL = "sudo journalctl -k --no-pager -o short-precise -n 10"
 
 
 class Asks(threading.Thread):
@@ -113,14 +116,26 @@ def release_of(node):
     return ssh(node, f"sudo head -n 1 /var/lib/virtax/installed-server-version-{role}").decode().strip()
 
 
+def keep_logs():
+    """Has each worker keep what the programs that run its machines write: one
+    that ends, as its machine has moved on, takes its log with it."""
+    keeps = f"mkdir -p {KEPT}; while sleep 1; do ln -f /run/virtax/vmm/*.log {KEPT}/; done 2>/dev/null"
+    for node in (node for node in NODES if node not in CONTROLS):
+        ssh(node, f"sudo systemd-run --quiet --collect --unit=keep-logs sh -c '{keeps}'")
+
+
 def why_of(machine, asked, of):
     """What else there is on a machine that did not run on: the last that it
-    wrote to its serial port, and what each worker says to `asked`."""
+    wrote to its serial port, and on each worker what the program that runs it
+    wrote, and what is said to `asked`. A kernel that gives up asks that
+    program for a restart, and a processor that can no longer go on does not."""
     port, why = Port.of.get(machine), []
     why += [f"What {machine} wrote to its serial port last:", *(port.last() if port else ["nobody listened yet"])]
+    runs = f"sudo sh -c 'grep -l {machine} {KEPT}/*.log | xargs -r tail -qn 15' || true"
     for node in (node for node in NODES if node not in CONTROLS):
-        wrote = ssh(node, f"{asked} || true").decode(errors="replace")
-        why += [f"{node}'s {of}:", *(line[:200] for line in wrote.splitlines())]
+        for what, command in (("program that runs it", runs), (of, f"{asked} || true")):
+            wrote = re.sub(r"\x1b\[[0-9;]*m", "", ssh(node, command).decode(errors="replace"))
+            why += [f"{node}'s {what}:", *(line[:200] for line in wrote.splitlines())]
     return why
 
 
@@ -160,6 +175,7 @@ def alone():
     phases = {machine["id"]: machine["phase"] for machine in machines()}
     lost = {machine: phases.get(machine) for machine in ran if phases.get(machine) != "running"}
     lost |= {machine: "started anew" for machine in ran.keys() - lost.keys() if start_of(machine) != ran[machine]}
+    whys = {machine: why_of(machine, KERNEL, "kernel, last") for machine in lost}
     for machine in ran:
         Port.of[machine].ends()
     vx("node", "undrain", "worker-0")
@@ -170,7 +186,7 @@ def alone():
     )
     say(found)
     for machine, how in lost.items():
-        say(f"  {machine}: {how}. What it wrote to its serial port last:", *(f"    {line}" for line in Port.of[machine].last()))
+        say(f"  {machine}: {how}.", *(f"    {line}" for line in whys[machine]))
     say("")
     (LAB / "alone.json").write_text(json.dumps({"test": "alone", "holds": not lost, "found": found, "page": str(lost)}) + "\n")
 
@@ -199,7 +215,7 @@ def ran_on(way, since=None):
     page, why = [], []
     for machine, now in anew.items():
         why += [f"{machine} was start {starts[machine]}, and is {now}."]
-        why += why_of(machine, "sudo journalctl -k --no-pager -o short-precise -n 10", "kernel, last")
+        why += why_of(machine, KERNEL, "kernel, last")
         page += [f"The cluster's events of {machine}:", *(json.dumps(event)[:300] for event in events_of(machine)[-12:])]
         for node in (node for node in NODES if node not in CONTROLS):
             wrote = ssh(node, f"sudo journalctl -a -u 'virtax-*' --no-pager -o cat | grep -F {machine} | tail -n 25 || true")
@@ -283,6 +299,7 @@ ours = f"http://{host}:8001"
 
 # The ways that were begun, and what each that is over was like.
 begun, rows, agreed, besides = [], [], rules(), []
+keep_logs()
 
 if HAS != OFFICIAL:
     say(
