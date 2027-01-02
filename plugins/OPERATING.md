@@ -65,9 +65,16 @@ virtax-install up cluster.toml
 
 The control nodes are updated one after the other, then the workers. Each worker's machines move to the others first and run on. If there is no room for them, or only one worker, `virtax-install` says so and changes nothing: stop or hibernate those machines, or add a worker.
 
-On three clusters of five virtual machines each on one of GitHub's computers this took 42 to 46 s, over as well as back. A control node answered again after 0.5 s at most, and the longest pause measured in a machine was 3 s. Larger machines take longer to move.
+On twelve clusters of five virtual machines each, every one on one of GitHub's computers, this took 42 to 60 s, over as well as back ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888612), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250)). A control node answered again after 1.1 s at most, and the longest pause measured in a machine was 3 s. Larger machines take longer to move.
 
-**A machine may start anew on the way over**, which those measurements could not see. So go over at a time when that does no harm. On 25 clusters that we tried later ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52975545054), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52980235354), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52987388121), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52996026414), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606031), [6](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970)) it happened on two, to one of four machines each: it restarted by itself a second after others had moved to its worker, which still ran virtax's own 0.1.29. virtax's own release does it without this one, too: on 16 of these clusters we had emptied a worker before anything of this release was there, and on one of them, in the sixth run, a machine started anew then. We do not know why. On workers that run this release we have not seen it.
+**A machine may start anew on the way**, by itself, a second after others have moved to its worker. The pauses above do not count that. So go over at a time when it does no harm. We do not know why it happens. virtax's own release does it without this one, too. In these two runs and six of 0.1.29 before them ([3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52975545054), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52980235354), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52987388121), [6](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/52996026414), [7](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606031), [8](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53079586970)) it came to this:
+
+| What was done | On how many clusters one of four machines started anew |
+| --- | --- |
+| A worker with virtax's own 0.1.29 or 0.1.30 is emptied, and nothing of this release is there | 2 of 28 |
+| virtax's own 0.1.29 goes over to this release's 0.1.29 | 2 of 25, on a worker that still ran virtax's own |
+| virtax's own 0.1.30 goes over to this release's 0.1.30 | none of 12 |
+| This release goes from 0.1.29 on to 0.1.30 | 1 of 4, on a worker that still ran the one before |
 
 **3. Look at it:**
 
@@ -187,6 +194,8 @@ If a host is gone, name its nodes with `--without ctl-2`. Such a node must not r
 Put the later version into `cluster.toml`, get its `vx` and `virtax-install` with its `install.sh`, and run `virtax-install up cluster.toml`. As with virtax's own releases, a cluster takes up new rules `raise_after` after its last node has them.
 
 **The plugins stay on all the while,** with their settings and what they have written down: a limit holds while some of the nodes have the one release and some the other. The cluster keeps the plugins' files that it has. You put those of the later release in their place, [one by one](#putting-a-plugin-to-work), when you want to.
+
+This was tried from 0.1.29-lockstep.1 to 0.1.30-lockstep.1, with the five plugins on, [on four clusters](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250). On three a team could not have a machine too many at any time: between 448 and 559 creates were refused in the three ways over, back and over again. Each way took 75 to 102 s, as every worker builds virtax's module for its kernel anew. On the fourth [a machine started anew](#a-cluster-that-runs-virtaxs-own-release), and the test ends then.
 
 The way back is the same, with the older number in `cluster.toml` and the later `virtax-install`, as long as the older release knows the rules that the cluster has taken up by then. When it does not, `virtax-install` says so and changes nothing.
 
