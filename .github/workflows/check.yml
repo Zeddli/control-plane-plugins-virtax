@@ -80,6 +80,14 @@ jobs:
         if: matrix.part == 'The worker and the ingress'
         run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
 
+      # One of virtax's tests asks its DNS server 261 questions at once, and
+      # wants the last five refused. What is not read yet waits in the socket,
+      # and newer kernels have room there for fewer than 230 of them: the rest
+      # never arrives, and nothing is refused.
+      - name: Give sockets room for all that a test of the DNS server asks
+        if: matrix.part == 'The worker and the ingress'
+        run: uname -r; sudo sysctl -w net.core.rmem_default=1048576
+
       # The control node's tests of certificates ask it for some. A release's
       # build has no use for it, so the step above leaves it out.
       - name: Set up pebble
