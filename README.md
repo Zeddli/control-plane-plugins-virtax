@@ -104,7 +104,7 @@ Everything in the table above is a run on GitHub that anybody can open, and star
 | --- | --- |
 | Every plugin on real machines, on new clusters | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672377) of [`lab.yml`](.github/workflows/lab.yml) |
 | The release, installed on new clusters, on a bare server and on running clusters of virtax's own | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672345) of [`release-with-plugins.yml`](.github/workflows/release-with-plugins.yml) |
-| Five hours of work, twice, while nodes are killed | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606046) of [`soak.yml`](.github/workflows/soak.yml) |
+| Five hours of work, twice, while nodes are killed | [This run](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888635) of [`soak.yml`](.github/workflows/soak.yml) |
 
 [`plugins/lab`](plugins/README.md#on-real-machines) does the same on a computer with Ubuntu, an Intel processor, KVM and 14 GiB of memory.
 

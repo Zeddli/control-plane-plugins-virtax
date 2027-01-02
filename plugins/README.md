@@ -308,7 +308,7 @@ plugins/lab/down LAB                              # takes all of it away
 
 `MINUTES=30 plugins/lab/here soak` keeps such a cluster busy with all five plugins on, while the program of one node after the other is killed, the next one once the last is back. [`soak`](lab/soak) has six callers make machines, end them, change labels and settings and ask the plugins, as fast as the cluster answers. All the while nobody may be told anything but what they asked for, a refusal that has its reason, or to ask again; no team may have more than its limit; and what is protected has to be there. At the end every node has to keep the same state, row by row, and none may have grown without end. [`soak.yml`](../.github/workflows/soak.yml) does it for five hours, twice.
 
-[The last time](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53006606046), on 1 January 2027, 124,596 machines were made, and a node was killed 456 times, 88 times the one that led. Of 1,376,637 answers none was wrong, and the five nodes kept the same state, row by row, after 746,040 changes on one cluster and 614,151 on the other. No node took more than 306 MiB of memory.
+[The last time](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888635), on 2 January 2027, 118,966 machines were made, and a node was killed 440 times, 89 times the one that led. Of 1,331,827 answers none was wrong, and the five nodes kept the same state, row by row, after 692,815 changes on one cluster and 617,468 on the other. No node took more than 363 MiB of memory.
 
 ## What it costs
 
