@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""anew: how often a machine starts anew by itself when others come to its
+worker, on virtax's own release with nothing of this one there, and what is
+known of it then: what the machine wrote to its serial port, what the program
+that runs it wrote, and what KVM did for its processor just before.
+
+Four machines start, two on each worker. Some seconds later worker-0 is
+emptied, as an installer empties it, or in one round of four it is not. Five
+seconds after that each machine has to be the same start of itself. Then all
+are removed and it begins again, until the time is over. A machine that hangs
+as it starts is looked at, too.
+
+usage: LAB=... [MINUTES=30] plugins/lab/anew
+"""
+
+import atexit
+import collections
+import itertools
+import os
+import re
+import signal
+import subprocess
+import tempfile
+import time
+
+from lab import CONTROLS, LAB, OFFICIAL, SMALL, WORKERS, Refused, at_once, clear, disks, ends, inside, machines, say, ssh, surroundings, table, vx
+
+MINUTES = float(os.environ.get("MINUTES", 30))
+MACHINES = 4
+# For how long the machines ran when worker-0 is emptied, and whether it is.
+ROUNDS = ((20, True), (3, True), (60, True), (20, False))
+# Where a worker keeps the logs of the programs that run its machines: one
+# that ends, as its machine has moved on, takes its log with it.
+KEPT = "/run/kept-logs"
+TRACE = "/sys/kernel/tracing"
+# The worker's kernel writes down why it is called back from every machine,
+# and stops when a processor of one came to the end of what it can do: 2 is
+# Intel's number for that, and 127 AMD's.
+WATCHES = f"""set -e
+mkdir -p {KEPT}
+cd {TRACE}
+echo 4096 >buffer_size_kb
+for event in kvm_exit kvm_page_fault kvm_inj_exception; do echo 1 >events/kvm/$event/enable; done
+echo "traceoff if exit_reason == 2 || exit_reason == 127" >events/kvm/kvm_exit/trigger
+while sleep 1; do ln -f /run/virtax/vmm/*.log {KEPT}/ || true; done"""
+# What is known there of one machine. Its log names it, and is named as the
+# program that runs it is.
+KNOWN = f"""cd {TRACE} || exit 0
+log=$(grep -l MACHINE {KEPT}/*.log | tail -n 1)
+[ -n "$log" ] || exit 0
+echo "the program that runs it wrote:"; tail -n 14 "$log"
+pid=$(pgrep -f "$(basename "$log" .log).sock" | head -n 1)
+if [ "$(cat tracing_on)" = 0 ]; then
+    echo "a processor came to its end, after this:"
+    of=$(grep -v '^#' trace | tail -n 1 | sed -E 's/^ *(virtax-cpu-[0-9]+-[0-9]+) .*/\\1/')
+    grep -F -- "$of " trace | tail -n 40
+elif [ -n "$pid" ] && [ HUNG = yes ]; then
+    ps -L -o tid,comm,stat,pcpu,cputimes,wchan:32 -p "$pid"
+    for task in /proc/$pid/task/*; do
+        case $(cat "$task/comm") in virtax-cpu*) ;; *) continue ;; esac
+        echo "where the kernel is for $(cat "$task/comm"):"; cat "$task/stack"
+        echo "why it was called back in half a second, how often and where:"
+        echo >trace; sleep 0.5
+        grep -- "-${{task##*/}} " trace | grep -oE 'reason [A-Z_0-9]+|rip 0x[0-9a-f]+|address 0x[0-9a-f]+' |
+            paste -sd ' ' | sed 's/ reason /\\nreason /g' | sort | uniq -c | sort -rn | head -n 12
+    done
+fi
+"""
+AGAIN = f"echo >{TRACE}/trace; echo 1 >{TRACE}/tracing_on"
+
+
+def asks(worker, script):
+    """What a script of sh prints that root runs on a worker."""
+    wrote = ssh(worker, "sudo sh -s 2>&1 || true", script.encode()).decode(errors="replace")
+    return [line[:220] for line in re.sub(r"\x1b\[[0-9;]*m", "", wrote).splitlines()]
+
+
+class Port:
+    """What a machine writes to its serial port, wherever it is moved."""
+
+    def __init__(self, machine):
+        self.wrote = tempfile.TemporaryFile()
+        again = 'while :; do "$0" machine console "$1" </dev/null 2>/dev/null; sleep 0.2; done'
+        self.listens = subprocess.Popen(
+            ["sh", "-c", again, LAB / "bin/vx", machine], env=surroundings(CONTROLS[0]), stdout=self.wrote, start_new_session=True
+        )
+        atexit.register(self.ends)
+
+    def ends(self):
+        if self.listens.poll() is None:
+            os.killpg(self.listens.pid, signal.SIGKILL)
+            self.listens.wait()
+
+    def last(self):
+        end, much = os.fstat(self.wrote.fileno()).st_size, 1 << 16
+        wrote = os.pread(self.wrote.fileno(), much, max(0, end - much)).decode(errors="replace")
+        lines = [line for line in re.sub(r"\x1b\[[0-9;]*m|[^\n -~]", "", wrote).splitlines() if line.strip()]
+        return [line[:200] for line in lines[-40:]] or ["nothing"]
+
+
+def known(machine, port, hung=False):
+    """All there is on a machine that did not run on."""
+    page = ["its serial port, last:", *(f"  {line}" for line in port.last())]
+    for worker in WORKERS:
+        script = KNOWN.replace("MACHINE", machine).replace("HUNG", "yes" if hung else "no")
+        if said := asks(worker, script):
+            page += [f"on {worker}:", *(f"  {line}" for line in said)]
+    return page
+
+
+def boots(disk):
+    """A machine that starts, its port, and whether it came to run."""
+    machine = vx("machine", "create", disk, *SMALL, "--", "sh", "-c", "while :; do date +%s >>/tmp/beats; sleep 1; done")["id"]
+    port = Port(machine)
+    try:
+        vx("machine", "wait", machine, "running", seconds=45)
+        return machine, port, inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=30)
+    except Refused:
+        return machine, port, None
+
+
+began, tried, found, pages = time.monotonic(), collections.Counter(), collections.defaultdict(list), []
+for worker in WORKERS:
+    # It goes on by itself, and its own shell is what root runs there.
+    ssh(worker, "sudo tee /run/watches >/dev/null", WATCHES.encode())
+    ssh(worker, "sudo systemd-run --quiet --collect --unit=watches sh /run/watches")
+for at, (ran, empties) in enumerate(itertools.cycle(ROUNDS)):
+    if time.monotonic() - began > MINUTES * 60 or len(found["hung"]) >= 6:
+        break
+    kind = f"{ran} s after they ran, " + ("worker-0 is emptied" if empties else "nothing is done")
+    # A machine that was ended may have come to the end of its processor, too.
+    at_once(WORKERS, lambda worker: asks(worker, AGAIN))
+    there = {machine: (port, start) for machine, port, start in at_once(disks(MACHINES), boots)}
+    hung = [machine for machine, (_, start) in there.items() if not start]
+    tried["started"] += MACHINES
+    for machine in hung:
+        found["hung"].append(f"round {at}")
+        page = known(machine, there[machine][0], hung=True)
+        say(f"{time.monotonic() - began:5.0f} s  round {at}: {machine} hung as it started", *(f"    {line}" for line in page))
+        pages.append([f"{machine} hung as it started", *page])
+    if not hung:
+        time.sleep(ran)
+        on = {machine["id"]: machine["on"] for machine in machines()}
+        if empties:
+            vx("node", "drain", "worker-0")
+            end = time.monotonic() + 60
+            while any(machine.get("on") == "worker-0" for machine in machines()) and time.monotonic() < end:
+                time.sleep(0.2)
+        time.sleep(5)
+        for machine, (port, start) in there.items():
+            place = "it came from worker-0" if empties and on[machine] == "worker-0" else "it was there"
+            tried[kind, place] += 1
+            now = inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=20)
+            if now != start:
+                found[kind, place].append(f"round {at}")
+                what = f"{machine} " + ("started anew" if now else "no longer answers") + f": {kind}; {place}"
+                page = known(machine, port, hung=not now)
+                say(f"{time.monotonic() - began:5.0f} s  round {at}: {what}", *(f"    {line}" for line in page))
+                pages.append([what, *page])
+        if empties:
+            vx("node", "undrain", "worker-0")
+    for port, _ in there.values():
+        port.ends()
+    clear()
+    say(f"{time.monotonic() - began:5.0f} s  round {at} is over: {kind}")
+
+kinds = [key for key in tried if key != "started"]
+page = table(
+    ["what was done", "a machine", "how many", "did not run on"],
+    *([kind, place, tried[kind, place], len(found[kind, place])] for kind, place in kinds),
+    ["they start", "any", tried["started"], f"{len(found['hung'])} hung"],
+)
+lost = sum(len(found[key]) for key in kinds)
+parts = "\n\n".join("```\n" + "\n".join(part)[:7000] + "\n```" for part in pages[:6])
+ends("anew", True, f"virtax's own {OFFICIAL}: {lost} of {sum(tried[key] for key in kinds)} machines did not run on, and {len(found['hung'])} of {tried['started']} hung as they started", f"{page}\n\n{parts}")

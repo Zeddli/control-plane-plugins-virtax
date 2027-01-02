@@ -1,0 +1,72 @@
+# Why a machine starts anew by itself, or hangs as it starts: plugins/lab/anew
+# on virtax's own release with nothing of this one on it, on several clusters.
+# It is for this branch alone, and nothing that is released is made of it.
+name: Anew
+
+on:
+  push:
+    branches: [anew]
+
+permissions: {}
+
+jobs:
+  tries:
+    name: anew, try ${{ matrix.try }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    # Runners differ, and virtax's machines start in some and not in others.
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    env:
+      LAB: ${{ github.workspace }}/lab
+      UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
+    steps:
+      - name: Look at the processor
+        id: processor
+        run: |
+          lscpu | sed -n 's/^Model name: *//p' | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -qw vmx /proc/cpuinfo; then echo "fits=yes" >>"$GITHUB_OUTPUT"; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.processor.outputs.fits
+        with:
+          persist-credentials: false
+
+      - name: Make room, and install what runs virtual machines
+        if: steps.processor.outputs.fits
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
+          mkdir said
+
+      - name: Start the servers, and install virtax's own release on them
+        id: up
+        if: steps.processor.outputs.fits
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          { plugins/lab/release own own && plugins/lab/up own "$LAB"; } 2>&1 | tee said/up
+
+      - name: Start machines and have others come to them, over and over
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        timeout-minutes: 45
+        run: script -qefc plugins/lab/anew -O said/anew -T said/anew.timing
+
+      - name: Keep what the nodes say
+        if: ${{ !cancelled() && steps.processor.outputs.fits }}
+        run: plugins/lab/logs said
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.processor.outputs.fits }}
+        with:
+          name: anew-${{ matrix.try }}
+          path: said
+          retention-days: 14
