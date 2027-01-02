@@ -20,8 +20,8 @@ import struct
 import sys
 import time
 
-from lab import LAB, SMALL, WORKERS
-from lab import bare, booted, clear, disks, ends, events_of, inside, install, point_of, say, ssh, table, until, vx
+from lab import CONTROLS, LAB, SMALL, WORKERS
+from lab import bare, booted, clear, disks, ends, events_of, inside, install, leader, point_of, say, ssh, table, until, vx
 
 OWN = sys.argv[1:] == ["--own"]
 MACHINES = 10
@@ -40,8 +40,13 @@ fcntl.ioctl(module, (3 << 30) | (40 << 16) | (ord("x") << 8) | 12, held, True)
 print(held.hex())'"""
 
 
-# A start takes a few tenths of a second, and now and then 3 s more, with the
-# plugin or without. `plugins/lab/slow` shows what the nodes did meanwhile.
+# A start takes a few tenths of a second. Now and then `vx` takes 3 s more to
+# say so, on virtax's own release, too: it hears from the node it asks that the
+# machine runs, and reads it from the one that leads, which may be a moment
+# behind. When both are one node that cannot be. So a round asks through one
+# that does not lead, whoever led when it began: a new cluster is led by the
+# first of its nodes, and one on which a leader was killed by another.
+# `plugins/lab/slow` shows what the nodes did meanwhile.
 SLOW = 2.0
 slow = []
 
@@ -80,10 +85,12 @@ def round_of():
     taken, boot = point()
     copies = disks(MACHINES, of=boot)
     since = {worker: int(ssh(worker, "date +%s")) for worker in WORKERS}
+    leads = until("a node leads", leader)
+    asked = next(name for name in CONTROLS if name != leads)
     started = []
     for copy in copies:
         at, began = time.time(), time.monotonic()
-        machine = vx("machine", "create", copy, "--point", taken, "--wait")
+        machine = vx("machine", "create", copy, "--point", taken, "--wait", at=asked)
         took = time.monotonic() - began
         started.append((machine["on"], took, machine["id"]))
         if took > SLOW:
