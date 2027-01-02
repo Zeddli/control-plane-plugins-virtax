@@ -30,8 +30,10 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -40,7 +42,7 @@ OURS = pathlib.Path(os.environ.get("OURS") or sys.exit("OURS is not set: it is t
 os.environ.setdefault("MODULES", str(next(OURS.glob("releases/*"))))
 
 from lab import CONTROLS, LAB, NODES, OFFICIAL, SMALL, VERSION, Refused  # noqa: E402
-from lab import booted, clear, disks, ends, events_of, inside, install, installs, kept, leader, machines, rules, say, ssh, table, until, vx  # noqa: E402
+from lab import booted, clear, disks, ends, events_of, inside, install, installs, kept, leader, machines, rules, say, ssh, surroundings, table, until, vx  # noqa: E402
 
 INSTALLER = LAB / "bin/virtax-install"
 # The release that the cluster has, and where it came from.
@@ -77,6 +79,31 @@ class Asks(threading.Thread):
         return self.longest
 
 
+class Port:
+    """What a machine writes to its serial port from now on, wherever it is
+    moved. A kernel that gives up says there why, and nobody keeps it."""
+
+    def __init__(self, machine):
+        self.wrote = tempfile.TemporaryFile()
+        again = 'while :; do "$0" machine console "$1" </dev/null 2>/dev/null; sleep 0.2; done'
+        self.listens = subprocess.Popen(
+            ["sh", "-c", again, LAB / "bin/vx", machine], env=surroundings(CONTROLS[0]), stdout=self.wrote, start_new_session=True
+        )
+        atexit.register(self.ends)
+
+    def ends(self):
+        if self.listens.poll() is None:
+            os.killpg(self.listens.pid, signal.SIGKILL)
+            self.listens.wait()
+
+    def last(self):
+        """Its last lines, read without going to where the next is written."""
+        end, much = os.fstat(self.wrote.fileno()).st_size, 1 << 16
+        wrote = os.pread(self.wrote.fileno(), much, max(0, end - much)).decode(errors="replace")
+        lines = [line for line in re.sub(r"\x1b\[[0-9;]*m|[^\n -~]", "", wrote).splitlines() if line.strip()]
+        return [line[:200] for line in lines[-30:]] or ["nothing"]
+
+
 def release_of(node):
     """The release that a node was given last, as its host has it noted."""
     role = "control" if node in CONTROLS else "worker"
@@ -98,6 +125,7 @@ def alone():
     it changes one, and notes what became of the machines. They had the time
     to run that they have before an installer comes to the first worker."""
     ran = {machine: start_of(machine) for machine in (booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES))}
+    heard = {machine: Port(machine) for machine in ran}
     time.sleep(20)
     vx("node", "drain", "worker-0")
     until("worker-0 is empty", lambda: "worker-0" not in {machine.get("on") for machine in machines()}, but=machines)
@@ -106,13 +134,18 @@ def alone():
     phases = {machine["id"]: machine["phase"] for machine in machines()}
     lost = {machine: phases.get(machine) for machine in ran if phases.get(machine) != "running"}
     lost |= {machine: "started anew" for machine in ran.keys() - lost.keys() if start_of(machine) != ran[machine]}
+    for port in heard.values():
+        port.ends()
     vx("node", "undrain", "worker-0")
     clear()
     found = (
         f"of {MACHINES} machines on virtax's own {OFFICIAL}, with nothing of this release there, "
         f"{len(lost) or 'none'} did not run on when a worker was emptied"
     )
-    say(found + "".join(f"\n  {machine}: {how}" for machine, how in lost.items()), "")
+    say(found)
+    for machine, how in lost.items():
+        say(f"  {machine}: {how}. What it wrote to its serial port last:", *(f"    {line}" for line in heard[machine].last()))
+    say("")
     (LAB / "alone.json").write_text(json.dumps({"test": "alone", "holds": not lost, "found": found, "page": str(lost)}) + "\n")
 
 
@@ -137,18 +170,21 @@ def ran_on(way, since=None):
     anew = {machine: now for machine in made if (now := start_of(machine)) != starts[machine]}
     if not anew:
         return
-    page = []
+    page, why = [], []
     for machine, now in anew.items():
-        page += [f"{machine} was start {starts[machine]}, and is {now}. The cluster's events of it:"]
-        page += [json.dumps(event)[:300] for event in events_of(machine)[-12:]]
+        why += [f"{machine} was start {starts[machine]}, and is {now}. What it wrote to its serial port last:", *ports[machine].last()]
+        page += [f"The cluster's events of {machine}:", *(json.dumps(event)[:300] for event in events_of(machine)[-12:])]
         for node in (node for node in NODES if node not in CONTROLS):
             wrote = ssh(node, f"sudo journalctl -a -u 'virtax-*' --no-pager -o cat | grep -F {machine} | tail -n 25 || true")
             page += [f"{node} of it:", *(re.sub(r"\x1b\[[0-9;]*m", "", line)[:300] for line in wrote.decode(errors="replace").splitlines())]
-    say(*(f"  {line}" for line in page))
+    for node in (node for node in NODES if node not in CONTROLS):
+        wrote = ssh(node, "sudo journalctl -k --no-pager -o short-precise -n 10 || true")
+        why += [f"{node}'s kernel, last:", *(line[:200] for line in wrote.decode(errors="replace").splitlines())]
+    say(*(f"  {line}" for line in (*why, *page)))
     found = f"{len(anew)} of the {MACHINES} machines were started anew on the way {way}: {', '.join(anew)}"
     if since and all(before_ours(machine, since) for machine in anew):
         found += f". It was while their worker still ran {HAS}, before this release came to it"
-    ends("move", False, found, "```\n" + "\n".join(page)[-12000:] + "\n```")
+    ends("move", False, found, "```\n" + "\n".join(why) + "\n" + "\n".join(page)[-8000:] + "\n```")
 
 
 def longest_pause(machine):
@@ -230,7 +266,7 @@ if HAS != OFFICIAL:
     for plugin, *settings in (["quota", f"default.machines={MACHINES}"], ["meter"], ["spread"], ["near"], ["guard"]):
         install(plugin, *settings)
     made = [booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES)]
-    starts = {machine: start_of(machine) for machine in made}
+    starts, ports = {machine: start_of(machine) for machine in made}, {machine: Port(machine) for machine in made}
     spare, data = disks(2)
     vx("disk", "update", data, "--label", "protected=yes")
     MORE = ("machine", "create", spare, *PAYMENTS, *SMALL, "--", "sleep", "infinity")
@@ -318,7 +354,7 @@ if HAS != OFFICIAL:
 alone()
 say(f"The cluster has virtax's own {OFFICIAL}, and rules {agreed}. {MACHINES} machines of team payments start.")
 made = [booted(*PAYMENTS, *SMALL, *BEATS) for _ in range(MACHINES)]
-starts = {machine: start_of(machine) for machine in made}
+starts, ports = {machine: start_of(machine) for machine in made}, {machine: Port(machine) for machine in made}
 say(*(f"  {machine} on {worker}" for machine, worker in where().items()), "")
 
 brings()
