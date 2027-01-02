@@ -87,7 +87,9 @@ def start_of(machine):
     """Which start of the machine this is: another after each boot."""
     start = inside(machine, "cat", "/proc/sys/kernel/random/boot_id", seconds=60)
     if not start:
-        ends("move", False, f"{machine} does not say which start of it this is: {start!r}", str(vx("machine", "get", machine)))
+        # Two virtual machines deep one hangs now and then, with any release.
+        when = "" if rows else f". It was on {HAS}, before this release came to it"
+        ends("move", False, f"{machine} does not say which start of it this is: {start!r}{when}", str(vx("machine", "get", machine)))
     return start
 
 
