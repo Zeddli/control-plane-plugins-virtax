@@ -8,10 +8,22 @@ lab=$(realpath "${1:?usage: plugins/lab/down LAB}")
 net=172.30.0
 [ -f "$lab/nodes" ] || { echo "$lab is no lab" >&2; exit 2; }
 [ ! -f "$lab/served.pid" ] || kill "$(cat "$lab/served.pid")"
+pids=()
 while read -r name _; do
-    kill "$(cat "$lab/$name.pid")"
+    pids+=("$(cat "$lab/$name.pid")")
+    kill "${pids[-1]}"
     sudo ip link delete "tap-$name"
 done <"$lab/nodes"
+# It is over once the last of them is gone: what comes next may need the
+# memory that was theirs.
+for _ in $(seq 100); do
+    kill -0 "${pids[@]}" 2>/dev/null || break
+    sleep 0.1
+done
+if [ -f "$lab/pages" ]; then
+    had=$(cat "$lab/pages")
+    echo "$had" | sudo tee /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages >/dev/null
+fi
 sudo ip link delete lab0
 sudo iptables -t nat -D POSTROUTING -s "$net.0/24" ! -d "$net.0/24" -j MASQUERADE
 sudo iptables -D FORWARD -i lab0 -j ACCEPT

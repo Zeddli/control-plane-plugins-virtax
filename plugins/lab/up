@@ -13,7 +13,8 @@
 # takes it, and RELEASE has only bin. RAISE_AFTER is for how many seconds a
 # cluster waits before it takes up new rules. With ONE=yes it starts a single
 # machine, a server that has nothing yet, and installs nothing on it: that is
-# for plugins/lab/readme.
+# for plugins/lab/readme. With MEMORY=moves the servers' memory is not set
+# aside.
 #
 # It wants an Ubuntu with sudo that asks no password, a /dev/kvm that works in
 # a virtual machine too, 14 GiB of memory, 25 GB of disk, and the packages
@@ -85,6 +86,32 @@ curl -fsSL --retry 5 "$images/SHA256SUMS" |
     awk -v file="$image" '$2 == file || $2 == "*" file { print $1 "  " file }' >"$lab/$image.sum"
 (cd "$lab" && sha256sum --check --quiet --strict "$image.sum")
 
+# A server's memory stays where it is. So that of these five is set aside
+# first, in pages that this computer's kernel leaves in their places. It moves
+# other pages about now and then, and on Hyper-V, which GitHub's computers run
+# on, a server or a machine on it then goes on with the page that was there
+# before: plugins/lab/nested/try shows it.
+pool=/sys/kernel/mm/hugepages/hugepages-2048kB
+aside=''
+if [ "${MEMORY:-}" != moves ] && [ -d "$pool" ]; then
+    pages=$(awk '{ sum += $3 / 2 } END { print sum }' <<<"$nodes")
+    had=$(cat "$pool/nr_hugepages")
+    echo "$had" >"$lab/pages"
+    sync
+    echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
+    for _ in 1 2 3; do
+        echo $((had + pages)) | sudo tee "$pool/nr_hugepages" >/dev/null
+        [ "$(cat "$pool/free_hugepages")" -lt "$pages" ] || { aside=yes; break; }
+        echo 1 | sudo tee /proc/sys/vm/compact_memory >/dev/null
+    done
+    if [ -n "$aside" ]; then
+        say "their memory is set aside, $((2 * pages)) MiB"
+    else
+        say "their memory cannot be set aside: $((2 * $(cat "$pool/free_hugepages"))) MiB of $((2 * pages)) can be had"
+        echo "$had" | sudo tee "$pool/nr_hugepages" >/dev/null
+    fi
+fi
+
 while read -r name number memory disk; do
     say "$name starts, with $memory MiB"
     echo "$name $net.$number" >>"$lab/nodes"
@@ -114,7 +141,10 @@ NETWORK
     qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$lab/$name.img" "$disk"
     sudo ip tuntap add "tap-$name" mode tap user "$(id -un)"
     sudo ip link set "tap-$name" master lab0 up
-    qemu-system-x86_64 -name "$name" -enable-kvm -cpu host -smp 2 -m "$memory" \
+    held=()
+    [ -z "$aside" ] ||
+        held=(-object "memory-backend-memfd,id=memory,size=${memory}M,hugetlb=on,hugetlbsize=2M,prealloc=on" -machine memory-backend=memory)
+    qemu-system-x86_64 -name "$name" -enable-kvm -cpu host -smp 2 -m "$memory" "${held[@]}" \
         -display none -daemonize -pidfile "$lab/$name.pid" -serial "file:$lab/$name.console" \
         -drive "file=$lab/$name.img,if=virtio,cache=unsafe,discard=unmap,detect-zeroes=unmap" \
         -drive "file=$lab/$name.seed,if=virtio,format=raw,readonly=on" \
