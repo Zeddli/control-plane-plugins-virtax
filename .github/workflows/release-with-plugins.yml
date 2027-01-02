@@ -366,10 +366,12 @@ jobs:
           ! moves || exit 0
           # Two virtual machines deep, the kernel of this runner can give up on
           # a processor of a machine, which virtax then stops, and a machine can
-          # start anew by itself while its worker still runs the release that
-          # was there. Neither says anything about the way over, so it is gone
-          # once more, on servers that are new. What comes of that counts.
-          why=$(grep -aoF -m 1 -e 'KVM internal error' -e 'before this release came to it' said/move | head -n 1)
+          # hang, or start anew by itself, while its worker still runs the
+          # release that was there. None of it says anything about the way over,
+          # so it is gone once more, on servers that are new, and so it is when
+          # no way was begun yet. What comes of that counts.
+          why=$(grep -aoF -m 1 -e 'KVM internal error' -e 'before this release came to it' said/move | head -n 1 || true)
+          [ -n "$why" ] || grep -qaF 'virtax-install up, with' said/move || why='before this release came to it'
           [ -n "$why" ] || exit 1
           echo "::warning title=once more::A machine did not run on ($why), so this cluster starts anew and goes over again"
           plugins/lab/logs said/before >/dev/null || true
