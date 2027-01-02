@@ -21,6 +21,7 @@ on:
     paths:
       - "plugins/release/**"
       - "plugins/lab/move"
+      - "plugins/lab/up"
       - "installer/**"
       - "control/bin/src/**"
       - "cluster/src/**"
