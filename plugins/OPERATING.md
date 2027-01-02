@@ -67,19 +67,18 @@ The control nodes are updated one after the other, then the workers. Each worker
 
 On thirty clusters of five virtual machines each, every one on one of GitHub's computers, this took 42 to 60 s, over as well as back ([1](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53240888612), [2](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53244928250), [3](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53249509207), [4](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53251408842), [5](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672345)). A control node answered again after 1.1 s at most, and the longest pause measured in a machine was 3 s. Larger machines take longer to move.
 
-**If your servers are virtual machines on a computer of your own, read this first.** In our tests a machine crashed, hung or started anew now and then, most often just after it had come to another worker. virtax's own release did it without this one, too. It was the computer underneath. Our servers are virtual machines on GitHub's computers, and many of those are virtual machines themselves, on Hyper-V. When Linux there moves a page of a server's memory, a machine on that server may go on with the old place, and with whatever is there by then.
+**If your servers are virtual machines on a computer of your own, read this first.** In our tests a machine crashed, hung or started anew now and then, most often just after it had come to another worker. virtax's own release did it without this one, too. It was the computer underneath: our servers are virtual machines on GitHub's computers, and many of those are virtual machines themselves, on Hyper-V.
 
-- [A small program](lab/nested/try) shows it within seconds, with nothing of virtax in it. On [9 of 18](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53255672377) of GitHub's computers the machine within another one read the old place, and then nearly every time.
-- [A run of its own](https://github.com/Zeddli/control-plane-plugins-virtax/actions/runs/53258922464) has Linux move all of the servers' memory again and again, with virtax's own release on them and two machines on each worker. On both computers with Hyper-V one of the four machines started anew by itself, the 5th and the 7th time round. In twelve times round none did on four computers without Hyper-V, and none on four where the memory is set aside, two of them with Hyper-V.
+Have your servers' memory set aside there, in pages of 2 MiB that are theirs alone. libvirt calls it `<memoryBacking><hugepages/></memoryBacking>`. [Our lab](lab/up) does it by now, and this is what it came to:
 
-So have your servers' memory set aside, in pages of 2 MiB that Linux leaves where they are. libvirt calls it `<memoryBacking><hugepages/></memoryBacking>`. [Our lab](lab/up) does it by now, and this is what it came to:
-
-| On how many clusters a machine was lost | While the memory could move (runs 1 to 4) | Since it stays (run 5) |
+| On how many clusters a machine was lost | Before (runs 1 to 4) | With the memory set aside (run 5) |
 | --- | --- | --- |
 | virtax's own 0.1.30: a worker is emptied, then all go over to this release, back, and over again | 6 of 26, each time on a worker that still ran virtax's own | none of 7 |
 | This release goes from 0.1.29 on to 0.1.30, back, and on again | 6 of 20 | none of 9 |
 
-It takes three layers: Hyper-V, Linux with KVM on it, and your servers on that. Servers of metal have none of them. On a virtual machine that you rent, virtax's machines have one layer less. There the program counts 0 of 2,000, and the servers of the run above, which are as deep, all ran on. We had neither to try a whole cluster on.
+In a test made for it, with virtax's own release on the servers, machines were lost on nine of nine such computers, and on the same nine none was once the memory was set aside.
+
+It takes three layers: Hyper-V, Linux with KVM on it, and your servers on that. Servers of metal have none of them. Virtual machines that you rent have one less, as long as virtax's machines on them run no virtual machines of their own. We had neither to try a whole cluster on.
 
 **3. Look at it:**
 

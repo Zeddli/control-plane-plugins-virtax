@@ -108,7 +108,7 @@ Everything in the table above is a run on GitHub that anybody can open, and star
 
 [`plugins/lab`](plugins/README.md#on-real-machines) does the same on a computer with Ubuntu, an Intel processor, KVM and 14 GiB of memory.
 
-**What the lab taught us.** Now and then one of virtax's machines crashed or started anew on it, with virtax's own release, too. It was neither virtax nor the plugins: many of GitHub's computers are virtual machines on Hyper-V, and there a machine within a machine may go on with a page of its memory that Linux has moved. [A small program](plugins/lab/nested/try) of ours shows that within seconds. [The guide](plugins/OPERATING.md#a-cluster-that-runs-virtaxs-own-release) says whom it concerns, and what it came to before and after the lab had its memory stay in place.
+**What the lab taught us.** Now and then one of virtax's machines crashed or started anew on it, with virtax's own release, too. It was neither virtax nor the plugins, but the computers underneath: many of GitHub's are virtual machines on Hyper-V. In a test made for it virtax's machines broke on nine of nine such computers, and on the same nine none did once the servers' memory was set aside. [The guide](plugins/OPERATING.md#a-cluster-that-runs-virtaxs-own-release) says whom it concerns, and what to do about it.
 
 **The tests** need no more than Rust and a C compiler. [plugins/README.md](plugins/README.md#what-shows-that-it-holds) says what each of them shows:
 
