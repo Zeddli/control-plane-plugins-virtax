@@ -44,10 +44,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The cluster's tests of what it measures want telemetry, which the
+          # programs of a node have on and the crate by itself has not.
           - part: The cluster's units
-            tests: --package virtax-cluster --lib
+            tests: --package virtax-cluster --features telemetry --lib
           - part: The cluster's other tests
-            tests: --package virtax-cluster --test *
+            tests: --package virtax-cluster --features telemetry --test *
           - part: The control node
             tests: --package virtax-control --package virtax-control-api
           - part: The worker and the ingress
@@ -103,7 +105,15 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           said=$RUNNER_TEMP/said
           read -ra tests <<<"$TESTS"
-          cargo test --locked --no-fail-fast "${tests[@]}" 2>&1 | tee "$said" && exit 0
+          read -ra features < <(grep -oE -e '--features [^ ]+' <<<"$TESTS" || echo)
+          if cargo test --locked --no-fail-fast "${tests[@]}" 2>&1 | tee "$said"; then
+            # A file with tests of plugins that comes to none was built without
+            # a feature it wants, and cargo is content with that.
+            none=$(awk '/^ *Running / { of = $2 } /^running 0 tests$/ && of ~ /^tests\/plugins/ { print of }' "$said" | paste -sd' ')
+            [ -n "$none" ] || exit 0
+            echo "::error title=left out::$none came to no test at all: a feature is missing"
+            exit 1
+          fi
           # A test that never ended has no result: of it there is only that it
           # takes long.
           awk '/^test .* has been running for over 60 seconds$/ { long[$2] = 1 }
@@ -116,7 +126,7 @@ jobs:
           for one in "${failed[@]}"; do
             for program in "${programs[@]}"; do
               read -ra of <<<"$program"
-              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 5m" cargo test --locked "${of[@]}" -- --exact "$one" || true
+              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 5m" cargo test --locked "${features[@]}" "${of[@]}" -- --exact "$one" || true
             done
           done 2>&1 | tee "$RUNNER_TEMP/again"
           [ "$(grep -c '^test .* \.\.\. ok$' "$RUNNER_TEMP/again")" -ge ${#failed[@]} ]
