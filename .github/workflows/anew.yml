@@ -25,6 +25,35 @@ on:
 permissions: {}
 
 jobs:
+  # Another matter: a test of virtax's DNS server sends it 261 questions at
+  # once. How many does a socket keep that nobody has read yet?
+  sockets:
+    name: sockets, try ${{ matrix.try }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    strategy:
+      matrix:
+        try: [1, 2, 3]
+    steps:
+      - run: |
+          cat >"$RUNNER_TEMP/sockets.py" <<'EOF'
+          import os, socket
+          def kept():
+              there, here = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+              there.bind(("127.0.0.1", 0)); there.setblocking(False)
+              for _ in range(261): here.sendto(bytes(31), there.getsockname())
+              many = 0
+              while True:
+                  try: there.recv(64); many += 1
+                  except BlockingIOError: return many
+          room = lambda: open("/proc/sys/net/core/rmem_default").read().strip()
+          said = f"Linux {os.uname().release}: a socket with room for {room()} bytes keeps {kept()} of 261 questions"
+          os.system("sudo sysctl -qw net.core.rmem_default=1048576")
+          print(f"::notice title=sockets::{said}, one with room for {room()} bytes keeps {kept()}")
+          EOF
+          python3 "$RUNNER_TEMP/sockets.py"
+
   tries:
     name: ${{ matrix.how }}, try ${{ matrix.try }}
     runs-on: ubuntu-26.04
