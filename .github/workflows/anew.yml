@@ -1,5 +1,19 @@
 # Why a machine starts anew by itself, or hangs as it starts: plugins/lab/anew
-# on virtax's own release with nothing of this one on it, on several clusters.
+# on virtax's own release with nothing of this one on it, in three kinds of
+# lab. Their servers are virtual machines on one of GitHub's computers.
+#
+# - moves: that computer's kernel may take the servers' pages from their
+#   places, as it does those of any program.
+# - flushed: it may, and its KVM has processors forget all they know of a
+#   machine's pages whenever another machine has its turn.
+# - aside: the servers' memory is set aside and stays in its place, as that of
+#   a real server does.
+#
+# In all three that kernel is then asked to join pages with the same content
+# and to part them again once one is written to, all the time. Without that no
+# machine of 1,000 was lost in half an hour on each of six clusters: pages
+# hardly move any more once the servers have been up for some minutes.
+#
 # It is for this branch alone, and nothing that is released is made of it.
 name: Anew
 
@@ -11,7 +25,7 @@ permissions: {}
 
 jobs:
   tries:
-    name: anew, try ${{ matrix.try }}
+    name: ${{ matrix.how }}, try ${{ matrix.try }}
     runs-on: ubuntu-26.04
     timeout-minutes: 75
     # Runners differ, and virtax's machines start in some and not in others.
@@ -21,16 +35,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        how: [moves, flushed, aside]
     env:
       LAB: ${{ github.workspace }}/lab
+      HOW: ${{ matrix.how }}
+      TRY: ${{ matrix.try }}
+      MEMORY: ${{ matrix.how == 'aside' && 'aside' || 'moves' }}
+      MINUTES: 15
       UBUNTU_ARCHIVE: http://azure.archive.ubuntu.com/ubuntu/
     steps:
+      # On AMD's processors virtax's machines never came up in the lab. Some
+      # tries see whether they do now that memory stays in its place.
       - name: Look at the processor
         id: processor
         run: |
           lscpu | sed -n 's/^Model name: *//p' | tee -a "$GITHUB_STEP_SUMMARY"
-          if grep -qw vmx /proc/cpuinfo; then echo "fits=yes" >>"$GITHUB_OUTPUT"; fi
+          if grep -qw vmx /proc/cpuinfo; then
+            echo "fits=intel" >>"$GITHUB_OUTPUT"
+          elif [ "$HOW" = aside ] && [ "$TRY" -le 4 ]; then
+            echo "fits=amd" >>"$GITHUB_OUTPUT"
+            echo "MINUTES=8" >>"$GITHUB_ENV"
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.processor.outputs.fits
@@ -46,6 +72,31 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
           mkdir said
+          uname -r
+          sudo dmesg | grep -i 'hyper-v' | head -n 12
+          free -m
+          swapon --show
+          cat /sys/kernel/mm/transparent_hugepage/enabled
+
+      - name: See what becomes of a page that moves under a machine within a machine
+        if: steps.processor.outputs.fits == 'intel'
+        run: |
+          annotate() { echo "::notice title=$1::$(sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"; }
+          mkdir "$RUNNER_TEMP/nested"
+          { uname -r; KEEP="$RUNNER_TEMP/nested" plugins/lab/nested/try; } | tee said/nested || true
+          annotate "a page that moves%2C $HOW" <said/nested
+          if [ "$HOW" = flushed ]; then
+            # What KVM has for those who look for faults of this kind.
+            echo Y | sudo tee /sys/module/kvm/parameters/flush_on_reuse
+            plugins/lab/nested/try | tee said/nested-flushed || true
+            annotate "a page that moves%2C once KVM flushes at each turn" <said/nested-flushed
+          fi
+
+      - name: Have the kernel count why it takes pages from programs with machines
+        if: steps.processor.outputs.fits
+        run: |
+          echo 'hist:keys=common_stacktrace:size=4096' |
+            sudo tee /sys/kernel/tracing/events/kvm/kvm_unmap_hva_range/trigger || true
 
       - name: Start the servers, and install virtax's own release on them
         id: up
@@ -55,18 +106,39 @@ jobs:
           set -euo pipefail
           { plugins/lab/release own own && plugins/lab/up own "$LAB"; } 2>&1 | tee said/up
 
+      # There it is a machine on the KVM of a server, which has no Hyper-V
+      # right below it.
+      - name: See the same on one of the servers
+        if: ${{ !cancelled() && steps.up.outcome == 'success' && steps.processor.outputs.fits == 'intel' }}
+        run: |
+          tar -cC "$RUNNER_TEMP/nested" host machine | "$LAB/bin/ssh" lab@172.30.0.21 '
+            tar -x; uname -r
+            for case in 0 1 2 3; do echo "$case: $(sudo timeout 60 ./host machine $case 2000 2>&1)"; done' | tee said/nested-server || true
+          echo "::notice title=a page that moves%2C on a server of the lab%2C $HOW::$(awk '{ printf "%s%%0A", $0 }' said/nested-server)"
+
+      - name: Have the kernel join pages with the same content, and part them again
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          cd /sys/kernel/mm/ksm
+          echo 2000 | sudo tee pages_to_scan
+          echo 20 | sudo tee sleep_millisecs
+          echo 1 | sudo tee run
+
       - name: Start machines and have others come to them, over and over
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         timeout-minutes: 45
         run: script -qefc plugins/lab/anew -O said/anew -T said/anew.timing
 
-      - name: Keep what the nodes say
+      - name: Keep what the nodes say, and why pages moved
         if: ${{ !cancelled() && steps.processor.outputs.fits }}
-        run: plugins/lab/logs said
+        run: |
+          sudo cat /sys/kernel/tracing/events/kvm/kvm_unmap_hva_range/hist >said/moved || true
+          grep -H . /sys/kernel/mm/ksm/* || true
+          plugins/lab/logs said
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.processor.outputs.fits }}
         with:
-          name: anew-${{ matrix.try }}
+          name: anew-${{ matrix.how }}-${{ matrix.try }}
           path: said
           retention-days: 14

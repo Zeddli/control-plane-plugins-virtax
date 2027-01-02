@@ -2,7 +2,9 @@
 """anew: how often a machine starts anew by itself when others come to its
 worker, on virtax's own release with nothing of this one there, and what is
 known of it then: what the machine wrote to its serial port, what the program
-that runs it wrote, and what KVM did for its processor just before.
+that runs it wrote, and what KVM did for its processor just before. It also
+says how often the computer underneath took a page of a server's memory from
+its place, and why, when the kernel counts that (.github/workflows/anew.yml).
 
 Four machines start, two on each worker. Some seconds later worker-0 is
 emptied, as an installer empties it, or in one round of four it is not. Five
@@ -10,7 +12,9 @@ seconds after that each machine has to be the same start of itself. Then all
 are removed and it begins again, until the time is over. A machine that hangs
 as it starts is looked at, too.
 
-usage: LAB=... [MINUTES=30] plugins/lab/anew
+usage: LAB=... [MINUTES=30] [HOW=moves] plugins/lab/anew
+
+HOW names the kind of lab, for what is said at the end.
 """
 
 import atexit
@@ -44,7 +48,7 @@ from lab import (
     vx,
 )
 
-MINUTES = float(os.environ.get("MINUTES", 30))
+MINUTES, HOW = float(os.environ.get("MINUTES", 30)), os.environ.get("HOW", "")
 MACHINES = 4
 # For how long the machines ran when worker-0 is emptied, and whether it is.
 ROUNDS = ((20, True), (3, True), (60, True), (20, False))
@@ -93,6 +97,17 @@ echo "the worker's kernel, last:"; dmesg | tail -n 4
 # and where the last one ends. Where the first one is differs by machine.
 FUNCTIONS, FIRST = [], {}
 AGAIN = f"echo >{TRACE}/trace; echo 1 >{TRACE}/tracing_on"
+# Why this computer's kernel took a page from a program that runs a machine, by
+# what it was doing.
+COUNTS = f"{TRACE}/events/kvm/kvm_unmap_hva_range/hist"
+REASONS = {
+    "joined with one of the same content": "ksm_scan_thread|try_to_merge",
+    "joined to a large page": "khugepaged|collapse_huge_page",
+    "moved together with others": "compact_zone|migrate_pages",
+    "written out": "shrink_folio_list|try_to_unmap",
+    "written to after it was only read": "do_wp_page|wp_page_copy|do_huge_pmd_wp|wp_huge",
+    "given back": "madvise|munmap|mmap_region|exit_mmap|fallocate",
+}
 
 
 def asks(worker, script):
@@ -168,6 +183,19 @@ def known(machine, port, hung=False):
     return [*page, "its serial port, last:", *(f"  {line}" for line in port.last())]
 
 
+def moved():
+    """How often pages were taken from programs that run machines, by reason."""
+    wrote, counts = subprocess.run(["sudo", "cat", COUNTS], capture_output=True, text=True).stdout, collections.Counter()
+    for stack, hits in re.findall(r"stacktrace:(.*?)\} hitcount: +(\d+)", wrote, re.S):
+        why = [why for why, of in REASONS.items() if re.search(of, stack)] or [" < ".join(re.findall(r"^\s+(\w+)", stack, re.M)[1:6])]
+        counts[why[0]] += int(hits)
+    return counts
+
+
+def reasons(counts):
+    return ", ".join(f"{many} {why}" for why, many in counts.most_common()) or "none"
+
+
 def noted(what, page):
     """Says it in the run, and as a note on the run's page, which can be read
     without the run's logs and has no room for more."""
@@ -194,6 +222,8 @@ def boots(disk):
 
 NOTED = []
 began, tried, found = time.monotonic(), collections.Counter(), collections.defaultdict(list)
+before = first = moved()
+say(f"pages that moved while the servers started: {reasons(first)}")
 for worker in WORKERS:
     # It goes on by itself, and its own shell is what root runs there.
     ssh(worker, "sudo tee /run/watches >/dev/null", WATCHES.encode())
@@ -238,7 +268,8 @@ for at, (ran, empties) in enumerate(itertools.cycle(ROUNDS)):
     except SystemExit:
         say(f"{time.monotonic() - began:5.0f} s  round {at}: its machines cannot be removed, so it ends here")
         break
-    say(f"{time.monotonic() - began:5.0f} s  round {at} is over: {kind}")
+    say(f"{time.monotonic() - began:5.0f} s  round {at} is over: {kind}. Pages that moved: {reasons((after := moved()) - before)}")
+    before = after
 
 kinds = [key for key in tried if key != "started"]
 page = table(
@@ -246,11 +277,12 @@ page = table(
     *([kind, place, tried[kind, place], len(found[kind, place])] for kind, place in kinds),
     ["they start", "any", tried["started"], f"{len(found['hung'])} hung"],
 )
+page += f"\n\nPages that moved underneath while the servers started: {reasons(first)}. And since: {reasons(moved() - first)}."
 lost = sum(len(found[key]) for key in kinds)
 ends(
     "anew",
     True,
-    f"virtax's own {OFFICIAL}: {lost} of {sum(tried[key] for key in kinds)} machines did not run on, "
+    f"{HOW and HOW + ': '}virtax's own {OFFICIAL}: {lost} of {sum(tried[key] for key in kinds)} machines did not run on, "
     f"and {len(found['hung'])} of {tried['started']} hung as they started",
     page,
 )
